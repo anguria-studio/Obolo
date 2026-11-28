@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Review the first iCloud sync when both libraries contain subscriptions. You can see which items will change on each side, then continue or cancel.
+
 ## [1.0.1](https://github.com/anguria-studio/Obolo/releases/tag/v1.0.1) — 2026-11-27
 
 - Fixed a logo lookup that could contact the wrong website when a pasted billing link contained an email address.

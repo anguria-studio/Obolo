@@ -606,6 +606,145 @@ struct AppModelTests {
         #expect(!model.cloudSyncNeedsAttention)
     }
 
+    @Test("First sync previews both libraries and only applies the selected review", arguments: [false, true])
+    func firstSyncReview(cancel: Bool) async throws {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let localOnly = fixture.subscription(name: "Local plan")
+        let remoteOnly = fixture.subscription(name: "Cloud plan")
+        let shared = fixture.subscription(name: "Shared plan")
+        var local = fixture.document
+        local.subscriptions = [localOnly, shared]
+        var remote = fixture.document
+        var changed = shared
+        changed.price = 42
+        remote.subscriptions = [remoteOnly, changed]
+
+        let cloudStore = DocumentStore(url: fixture.directory.appending(path: "disposable-cloud.json"))
+        try await fixture.store.save(local)
+        try await cloudStore.save(remote)
+        let base = SyncedDocument(document: fixture.document)
+        let cloud = FakeCloudSyncService(onApply: { merge in
+            // Deliver every accepted batch, even on preview or cancellation if
+            // those paths accidentally return a merge to the transport.
+            do {
+                let stored = try await cloudStore.load()
+                let before = SyncedDocument(document: stored)
+                var state = CloudSyncStateFile(baseDocument: base)
+                state.pendingRemoteDocument = before
+                state.finishRemoteMerge(with: merge, localDocument: merge.document, iconFingerprints: [:])
+                state.initialMergeCompleted = true
+                state.zoneCreated = true
+                let outgoing = SyncChangeSet(changes: state.changesToSend)
+                #expect(outgoing == merge.changesForRemoteStore)
+                try await cloudStore.save(before.applying(outgoing).applying(to: stored))
+            } catch {
+                Issue.record(error)
+            }
+        })
+        let model = fixture.makeModel(cloudSyncService: cloud)
+        await model.load()
+        try await model.enableCloudSync()
+        #expect(model.cloudSyncBackupURL != nil)
+        let localBytes = try Data(contentsOf: fixture.store.url)
+        let remoteBytes = try Data(contentsOf: cloudStore.url)
+        let remoteSnapshot = SyncedDocument(document: try await cloudStore.load())
+        let batch = FirstSyncBatch(id: UUID(), logoIDs: [], approvedReviewID: nil)
+        let initial = await cloud.sendRemoteChanges(base: base, remote: remoteSnapshot, firstSync: batch)
+        #expect(initial == nil)
+        let review = try #require(model.firstSyncReview)
+        #expect(review.result.changesForLocalStore.changes.map(\.recordID) == [.subscription(remoteOnly.id)])
+        #expect(review.result.changesForRemoteStore.changes.map(\.recordID) == [.subscription(localOnly.id)])
+        #expect(review.result.conflicts.map(\.recordID) == [.subscription(shared.id)])
+        await cloud.replayRemoteChanges(approving: nil)
+        #expect(await cloud.lastReplayResult == nil)
+        #expect(model.firstSyncReview?.id == review.id)
+        #expect(try Data(contentsOf: fixture.store.url) == localBytes)
+        #expect(try Data(contentsOf: cloudStore.url) == remoteBytes)
+
+        if cancel {
+            await model.disableCloudSync()
+            await model.confirmFirstSync(review)
+            await cloud.replayRemoteChanges(approving: review.id)
+            #expect(await cloud.lastReplayResult == nil)
+            #expect(model.firstSyncReview == nil)
+            #expect(try await fixture.deviceStateStore.load().cloudSyncEnabled == false)
+            #expect(try Data(contentsOf: fixture.store.url) == localBytes)
+            #expect(try Data(contentsOf: cloudStore.url) == remoteBytes)
+            try await model.enableCloudSync()
+            let oldApproval = FirstSyncBatch(id: batch.id, logoIDs: [], approvedReviewID: review.id)
+            let retried = await cloud.sendRemoteChanges(base: base, remote: remoteSnapshot, firstSync: oldApproval)
+            #expect(retried == nil)
+            #expect(try #require(model.firstSyncReview).id != review.id)
+            #expect(try Data(contentsOf: cloudStore.url) == remoteBytes)
+            return
+        }
+
+        await model.confirmFirstSync(review)
+        let applied = try #require(await cloud.lastReplayResult)
+        #expect(model.firstSyncReview == nil)
+        #expect(applied == review.result)
+        #expect(SyncedDocument(document: try await fixture.store.load()) == review.result.document)
+        let synced = try await cloudStore.load()
+        #expect(Set(synced.subscriptions.map(\.id)) == [localOnly.id, remoteOnly.id, shared.id])
+        #expect(synced.subscriptions.first { $0.id == shared.id }?.price == 42)
+        #expect(model.subscription(shared.id)?.price == shared.price)
+    }
+
+    @Test("A local edit or a newly fetched batch invalidates first-sync consent")
+    func changedFirstSyncNeedsNewReview() async throws {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let cloud = FakeCloudSyncService()
+        let model = fixture.makeModel(cloudSyncService: cloud)
+        model.add(fixture.subscription(name: "Local plan"))
+        try await model.enableCloudSync()
+        let base = SyncedDocument(document: fixture.document)
+        let cloudPlan = fixture.subscription(name: "Cloud plan")
+        var remote = base
+        remote.subscriptions = [SyncedSubscription(cloudPlan)]
+        let batch = FirstSyncBatch(id: UUID(), logoIDs: [], approvedReviewID: nil)
+        _ = await cloud.sendRemoteChanges(base: base, remote: remote, firstSync: batch)
+        let original = try #require(model.firstSyncReview)
+        model.add(fixture.subscription(name: "Added during review"))
+        await model.confirmFirstSync(original)
+        let revised = try #require(model.firstSyncReview)
+        #expect(revised.id != original.id)
+        #expect(revised.result.changesForRemoteStore.changes.count == 2)
+        #expect(model.subscription(cloudPlan.id) == nil)
+        #expect(await cloud.lastReplayResult == nil)
+
+        // A new CloudKit change tag or logo can leave the record payload identical.
+        let replacement = FirstSyncBatch(id: UUID(), logoIDs: [], approvedReviewID: revised.id)
+        let stale = await cloud.sendRemoteChanges(base: base, remote: remote, firstSync: replacement)
+        let latest = try #require(model.firstSyncReview)
+        #expect(stale == nil)
+        #expect(latest.id != revised.id)
+        await model.confirmFirstSync(revised)
+        #expect(model.subscription(cloudPlan.id) == nil)
+        await model.confirmFirstSync(latest)
+        #expect(await cloud.lastReplayResult == latest.result)
+    }
+
+    @Test("A first sync with subscriptions on only one side proceeds directly", arguments: [false, true])
+    func oneSidedFirstSync(localHasRows: Bool) async throws {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let cloud = FakeCloudSyncService()
+        let model = fixture.makeModel(cloudSyncService: cloud)
+        let plan = fixture.subscription(name: "One plan")
+        if localHasRows { model.add(plan) }
+        try await model.enableCloudSync()
+        let base = SyncedDocument(document: fixture.document)
+        var remote = base
+        if !localHasRows { remote.subscriptions = [SyncedSubscription(plan)] }
+        let merge = await cloud.sendRemoteChanges(
+            base: base, remote: remote, firstSync: FirstSyncBatch(id: UUID(), logoIDs: [], approvedReviewID: nil)
+        )
+        #expect(merge?.document.subscriptions.map(\.id) == [plan.id])
+        #expect(model.firstSyncReview == nil)
+    }
+
     @Test("Turning off cloud sync clears a remote batch error")
     func disablingCloudSyncClearsRemoteBatchError() async throws {
         let fixture = TestFixture()
@@ -2545,7 +2684,7 @@ private actor FakeCloudSyncService: CloudSyncService {
 
     private var events: [Event] = []
     /// The last batch the model refused, kept as the real service keeps it.
-    private var refusedBatch: (base: SyncedDocument, remote: SyncedDocument)?
+    private var refusedBatch: (base: SyncedDocument, remote: SyncedDocument, firstSync: FirstSyncBatch?)?
     private(set) var replayCount = 0
     /// What the model returned for the last replay.
     private(set) var lastReplayResult: SyncMergeResult?
@@ -2556,14 +2695,17 @@ private actor FakeCloudSyncService: CloudSyncService {
     private var receiveRemoteChanges: CloudSyncRemoteChangeHandler?
     private var reportStatus: CloudSyncStatusHandler?
     private let startStatus: CloudSyncSnapshot
+    private let onApply: @Sendable (SyncMergeResult) async -> Void
     private let backupsDirectory: URL?
     /// The files in `backupsDirectory` when `approveCurrentAccount` ran.
     private(set) var backupsWhenApproved: [String]?
 
     init(
         startStatus: CloudSyncSnapshot = CloudSyncSnapshot(phase: .current),
-        backupsDirectory: URL? = nil
+        backupsDirectory: URL? = nil,
+        onApply: @escaping @Sendable (SyncMergeResult) async -> Void = { _ in }
     ) {
+        self.onApply = onApply
         self.startStatus = startStatus
         self.backupsDirectory = backupsDirectory
     }
@@ -2601,12 +2743,18 @@ private actor FakeCloudSyncService: CloudSyncService {
 
     /// Offers the refused batch again, as `CloudKitSyncService` does, and records the
     /// call after the model answered.
-    func replayRemoteChanges() async {
+    func replayRemoteChanges(approving reviewID: UUID?) async {
         replayCount += 1
         await beforeReplay?()
         if let refusedBatch, let receiveRemoteChanges {
-            lastReplayResult = await receiveRemoteChanges(refusedBatch.base, refusedBatch.remote)?.result
-            if lastReplayResult != nil { self.refusedBatch = nil }
+            let firstSync = refusedBatch.firstSync.map {
+                FirstSyncBatch(id: $0.id, logoIDs: $0.logoIDs, approvedReviewID: reviewID)
+            }
+            lastReplayResult = await receiveRemoteChanges(refusedBatch.base, refusedBatch.remote, firstSync)?.result
+            if let lastReplayResult {
+                self.refusedBatch = nil
+                await onApply(lastReplayResult)
+            }
         }
         record(.replayed)
     }
@@ -2622,11 +2770,13 @@ private actor FakeCloudSyncService: CloudSyncService {
 
     func sendRemoteChanges(
         base: SyncedDocument,
-        remote: SyncedDocument
+        remote: SyncedDocument,
+        firstSync: FirstSyncBatch? = nil
     ) async -> SyncMergeResult? {
         guard let receiveRemoteChanges else { return nil }
-        let result = await receiveRemoteChanges(base, remote)
-        refusedBatch = result == nil ? (base, remote) : nil
+        let result = await receiveRemoteChanges(base, remote, firstSync)
+        refusedBatch = result == nil ? (base, remote, firstSync) : nil
+        if let result { await onApply(result.result) }
         return result?.result
     }
 

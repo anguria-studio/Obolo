@@ -24,7 +24,8 @@ struct CloudSyncAppliedMerge: Sendable {
 /// current local state, saves the merge result, and returns the result to the service.
 typealias CloudSyncRemoteChangeHandler = @Sendable (
     _ baseDocument: SyncedDocument,
-    _ remoteDocument: SyncedDocument
+    _ remoteDocument: SyncedDocument,
+    _ firstSync: FirstSyncBatch?
 ) async -> CloudSyncAppliedMerge?
 
 enum CloudSyncPhase: String, Sendable {
@@ -103,9 +104,9 @@ protocol CloudSyncService: Sendable {
     ///
     /// The service keeps a batch that the handler refused. This method offers it once
     /// more, on the same path as a start or a new fetch. It does nothing when no batch
-    /// waits, or while sync is stopped, paused, or waiting for approval. It must not
-    /// wait for a network connection.
-    func replayRemoteChanges() async
+    /// waits, or while sync is stopped or waiting for account approval. An explicit
+    /// first-sync approval fetches the latest remote changes before applying the review.
+    func replayRemoteChanges(approving reviewID: UUID?) async
 
     /// Stops network work without deleting local data or the durable sync state.
     func stop() async
@@ -130,7 +131,7 @@ struct DisabledCloudSyncService: CloudSyncService {
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {}
 
-    func replayRemoteChanges() async {}
+    func replayRemoteChanges(approving reviewID: UUID?) async {}
 
     func stop() async {}
 }

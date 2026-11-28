@@ -127,6 +127,8 @@ final class AppModel {
     /// without importing CloudKit or reading its private state file.
     private(set) var cloudSyncStatus: CloudSyncSnapshot = .disabled
 
+    private(set) var firstSyncReview: FirstSyncReview?
+
     /// The automatic backup from the most recent enable action in this process.
     private(set) var cloudSyncBackupURL: URL?
 
@@ -598,6 +600,7 @@ final class AppModel {
     @ObservationIgnored private var saveIsPending = false
     @ObservationIgnored private var deviceStateSaveTask: Task<Void, Never>?
     @ObservationIgnored private var cloudSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var cloudSyncSessionID = UUID()
     @ObservationIgnored private var hasStartedCloudSync = false
     @ObservationIgnored private var cloudSyncRemoteRevision = 0
     /// Set when the last remote batch did not apply because the store could not save
@@ -1307,6 +1310,8 @@ final class AppModel {
     /// Stops CloudKit work. It keeps both the local document and the private iCloud
     /// records, so a later enable action can continue from the durable sync state.
     func disableCloudSync() async {
+        cloudSyncSessionID = UUID()
+        firstSyncReview = nil
         cloudSyncTask?.cancel()
         cloudSyncTask = nil
         await cloudSyncService.stop()
@@ -1384,6 +1389,11 @@ final class AppModel {
         }
     }
 
+    func confirmFirstSync(_ review: FirstSyncReview) async {
+        guard deviceState.cloudSyncEnabled, firstSyncReview?.id == review.id else { return }
+        await cloudSyncService.replayRemoteChanges(approving: review.id)
+    }
+
     func resolveCloudSyncConflict(
         _ recordID: SyncRecordID,
         choice: SyncConflictChoice
@@ -1397,6 +1407,8 @@ final class AppModel {
     func retryCloudSync() async {
         guard deviceState.cloudSyncEnabled,
               let localDocument = await writeDocumentForCloudSyncStart() else { return }
+        cloudSyncSessionID = UUID()
+        firstSyncReview = nil
         cloudSyncTask?.cancel()
         cloudSyncTask = nil
         await cloudSyncService.stop()
@@ -2201,7 +2213,7 @@ final class AppModel {
               cloudSyncStatus.phase != .disabled
         else { return }
         cloudSyncReplaysAfterNextSave = false
-        _ = queueCloudSyncWork { await $0.replayRemoteChanges() }
+        _ = queueCloudSyncWork { await $0.replayRemoteChanges(approving: nil) }
     }
 
     /// Starts one sync session after the local store is safe to use.
@@ -2211,24 +2223,30 @@ final class AppModel {
               !hasStartedCloudSync else { return }
         hasStartedCloudSync = true
 
+        let sessionID = cloudSyncSessionID
         let projection = SyncedDocument(document: localDocument)
         // Holds `self` strongly, as this task always has; the session's callbacks
         // below hold it weakly.
         await queueCloudSyncWork { [self] service in
             await service.start(
                 localDocument: projection,
-                receiveRemoteChanges: { [weak self, cloudSyncRemoteQueue] baseDocument, remoteDocument in
+                receiveRemoteChanges: { [weak self, cloudSyncRemoteQueue] baseDocument, remoteDocument, firstSync in
                     await cloudSyncRemoteQueue.perform { [weak self] in
                         guard let self else { return nil }
                         return await self.applyRemoteChanges(
                             baseDocument: baseDocument,
-                            remoteDocument: remoteDocument
+                            remoteDocument: remoteDocument,
+                            firstSync: firstSync,
+                            sessionID: sessionID
                         )
                     }
                 },
                 reportStatus: { [weak self] snapshot in
                     await MainActor.run {
-                        guard let self else { return }
+                        guard let self, self.cloudSyncSessionID == sessionID else { return }
+                        if [.paused, .disabled, .failed].contains(snapshot.phase) {
+                            self.firstSyncReview = nil
+                        }
                         self.cloudSyncStatus = snapshot
                         self.cloudSyncError = snapshot.phase == .failed
                             ? snapshot.message
@@ -2242,26 +2260,38 @@ final class AppModel {
     /// Merges and saves remote data without letting the sync service write the store.
     private func applyRemoteChanges(
         baseDocument: SyncedDocument,
-        remoteDocument: SyncedDocument
+        remoteDocument: SyncedDocument,
+        firstSync: FirstSyncBatch?,
+        sessionID: UUID
     ) async -> CloudSyncAppliedMerge? {
-        while storeRecovery == nil {
+        var firstWrite = true
+        while storeRecovery == nil, cloudSyncSessionID == sessionID {
             let localDocument = document
+            let local = SyncedDocument(document: localDocument)
             let result: SyncMergeResult
             do {
                 result = try SyncMerge.merge(
                     base: baseDocument,
-                    local: SyncedDocument(document: localDocument),
+                    local: local,
                     remote: remoteDocument,
                     today: today,
                     calendar: calendar
                 )
             } catch {
+                firstSyncReview = nil
                 // A save cannot help this batch, so no save asks for it again.
                 cloudSyncReplaysAfterNextSave = false
                 cloudSyncRemoteChangesError = "Obolo cannot merge the iCloud changes. Update Obolo and try again."
                 return nil
             }
 
+            if firstWrite, let review = firstSync?.requiredReview(
+                for: result, local: local, remote: remoteDocument, previous: firstSyncReview
+            ) {
+                firstSyncReview = review
+                cloudSyncRemoteChangesError = nil
+                return nil
+            }
             let mergedDocument = result.document.applying(to: localDocument)
             // The merged document contains the local edit that a pending save would
             // write, so this write replaces that save.
@@ -2287,7 +2317,11 @@ final class AppModel {
 
             // A user edit can run while the actor waits for the store. Merge again with
             // that newer value instead of replacing it with the earlier calculation.
+            // The approved write has committed. Edits made during it follow the
+            // ordinary merge path and keep their own place in the save queue.
+            firstWrite = false
             guard document == localDocument else { continue }
+            firstSyncReview = nil
 
             _ = apply(mergedDocument)
             cloudSyncRemoteRevision += 1

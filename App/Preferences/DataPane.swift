@@ -19,6 +19,7 @@ struct DataPane: View {
     @State private var messageIsError = false
     @State private var showCloudSyncConfirmation = false
     @State private var showCloudAccountConfirmation = false
+    @State private var presentedReview: FirstSyncReview?
     @State private var pendingCloudConflict: SyncConflict?
     @State private var cloudSyncActionInProgress = false
 
@@ -37,7 +38,7 @@ struct DataPane: View {
             Button("Start Sync") { enableCloudSync() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Obolo first makes a local backup. It then merges this Mac with your private iCloud data. If the same item changed in both places, Obolo asks you which version to keep.")
+            Text("Obolo makes a local backup and checks iCloud. If both libraries have subscriptions, you can review the changes before syncing.")
         }
         .confirmationDialog(
             "Continue with this iCloud account?",
@@ -47,7 +48,34 @@ struct DataPane: View {
             Button("Continue") { approveCloudAccount() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Obolo first makes a new local backup. It then merges the data on this Mac with the private Obolo data in the current iCloud account.")
+            Text("Obolo makes a new local backup and checks this iCloud account. If both libraries have subscriptions, you can review the changes before syncing.")
+        }
+        .onChange(of: model.firstSyncReview?.id) { old, new in
+            if new == nil {
+                presentedReview = nil
+            } else if old == nil {
+                presentedReview = model.firstSyncReview
+            }
+        }
+        .sheet(item: $presentedReview) { review in
+            FirstSyncReviewSheet(
+                review: review,
+                isCurrent: model.firstSyncReview?.id == review.id,
+                errorMessage: model.cloudSyncRemoteChangesError,
+                isChecking: cloudSyncActionInProgress
+            ) {
+                presentedReview = nil
+                disableCloudSync()
+            } confirm: {
+                cloudSyncActionInProgress = true
+                Task {
+                    await model.confirmFirstSync(review)
+                    cloudSyncActionInProgress = false
+                }
+            } refresh: {
+                presentedReview = model.firstSyncReview
+            }
+            .disabled(cloudSyncActionInProgress)
         }
         .confirmationDialog(
             pendingCloudConflict.map(conflictTitle) ?? "Resolve sync conflict?",
@@ -62,7 +90,7 @@ struct DataPane: View {
             Button("Cancel", role: .cancel) { pendingCloudConflict = nil }
         } message: {
             if let conflict = pendingCloudConflict {
-                Text("This Mac: \(conflictValue(conflict.local))\n\niCloud: \(conflictValue(conflict.remote))")
+                Text("This Mac: \(syncRecordSummary(conflict.local))\n\niCloud: \(syncRecordSummary(conflict.remote))")
             }
         }
     }
@@ -169,6 +197,14 @@ struct DataPane: View {
                 }
             }
 
+            if let review = model.firstSyncReview {
+                PrefRow("First sync", "Review the changes to this Mac and iCloud.") {
+                    Button("Review Changes") { presentedReview = review }
+                        .prefButton()
+                        .disabled(cloudSyncActionInProgress)
+                }
+            }
+
             if let backupURL = model.cloudSyncBackupURL {
                 PrefRow("Safety backup", backupURL.lastPathComponent, isMonoDescription: true) {
                     showInFinderButton(backupURL)
@@ -198,6 +234,12 @@ struct DataPane: View {
                     "Sync is paused",
                     "Check your iCloud account or network connection."
                 ) {
+                    Button("Try Again") { retryCloudSync() }
+                        .prefButton()
+                        .disabled(cloudSyncActionInProgress)
+                }
+            } else if model.isCloudSyncEnabled && model.cloudSyncStatus.phase == .failed {
+                PrefRow("Sync failed", "Check the note below, then try again.") {
                     Button("Try Again") { retryCloudSync() }
                         .prefButton()
                         .disabled(cloudSyncActionInProgress)
@@ -234,12 +276,13 @@ struct DataPane: View {
     }
 
     private var cloudSyncShowsProgress: Bool {
-        guard !model.cloudSyncNeedsAttention else { return false }
+        guard model.firstSyncReview == nil, !model.cloudSyncNeedsAttention else { return false }
         return model.cloudSyncStatus.phase == .preparing
             || model.cloudSyncStatus.phase == .syncing
     }
 
     private var cloudSyncStatusText: String {
+        if model.firstSyncReview != nil { return "Waiting for review" }
         if model.cloudSyncNeedsAttention { return "Needs attention" }
         return switch model.cloudSyncStatus.phase {
         case .disabled: "Off"
@@ -314,33 +357,7 @@ struct DataPane: View {
     }
 
     private func conflictTitle(_ conflict: SyncConflict) -> String {
-        switch conflict.local ?? conflict.remote ?? conflict.base {
-        case .subscription(let subscription):
-            return "Subscription: \(subscription.name)"
-        case .category(let category):
-            return "Category: \(category.name)"
-        case .preferences:
-            return "Data settings"
-        case .manualRate(let currency, _):
-            return "Exchange rate: \(currency)"
-        case nil:
-            return "Deleted item"
-        }
-    }
-
-    private func conflictValue(_ record: SyncRecord?) -> String {
-        switch record {
-        case .subscription(let subscription):
-            return "\(subscription.name), \(subscription.currency) \(subscription.price)"
-        case .category(let category):
-            return category.name
-        case .preferences(let value):
-            return "Base currency \(value.preferences.baseCurrency)"
-        case .manualRate(let currency, let rate):
-            return "\(currency) \(rate.value)"
-        case nil:
-            return "Deleted"
-        }
+        syncRecordTitle(conflict.local ?? conflict.remote ?? conflict.base)
     }
 
     // MARK: - Store

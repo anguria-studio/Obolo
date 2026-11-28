@@ -360,6 +360,24 @@ struct SyncMergeTests {
         #expect(conflicted.document.preferences.baseCurrency == "USD")
     }
 
+    @Test func firstSyncChecksTheReviewedRemoteEvenWhenBothLibrariesOriginallyMatch() throws {
+        let base = Self.document()
+        let local = Self.document(subscriptions: [Self.subscription(id: UUID(), name: "Shared plan")])
+        let merge = try Self.merge(base: base, local: local, remote: local)
+        let batch = FirstSyncBatch(id: UUID(), logoIDs: [])
+        let review = try #require(batch.requiredReview(for: merge, local: local, remote: local, previous: nil))
+        let approval = FirstSyncBatch(id: batch.id, logoIDs: [], approvedReviewID: review.id)
+        #expect(approval.requiredReview(for: merge, local: local, remote: local, previous: review) == nil)
+
+        var remote = local
+        remote.subscriptions.removeAll()
+        let changed = try Self.merge(base: base, local: local, remote: remote)
+        let updated = try #require(approval.requiredReview(for: changed, local: local, remote: remote, previous: review))
+        #expect(updated.id != review.id)
+        #expect(approval.requiredReview(for: changed, local: local, remote: remote, previous: nil) != nil)
+        #expect(updated.result.changesForRemoteStore.changes.map(\.recordID) == [.subscription(local.subscriptions[0].id)])
+    }
+
     @Test func aNewerSchemaStopsTheMerge() {
         let base = Self.document()
         var remote = base
