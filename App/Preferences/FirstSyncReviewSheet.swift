@@ -9,6 +9,8 @@ struct FirstSyncReviewSheet: View {
     let cancel: () -> Void
     let confirm: () -> Void
     let refresh: () -> Void
+    @FocusState private var reviewHasFocus: Bool
+    @State private var hasLeftReview = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -39,6 +41,14 @@ struct FirstSyncReviewSheet: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // Start on the changes. Tab moves to Cancel, and returning to the changes
+            // by keyboard shows their focus ring too.
+            .focusable()
+            .focused($reviewHasFocus)
+            .focusEffectDisabled(!hasLeftReview)
+            .onChange(of: reviewHasFocus) { hadFocus, hasFocus in
+                if hadFocus && !hasFocus { hasLeftReview = true }
             }
             Divider()
             if let errorMessage {
