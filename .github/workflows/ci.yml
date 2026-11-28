@@ -25,6 +25,9 @@ jobs:
       - name: Test Core
         run: swift test --package-path Core
 
+      - name: Test the backup comparison command
+        run: swift test --package-path Tools/CompareBackups
+
       - name: Build Core for the iOS simulator
         if: matrix.os == 'macos-26'
         working-directory: Core
