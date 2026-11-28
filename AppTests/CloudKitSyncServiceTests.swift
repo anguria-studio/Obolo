@@ -518,6 +518,31 @@ struct CloudKitSyncServiceTests {
         #expect(state.phase == .current)
     }
 
+    @Test("Pages of the first fetch stay staged across relaunch until the full fetch is ready")
+    func firstFetchStagesEveryPageBeforeReview() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CloudSyncStateStore(url: directory.appending(path: AppPaths.cloudSyncStateFileName))
+        let first = syncedSubscription(name: "First page")
+        let second = syncedSubscription(name: "Second page")
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.zoneCreated = true
+        state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(first))]))
+        try store.save(state)
+        state = try #require(try store.load())
+        #expect(!state.canReplayRemoteChanges)
+        #expect(!state.canSendRecords)
+        state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(second))]))
+        #expect(!state.canReplayRemoteChanges)
+        state.initialFetchCompleted = true
+        #expect(state.canReplayRemoteChanges)
+        #expect(!state.canSendRecords)
+        #expect(Set(state.pendingRemoteDocument?.subscriptions.map(\.id) ?? []) == [first.id, second.id])
+        state.accountNeedsApproval = true
+        #expect(!state.canReplayRemoteChanges)
+        #expect(!state.canSendRecords)
+    }
+
     @Test("The first-fetch marker survives a save and load")
     func firstFetchMarkerRoundTrips() throws {
         let directory = temporaryDirectory()

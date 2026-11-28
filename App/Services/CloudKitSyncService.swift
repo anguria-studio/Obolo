@@ -42,7 +42,7 @@ struct CloudSyncStateFile: Codable, Sendable {
     var accountRecordName: String?
     var accountNeedsApproval = false
     var initialMergeCompleted = false
-    /// True after the first fetch finished (`didFetchChanges`), also when its merge was
+    /// True after a complete first fetch, also when its merge was
     /// refused. A replay that applies later can then complete the first merge. Nil in a
     /// file written before this key, and before the first fetch finishes.
     var initialFetchCompleted: Bool?
@@ -159,6 +159,13 @@ struct CloudSyncStateFile: Codable, Sendable {
         initialMergeCompleted && zoneCreated && !accountNeedsApproval && !hasUnappliedRemoteChanges
     }
 
+    /// The first fetch can arrive in pages. Its rows and logos stay staged together
+    /// until the whole fetch has finished, including after a restart.
+    var canReplayRemoteChanges: Bool {
+        !accountNeedsApproval && hasUnappliedRemoteChanges
+            && (initialMergeCompleted || initialFetchCompleted == true)
+    }
+
     var changesToSend: [SyncChange] {
         guard canSendRecords else { return [] }
         let conflictIDs = Set(conflicts.map(\.recordID))
@@ -252,15 +259,13 @@ struct CloudSyncStateFile: Codable, Sendable {
     /// Stamps `lastSuccessfulSyncAt` after a fetch, a send, or a replay that applied,
     /// unless a remote batch is still waiting to apply. Returns whether it stamped.
     mutating func recordSuccessfulSync(at date: Date) -> Bool {
-        guard !hasUnappliedRemoteChanges else { return false }
+        guard initialMergeCompleted, !hasUnappliedRemoteChanges else { return false }
         lastSuccessfulSyncAt = date
         return true
     }
 
     /// Whether a kept batch that applies outside a fetch (a replay) completes the first
-    /// merge, as `didFetchChanges` does. Only after the first fetch finished: a batch
-    /// replayed while that fetch still runs is part of it, and the first merge waits for
-    /// all of the iCloud records.
+    /// merge. A partial first fetch stays staged until all pages arrive.
     var replayCompletesInitialMerge: Bool {
         initialFetchCompleted == true && !initialMergeCompleted && !accountNeedsApproval
     }
@@ -628,6 +633,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     private var reportStatus: CloudSyncStatusHandler?
     private var remoteReplayTask: Task<Bool, any Error>?
     private var sentIconFingerprints: [String: String] = [:]
+    private var firstSyncBatchID = UUID()
+    private var firstFetchTask: Task<Void, Never>?
+    private var firstFetchError: (any Error)?
     private var isRunning = false
 
     init(
@@ -651,6 +659,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     ) async {
         guard syncEngine == nil else { return }
         isRunning = true
+        firstSyncBatchID = UUID()
+        firstFetchError = nil
         self.receiveRemoteChanges = receiveRemoteChanges
         self.reportStatus = reportStatus
         latestLocalSnapshot = CloudSyncLocalSnapshot(document: localDocument)
@@ -678,7 +688,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 )
                 return
             }
-            if try await replayRemoteChangesIfNeeded() {
+            // A first session refetches before offering even a previously staged review.
+            if state?.initialMergeCompleted == true, try await replayRemoteChangesIfNeeded() {
                 try await finishAppliedReplay()
             }
             // A local change that a failed queue write, or a session with sync off, did
@@ -723,6 +734,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
     func stop() async {
         isRunning = false
+        firstFetchTask?.cancel()
+        firstFetchTask = nil
         remoteReplayTask?.cancel()
         if let syncEngine { await syncEngine.cancelOperations() }
         _ = try? await remoteReplayTask?.value
@@ -770,6 +783,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         await waitForRemoteReplay()
         guard isRunning,
               var state,
+              state.initialMergeCompleted,
               !state.accountNeedsApproval,
               let conflict = state.conflicts.first(where: { $0.recordID == recordID })
         else { return }
@@ -800,7 +814,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             let selectedRemote = local.applying(SyncChangeSet(changes: [
                 conflict.resolution(.remote)
             ]))
-            guard let merge = await receiveRemoteChanges(local, selectedRemote),
+            guard let merge = await receiveRemoteChanges(local, selectedRemote, nil),
                   let latestState = self.state,
                   !latestState.accountNeedsApproval
             else {
@@ -851,6 +865,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     func approveCurrentAccount(localDocument: SyncedDocument) async {
         guard isRunning else { return }
         isRunning = false
+        firstFetchTask?.cancel()
+        firstFetchTask = nil
         remoteReplayTask?.cancel()
         if let syncEngine { await syncEngine.cancelOperations() }
         _ = try? await remoteReplayTask?.value
@@ -858,6 +874,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         sentIconFingerprints.removeAll()
         latestLocalSnapshot = CloudSyncLocalSnapshot(document: localDocument)
 
+        firstSyncBatchID = UUID()
+        firstFetchError = nil
         var resetState = CloudSyncStateFile(
             baseDocument: emptyDocument(using: localDocument)
         )
@@ -880,14 +898,20 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     /// Offers the kept remote batch to `AppModel` again, on the path that a start and a
     /// fetch use (`replayRemoteChangesIfNeeded`). `AppModel` calls this after a local
     /// save succeeds, when the last batch failed because the store could not save it.
-    func replayRemoteChanges() async {
-        guard isRunning,
-              syncEngine != nil,
-              let state,
-              !state.accountNeedsApproval,
-              state.hasUnappliedRemoteChanges else { return }
+    func replayRemoteChanges(approving reviewID: UUID?) async {
+        // A click can arrive while the preceding fetch is still publishing its preview.
+        await waitForRemoteReplay()
+        guard isRunning, let syncEngine, let state,
+              !state.accountNeedsApproval, state.hasUnappliedRemoteChanges else { return }
+        if let reviewID, !state.initialMergeCompleted {
+            while let fetch = firstFetchTask { await fetch.value }
+            guard isRunning, self.syncEngine === syncEngine, self.state?.accountNeedsApproval == false else { return }
+            // Other devices may edit iCloud while the sheet is open.
+            await startFirstFetch(using: syncEngine, approving: reviewID).value
+            return
+        }
         do {
-            if try await replayRemoteChangesIfNeeded() {
+            if try await replayRemoteChangesIfNeeded(approving: reviewID) {
                 try await finishAppliedReplay()
             }
             await publishStatus(phase: currentPhase)
@@ -904,7 +928,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         // An AppModel-initiated replay may already be waiting for the store. Let it
         // commit before handling the next change to either of its snapshots.
         switch event {
-        case .fetchedRecordZoneChanges, .fetchedDatabaseChanges, .sentRecordZoneChanges:
+        case .fetchedRecordZoneChanges, .fetchedDatabaseChanges, .sentRecordZoneChanges, .accountChange:
             await waitForRemoteReplay()
         default:
             break
@@ -914,6 +938,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             switch event {
             case .stateUpdate(let update):
                 guard var state else { return }
+                // Keep the last good token so a retry fetches any unreadable page again.
+                if !state.initialMergeCompleted, firstFetchError != nil { return }
                 state.engineState = update.stateSerialization
                 try persist(state)
                 self.state = state
@@ -927,9 +953,14 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 try await handleSentDatabaseChanges(changes, syncEngine: syncEngine)
             case .accountChange(let change):
                 try await handleAccountChange(change, syncEngine: syncEngine)
+            case .didFetchRecordZoneChanges(let fetch):
+                if state?.initialMergeCompleted == false, fetch.zoneID == CloudKitRecordCodec.zoneID, let error = fetch.error {
+                    firstFetchError = error
+                }
             case .didFetchChanges:
-                guard state?.accountNeedsApproval != true else { return }
-                try await completeInitialMergeIfNeeded()
+                // The explicit first fetch also reports database-level failures,
+                // which this delegate event alone cannot distinguish from an empty library.
+                guard state?.initialMergeCompleted == true, state?.accountNeedsApproval == false else { return }
                 try markSyncSuccessful()
                 await publishStatus(phase: currentPhase)
             case .didSendChanges:
@@ -938,13 +969,13 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 await publishStatus(phase: currentPhase)
             case .willFetchChanges,
                  .willFetchRecordZoneChanges,
-                 .didFetchRecordZoneChanges,
                  .willSendChanges:
                 break
             @unknown default:
                 Self.log.notice("Cloud sync received an event from a newer system.")
             }
         } catch {
+            if state?.initialMergeCompleted == false { firstFetchError = error }
             Self.log.error("Cloud sync cannot handle an event: \(error.localizedDescription, privacy: .public)")
             await publishStatus(
                 phase: .failed,
@@ -1023,10 +1054,14 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             stateSerialization: state.engineState,
             delegate: self
         )
-        configuration.automaticallySync = automaticallySync
+        // Keep the first session fetch-only until the reviewed merge is durable.
+        configuration.automaticallySync = state.initialMergeCompleted && automaticallySync
         let engine = CKSyncEngine(configuration)
         syncEngine = engine
-        if state.initialMergeCompleted, !state.zoneCreated, !state.accountNeedsApproval {
+        guard !state.accountNeedsApproval else { return }
+        if !state.initialMergeCompleted {
+            startFirstFetch(using: engine)
+        } else if !state.zoneCreated {
             engine.state.add(pendingDatabaseChanges: [
                 .saveZone(CKRecordZone(zoneID: CloudKitRecordCodec.zoneID))
             ])
@@ -1045,6 +1080,10 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             do {
                 decoded = try CloudKitRecordCodec.decode(modification.record)
             } catch {
+                if !state.initialMergeCompleted,
+                   CloudKitRecordCodec.syncRecordID(for: modification.record.recordID) != nil {
+                    throw error
+                }
                 Self.log.error(
                     "Cloud sync ignored an invalid record: \(error.localizedDescription, privacy: .public)"
                 )
@@ -1071,6 +1110,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         }
 
         guard !changes.isEmpty else { return }
+        if !state.initialMergeCompleted { firstSyncBatchID = UUID() }
         state.stageRemoteChanges(SyncChangeSet(changes: changes))
         try keepRemoteChanges(state)
         try await replayRemoteChangesIfNeeded()
@@ -1108,23 +1148,41 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         )
     }
 
-    /// Completes the first three-way merge only after CloudKit has finished its first
-    /// fetch. Until this point the engine has no record or zone changes to send.
-    /// `didFetchChanges` calls it, and so does a replay that applies after that fetch
-    /// (`finishAppliedReplay`).
-    private func completeInitialMergeIfNeeded() async throws {
-        guard var state,
-              !state.initialMergeCompleted,
-              !state.accountNeedsApproval else { return }
-        if state.pendingRemoteDocument == nil || state.initialFetchCompleted != true {
-            if state.pendingRemoteDocument == nil { state.stageRemoteChanges(SyncChangeSet(changes: [])) }
-            // If the store refuses this merge, a replay that applies later completes it.
-            state.initialFetchCompleted = true
-            try keepRemoteChanges(state)
+    @discardableResult
+    private func startFirstFetch(using engine: CKSyncEngine, approving reviewID: UUID? = nil) -> Task<Void, Never> {
+        let task = Task {
+            await fetchFirstSync(using: engine, approving: reviewID)
+            if syncEngine === engine { firstFetchTask = nil }
         }
+        firstFetchTask = task
+        return task
+    }
 
-        try await replayRemoteChangesIfNeeded()
-        try markInitialMergeCompleted()
+    /// A successful fetch covers every page and the database itself. Each page and
+    /// its token are staged together. A failed or interrupted fetch cannot start uploads.
+    private func fetchFirstSync(using engine: CKSyncEngine, approving reviewID: UUID? = nil) async {
+        guard isRunning, syncEngine === engine, var fetching = state,
+              !fetching.initialMergeCompleted, !fetching.accountNeedsApproval else { return }
+        do {
+            fetching.initialFetchCompleted = false
+            try keepRemoteChanges(fetching)
+            firstFetchError = nil
+            await publishStatus(phase: .preparing)
+            try await engine.fetchChanges()
+            guard isRunning, syncEngine === engine, var fetched = state,
+                  !fetched.accountNeedsApproval else { return }
+            if let firstFetchError { throw firstFetchError }
+            if fetched.pendingRemoteDocument == nil { fetched.stageRemoteChanges(SyncChangeSet(changes: [])) }
+            fetched.initialFetchCompleted = true
+            try keepRemoteChanges(fetched)
+            if try await replayRemoteChangesIfNeeded(approving: reviewID) {
+                try await finishAppliedReplay()
+            }
+            await publishStatus(phase: currentPhase)
+        } catch {
+            guard isRunning, syncEngine === engine, state?.accountNeedsApproval == false else { return }
+            await publishStatus(phase: .failed, message: "Obolo could not complete the first sync. \(error.localizedDescription)")
+        }
     }
 
     private func markInitialMergeCompleted() throws {
@@ -1136,29 +1194,34 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         try persist(mergedState)
         self.state = mergedState
 
-        if !mergedState.zoneCreated {
-            syncEngine?.state.add(pendingDatabaseChanges: [
-                .saveZone(CKRecordZone(zoneID: CloudKitRecordCodec.zoneID))
-            ])
-        } else {
-            refreshEnginePendingChanges()
-        }
+        firstFetchTask = nil
+        // The first engine only fetched. Resume automatic sync with the saved
+        // tokens and expose the upload queue after installing the reviewed changes.
+        initializeEngine()
+        refreshEnginePendingChanges()
     }
 
     /// Offers the kept remote batch to `AppModel`. Returns true when it applied and the
     /// state no longer keeps it.
     @discardableResult
-    private func replayRemoteChangesIfNeeded() async throws -> Bool {
+    private func replayRemoteChangesIfNeeded(approving reviewID: UUID? = nil) async throws -> Bool {
         if let remoteReplayTask { return try await remoteReplayTask.value }
         guard isRunning,
               let state,
-              !state.accountNeedsApproval,
+              state.canReplayRemoteChanges,
               let remote = state.pendingRemoteDocument,
               let receiveRemoteChanges else { return false }
         let base = state.baseDocument
+        let firstSync = state.initialMergeCompleted ? nil : FirstSyncBatch(
+            id: firstSyncBatchID,
+            logoIDs: Set(state.pendingRemoteAssets.keys.compactMap { name in
+                CloudKitRecordCodec.syncRecordID(for: CKRecord.ID(recordName: name, zoneID: CloudKitRecordCodec.zoneID))
+            }),
+            approvedReviewID: reviewID
+        )
         let task = Task {
             defer { remoteReplayTask = nil }
-            guard let merge = await receiveRemoteChanges(base, remote) else { return false }
+            guard let merge = await receiveRemoteChanges(base, remote, firstSync) else { return false }
             return try await self.finishRemoteReplay(merge)
         }
         remoteReplayTask = task
@@ -1194,13 +1257,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         return true
     }
 
-    /// A kept batch applied on a replay, outside the fetch that delivered it. Does what
-    /// `didFetchChanges` does for a fetch: completes the first merge when only this batch
-    /// held it back (`replayCompletesInitialMerge`), and stamps the sync as successful
-    /// (`recordSuccessfulSync`). A replay that is refused again does not reach this.
-    ///
-    /// At a start the engine does not exist yet. `initializeEngine` then adds the zone,
-    /// and `start` adds the pending records.
+    /// Release queued uploads and stamp success only after the local merge commits.
     private func finishAppliedReplay() async throws {
         if state?.replayCompletesInitialMerge == true {
             try markInitialMergeCompleted()
@@ -1448,7 +1505,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         await reportStatus(CloudSyncSnapshot(
             phase: phase,
             pendingChangeCount: state?.pendingChanges.count ?? 0,
-            conflicts: state?.conflicts ?? [],
+            conflicts: state?.initialMergeCompleted == true ? state?.conflicts ?? [] : [],
             lastSuccessfulSyncAt: state?.lastSuccessfulSyncAt,
             message: message,
             requiresAccountApproval: state?.accountNeedsApproval ?? false

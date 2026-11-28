@@ -16,7 +16,7 @@ Obolo reads CSVs and backup files you choose on your Mac. In **Settings → Data
 
 ## Optional iCloud sync
 
-**Sync with iCloud** starts off on each Mac. Turn it on in **Settings → Data** to sync your library between Macs using the same Apple Account. Before the first merge, Obolo makes a local safety backup.
+**Sync with iCloud** starts off on each Mac. Turn it on in **Settings → Data** to sync your library between Macs using the same Apple Account. Before the first merge, Obolo makes a local safety backup. If both libraries contain subscriptions, Obolo shows the proposed changes. Select **Continue** to apply them or **Cancel** to turn off sync on this Mac.
 
 Obolo uses Apple’s CloudKit to store this data in your private iCloud database:
 
