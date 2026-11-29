@@ -8,6 +8,8 @@ Keep user-visible changes under **Unreleased** in the [changelog](../CHANGELOG.m
 
 Run the commands below from the repository root. Archiving uses the team's Apple Development identity. Export uses the distribution identity and matching provisioning profile for the App Group, CloudKit, and push notifications. The export options select production CloudKit, and Xcode takes the APNs environment from the distribution profile. Deploy the CloudKit schema to production before distributing either edition.
 
+Follow the [two-Mac iCloud sync validation guide](icloud-sync-validation.md) to exercise the signed builds with a disposable CloudKit library.
+
 ## Direct download
 
 Use the **Obolo Direct** scheme to test Google’s optional icon fallback. The default project and the Mac App Store scheme use website icons alone.
