@@ -22,19 +22,16 @@ struct CategoryChart: View {
             grouping: ledger.summaries.filter(\.countsInTotals),
             by: \.category.id
         ).mapValues(\.count)
-        return ledger.categoryTotals
-            .filter { $0.monthly > 0 }
-            .sorted { $0.monthly > $1.monthly }
-            .map {
-                IsoStack.Entry(
-                    id: $0.category.id,
-                    name: $0.category.name,
-                    color: DS.category($0.category.tint),
-                    monthly: $0.monthly,
-                    share: $0.share,
-                    count: counts[$0.category.id] ?? 0
-                )
-            }
+        return ledger.homeBreakdown.slices.map {
+            IsoStack.Entry(
+                id: $0.category.id,
+                name: $0.category.name,
+                color: DS.category($0.category.tint),
+                monthly: $0.monthly,
+                share: $0.share,
+                count: counts[$0.category.id] ?? 0
+            )
+        }
     }
 
     var body: some View {

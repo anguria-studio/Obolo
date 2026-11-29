@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import OboloCore
 
 /// Home's shares never read "0%" for something that costs money: a share above zero
 /// that rounds to nothing reads "<1%".
