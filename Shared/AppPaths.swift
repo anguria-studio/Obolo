@@ -12,7 +12,13 @@ enum AppPathsError: Error, Equatable {
 /// where the store lives.
 enum AppPaths {
     static let appGroupIdentifier = "group.studio.anguria.obolo"
+    #if OBOLO_SYNC_VALIDATION
+    // The Mac validation build uses the registered App Group, with its own
+    // library, sync token, backups and logos for the validation zone.
+    static let directoryName = "Obolo Sync Validation"
+    #else
     static let directoryName = "Obolo"
+    #endif
     static let cloudSyncStateFileName = "cloud-sync.json"
     static let cloudSyncBackupsDirectoryName = "iCloud Backups"
 

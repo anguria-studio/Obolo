@@ -5,6 +5,23 @@ import Testing
 
 @Suite("CloudKit sync adapter")
 struct CloudKitSyncServiceTests {
+    @Test("The Mac sync codec accepts records only from its own zone")
+    func zoneIdentity() {
+        #if OBOLO_SYNC_VALIDATION
+        let expectedZone = "OboloValidation38"
+        let unrelatedZone = "OboloData"
+        #else
+        let expectedZone = "OboloData"
+        let unrelatedZone = "OboloValidation38"
+        #endif
+        let recordID = CloudKitRecordCodec.recordID(for: .preferences)
+        #expect(recordID.zoneID.zoneName == expectedZone)
+        #expect(CloudKitRecordCodec.syncRecordID(for: CKRecord.ID(
+            recordName: recordID.recordName,
+            zoneID: CKRecordZone.ID(zoneName: unrelatedZone)
+        )) == nil)
+    }
+
     @Test("CloudKit record names round-trip every sync identity")
     func recordIdentitiesRoundTrip() {
         let values: [SyncRecordID] = [

@@ -1,5 +1,7 @@
 # Validate iCloud sync on two physical Macs
 
+For a Mac and iPhone, use the [Mac and iPhone validation guide](iphone-sync-validation.md). It uses a dedicated Development zone on both devices.
+
 **Status: Pending.** The one-Mac check used two macOS accounts and disposable data. That run passed. Use this procedure for the outstanding two-physical-Mac check. It also verifies the merged first-sync review on hardware. [Issue #38](https://github.com/anguria-studio/Obolo/issues/38), [issue #23](https://github.com/anguria-studio/Obolo/issues/23)
 
 ## Set up the test

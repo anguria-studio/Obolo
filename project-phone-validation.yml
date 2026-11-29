@@ -1,0 +1,93 @@
+# Generate with xcodegen generate --spec project-phone-validation.yml.
+name: OboloPhoneValidation
+
+options:
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+
+packages:
+  OboloCore:
+    path: Core
+
+targetTemplates:
+  Validation:
+    sources:
+      - App/Services/CloudSyncService.swift
+      - App/Services/CloudKitSyncService.swift
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+      - sdk: CloudKit.framework
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_SYNC_VALIDATION"
+
+targets:
+  OboloPhoneValidation:
+    templates:
+      - Validation
+    type: application
+    platform: iOS
+    sources:
+      - path: PhoneValidation
+    info:
+      path: build/PhoneValidationInfo.plist
+      properties:
+        CFBundleDisplayName: Obolo Sync Validation
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIBackgroundModes:
+          - remote-notification
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.syncvalidation
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        DEVELOPMENT_TEAM: L2P2KC4C69
+        CODE_SIGN_ENTITLEMENTS: Configuration/PhoneValidation.entitlements
+
+  OboloPhoneValidationTests:
+    templates:
+      - Validation
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      # Run model tests on the Mac without launching the app or using CloudKit.
+      - path: PhoneValidation/PhoneSyncModel.swift
+      - path: PhoneValidationTests
+      - path: App/Services/LogoStore.swift
+      - path: App/Services/CalendarLogo.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.syncvalidation.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  OboloPhoneValidation:
+    build:
+      targets:
+        OboloPhoneValidation: all
+    run:
+      config: Debug
+
+  OboloPhoneValidationTests:
+    build:
+      targets:
+        OboloPhoneValidationTests: [test]
+    test:
+      config: Debug
+      targets:
+        - OboloPhoneValidationTests

@@ -158,6 +158,11 @@ struct DataPane: View {
 
     private var cloudSync: some View {
         PrefSection("iCloud") {
+            #if OBOLO_SYNC_VALIDATION
+            PrefRow("Development test zone") {
+                PrefValue(CloudKitRecordCodec.zoneName)
+            }
+            #endif
             PrefRow(
                 "Sync with iCloud",
                 "Keep subscriptions, categories, manual rates and selected data settings in your private iCloud database."

@@ -4,6 +4,14 @@ import Foundation
 import OboloCore
 import OSLog
 
+private enum CloudSyncDevice {
+    #if os(iOS)
+    static let name = "iPhone"
+    #else
+    static let name = "Mac"
+    #endif
+}
+
 private enum CloudSyncCoding {
     static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
@@ -293,9 +301,9 @@ struct CloudSyncStateStore: Sendable {
         var errorDescription: String? {
             switch self {
             case .unsupportedVersion:
-                "A newer version of Obolo wrote the iCloud sync state on this Mac. Update Obolo to continue. Your data on this Mac is unchanged."
+                "A newer version of Obolo wrote the iCloud sync state on this \(CloudSyncDevice.name). Update Obolo to continue. Your data on this \(CloudSyncDevice.name) is unchanged."
             case .unreadable:
-                "Obolo cannot read the iCloud sync state on this Mac. Your data on this Mac is unchanged."
+                "Obolo cannot read the iCloud sync state on this \(CloudSyncDevice.name). Your data on this \(CloudSyncDevice.name) is unchanged."
             }
         }
     }
@@ -442,7 +450,11 @@ enum CloudKitRecordCodec {
         }
     }
 
+    #if OBOLO_SYNC_VALIDATION
+    static let zoneName = "OboloValidation38"
+    #else
     static let zoneName = "OboloData"
+    #endif
     static let payloadKey = "payload"
     static let iconAssetKey = "iconAsset"
     static let maximumIconBytes = 8 * 1_024 * 1_024
@@ -684,7 +696,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 )
                 await publishStatus(
                     phase: .paused,
-                    message: "Obolo cannot read the iCloud sync state on this Mac. Your data on this Mac is unchanged."
+                    message: "Obolo cannot read the iCloud sync state on this \(CloudSyncDevice.name). Your data on this \(CloudSyncDevice.name) is unchanged."
                 )
                 return
             }
@@ -828,7 +840,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             latestLocalSnapshot = latestLocalSnapshot?.afterApplying(merge)
 
             do {
-                try await Self.installRemoteAssets(
+                try await applyRemoteAssets(
                     from: latestState, result: result, changes: [conflict.resolution(.remote)]
                 )
             } catch {
@@ -954,7 +966,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             case .accountChange(let change):
                 try await handleAccountChange(change, syncEngine: syncEngine)
             case .didFetchRecordZoneChanges(let fetch):
-                if state?.initialMergeCompleted == false, fetch.zoneID == CloudKitRecordCodec.zoneID, let error = fetch.error {
+                if state?.initialMergeCompleted == false, fetch.zoneID == CloudKitRecordCodec.zoneID,
+                   let error = fetch.error, !isMissingFreshValidationZone(error) {
                     firstFetchError = error
                 }
             case .didFetchChanges:
@@ -1041,9 +1054,16 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         _ context: CKSyncEngine.FetchChangesContext,
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.FetchChangesOptions {
-        guard state?.accountNeedsApproval == true else { return context.options }
         var options = context.options
+        #if OBOLO_SYNC_VALIDATION
+        let zoneID = CloudKitRecordCodec.zoneID
+        let allowed = state?.accountNeedsApproval != true && options.scope.contains(zoneID)
+        options.scope = .zoneIDs(allowed ? [zoneID] : [])
+        options.prioritizedZoneIDs = options.prioritizedZoneIDs.filter { allowed && $0 == zoneID }
+        #else
+        guard state?.accountNeedsApproval == true else { return options }
         options.scope = .allExcluding([CloudKitRecordCodec.zoneID])
+        #endif
         return options
     }
 
@@ -1056,6 +1076,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         )
         // Keep the first session fetch-only until the reviewed merge is durable.
         configuration.automaticallySync = state.initialMergeCompleted && automaticallySync
+        #if OBOLO_SYNC_VALIDATION
+        configuration.subscriptionID = "\(CloudKitRecordCodec.zoneName)-\(CloudSyncDevice.name)"
+        #endif
         let engine = CKSyncEngine(configuration)
         syncEngine = engine
         guard !state.accountNeedsApproval else { return }
@@ -1144,7 +1167,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         refreshEnginePendingChanges()
         await publishStatus(
             phase: .paused,
-            message: "The Obolo iCloud data was removed. Your data on this Mac is unchanged."
+            message: "The Obolo iCloud data was removed. Your data on this \(CloudSyncDevice.name) is unchanged."
         )
     }
 
@@ -1168,7 +1191,12 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             try keepRemoteChanges(fetching)
             firstFetchError = nil
             await publishStatus(phase: .preparing)
-            try await engine.fetchChanges()
+            do {
+                try await engine.fetchChanges()
+            } catch where isMissingFreshValidationZone(error) {
+                // The first fetch can encounter a validation zone that has never existed.
+                // Initial merge queues its creation once the reviewed data is durable.
+            }
             guard isRunning, syncEngine === engine, var fetched = state,
                   !fetched.accountNeedsApproval else { return }
             if let firstFetchError { throw firstFetchError }
@@ -1183,6 +1211,21 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             guard isRunning, syncEngine === engine, state?.accountNeedsApproval == false else { return }
             await publishStatus(phase: .failed, message: "Obolo could not complete the first sync. \(error.localizedDescription)")
         }
+    }
+
+    private func isMissingFreshValidationZone(_ error: any Error) -> Bool {
+        #if OBOLO_SYNC_VALIDATION
+        guard let state, !state.initialMergeCompleted, !state.zoneCreated,
+              state.pendingRemoteRecordIDs?.isEmpty != false,
+              let cloudError = error as? CKError else { return false }
+        if cloudError.code == .zoneNotFound { return true }
+        guard cloudError.code == .partialFailure,
+              let zoneErrors = cloudError.partialErrorsByItemID, zoneErrors.count == 1,
+              let zoneError = zoneErrors[CloudKitRecordCodec.zoneID] as? CKError else { return false }
+        return zoneError.code == .zoneNotFound
+        #else
+        return false
+        #endif
     }
 
     private func markInitialMergeCompleted() throws {
@@ -1241,7 +1284,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
               currentState.hasUnappliedRemoteChanges else { return false }
         latestLocalSnapshot = latestLocalSnapshot?.afterApplying(merge)
 
-        try await Self.installRemoteAssets(from: currentState, result: merge.result)
+        try await applyRemoteAssets(from: currentState, result: merge.result)
         guard isRunning, !Task.isCancelled,
               var latestState = self.state,
               !latestState.accountNeedsApproval,
@@ -1429,7 +1472,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             Task { await syncEngine.cancelOperations() }
             await publishStatus(
                 phase: .paused,
-                message: "The iCloud account changed. Your data on this Mac is unchanged."
+                message: "The iCloud account changed. Your data on this \(CloudSyncDevice.name) is unchanged."
             )
         }
     }
@@ -1468,7 +1511,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         case .restricted:
             await publishStatus(
                 phase: .paused,
-                message: "This Mac does not allow access to the iCloud account."
+                message: "This \(CloudSyncDevice.name) does not allow access to the iCloud account."
             )
         case .couldNotDetermine:
             await publishStatus(
@@ -1539,11 +1582,25 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     @MainActor
+    private func applyRemoteAssets(
+        from state: CloudSyncStateFile,
+        result: SyncMergeResult,
+        changes: [SyncChange]? = nil
+    ) throws {
+        #if os(iOS)
+        let logos = LogoStore(directory: iconsDirectory)
+        #else
+        let logos = LogoStore.shared
+        #endif
+        try Self.installRemoteAssets(from: state, result: result, changes: changes, in: logos)
+    }
+
+    @MainActor
     static func installRemoteAssets(
         from state: CloudSyncStateFile,
         result: SyncMergeResult,
         changes: [SyncChange]? = nil,
-        in logos: LogoStore = .shared
+        in logos: LogoStore
     ) throws {
         let newConflicts = Set(result.conflicts.map(\.recordID))
         let priorConflicts = Set(state.conflicts.map(\.recordID))
