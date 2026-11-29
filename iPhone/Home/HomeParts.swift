@@ -76,6 +76,7 @@ struct Readout: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(content.accessibilityText)
         .accessibilityAddTraits(.updatesFrequently)
+        .accessibilityIdentifier("home-readout")
     }
 
     @ViewBuilder
@@ -163,7 +164,8 @@ enum HomeChart: String, CaseIterable, Identifiable {
 
 /// CATEGORY | MONTHS | SUBS: a pill-shaped switch, mono 11 pt.
 struct ChartSwitch: View {
-    @Binding var selection: HomeChart
+    let selection: HomeChart
+    let onSelect: (HomeChart) -> Void
     @Namespace private var pill
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -172,7 +174,7 @@ struct ChartSwitch: View {
             ForEach(HomeChart.allCases) { chart in
                 let isOn = selection == chart
                 Button {
-                    withAnimation(reduceMotion ? nil : .glide(0.25)) { selection = chart }
+                    onSelect(chart)
                 } label: {
                     Text(chart.title)
                         .phoneLabel(size: 11, color: isOn ? PhoneDS.Palette.ink : PhoneDS.Palette.inkMuted)

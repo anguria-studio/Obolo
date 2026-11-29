@@ -90,7 +90,6 @@ struct SlabModel: Equatable {
     struct Piece: Equatable {
         let u0: CGFloat
         let u1: CGFloat
-        let label: String
     }
 
     let color: Color
@@ -106,14 +105,15 @@ struct SlabModel: Equatable {
                 color: PhoneDS.category(slice.category.tint),
                 z0: z.z0,
                 z1: z.z1,
-                pieces: zip(slice.items, widths).map { Piece(u0: $1.u0, u1: $1.u1, label: Initials.of($0.name)) }
+                pieces: widths.map { Piece(u0: $0.u0, u1: $0.u1) }
             )
         }
     }
 }
 
 /// The isometric category stack on its floor grid. The touched slab slides out 24 pt
-/// and splits into its subscriptions; the others fade to 28%.
+/// and splits into its subscriptions; the others fade to 28%. Tapping a slab picks
+/// its category; tapping a piece of the split slab picks that subscription.
 struct CubeChart: View, Equatable {
     let slabs: [SlabModel]
     /// The touched slab (from the bottom) and its selected piece.
@@ -122,6 +122,13 @@ struct CubeChart: View, Equatable {
     /// The touch just moved into this slab: slide first, then split with a stagger.
     let entering: Bool
     let reduceMotion: Bool
+    /// A tap on slab `slab` (from the bottom), on piece `piece` when it is split.
+    var onSelect: (_ slab: Int, _ piece: Int?) -> Void = { _, _ in }
+
+    nonisolated static func == (lhs: CubeChart, rhs: CubeChart) -> Bool {
+        lhs.slabs == rhs.slabs && lhs.hot == rhs.hot && lhs.piece == rhs.piece
+            && lhs.entering == rhs.entering && lhs.reduceMotion == rhs.reduceMotion
+    }
 
     var body: some View {
         let grid = CubeGeometry.floorGrid
@@ -150,13 +157,17 @@ struct CubeChart: View, Equatable {
             faces(whole, color: model.color, opacities: (0.38, 0.2, 0.3))
                 .opacity(isHot ? 0 : 1)
                 .animation(swap, value: isHot)
+                .onTapGesture { onSelect(index, nil) }
+                .allowsHitTesting(!isHot)
             ZStack {
                 ForEach(model.pieces.indices, id: \.self) { k in
                     piece(model, k, isHot: isHot)
+                        .onTapGesture { onSelect(index, k) }
                 }
             }
             .opacity(isHot ? 1 : 0)
             .animation(swap, value: isHot)
+            .allowsHitTesting(isHot)
         }
         .offset(CubeGeometry.alongU(pull))
         .animation(reduceMotion ? .easeOut(duration: 0.2) : slide, value: isHot)
@@ -170,19 +181,10 @@ struct CubeChart: View, Equatable {
         let faces = CubeGeometry.faces(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1)
         let spread = isHot && !reduceMotion ? CubeGeometry.spread(index: k, count: model.pieces.count) : 0
         let delay = isHot && entering ? 0.12 + 0.03 * Double(k) : 0
-        let labelPoint = CubeGeometry.iso((shape.u0 + shape.u1) / 2, CubeGeometry.side, (model.z0 + model.z1) / 2)
-        return ZStack {
-            self.faces(faces, color: model.color, opacities: isSelected ? (0.85, 0.62, 0.72) : (0.3, 0.16, 0.24))
-                .animation(.easeOut(duration: 0.14), value: isSelected)
-            Text(shape.label)
-                .font(PhoneDS.font(.monoMedium, 10))
-                .foregroundStyle(PhoneDS.Palette.ink)
-                .fixedSize()
-                .position(labelPoint)
-                .opacity(isSelected ? 1 : 0)
-                .animation(.easeOut(duration: 0.14), value: isSelected)
-        }
-        .offset(CubeGeometry.alongU(spread))
+        // No initials: the readout already names the picked subscription.
+        return self.faces(faces, color: model.color, opacities: isSelected ? (0.85, 0.62, 0.72) : (0.3, 0.16, 0.24))
+            .animation(.easeOut(duration: 0.14), value: isSelected)
+            .offset(CubeGeometry.alongU(spread))
         .animation(.glide(0.34).delay(delay), value: spread)
     }
 
@@ -215,7 +217,8 @@ struct RailTicks: View, Equatable {
     let scrub: ScrubState
 
     var body: some View {
-        let index = scrub.finger.flatMap { geometry.continuousIndex(at: $0) }
+        // Under the thumb while it is down; around the picked tick once it lifts.
+        let index = geometry.fisheyeIndex(finger: scrub.finger, active: scrub.active)
         let ys = geometry.positions(around: index)
         let activeCluster = scrub.active.map { geometry.clusters[$0] }
         ZStack {
@@ -314,6 +317,14 @@ struct RingChart: View, Equatable {
     let pickedName: String
     let pickedAmount: String
     let pickedShare: String
+    /// A tap on segment `index` (rail order).
+    var onSelect: (Int) -> Void = { _ in }
+
+    nonisolated static func == (lhs: RingChart, rhs: RingChart) -> Bool {
+        lhs.items == rhs.items && lhs.categories == rhs.categories && lhs.selected == rhs.selected
+            && lhs.activeCount == rhs.activeCount && lhs.pickedName == rhs.pickedName
+            && lhs.pickedAmount == rhs.pickedAmount && lhs.pickedShare == rhs.pickedShare
+    }
 
     static func build(railItems: [HomeBreakdown.Item], clusters: [Int]) -> (items: [RingItemModel], categories: [RingCategoryModel]) {
         let sweeps = RingGeometry.sweeps(railItems.map { NSDecimalNumber(decimal: $0.monthly).doubleValue })
@@ -366,6 +377,8 @@ struct RingChart: View, Equatable {
                 shape
                     .fill(item.color.opacity(fill))
                     .overlay(shape.stroke(item.color.opacity(stroke), lineWidth: 1))
+                    .contentShape(shape)
+                    .onTapGesture { onSelect(index) }
             }
             ForEach(categories.indices, id: \.self) { index in
                 let category = categories[index]
@@ -377,6 +390,7 @@ struct RingChart: View, Equatable {
                 .fill(category.color.opacity(selectedCategory == nil || selectedCategory == category.category ? 1 : 0.3))
             }
             centre
+                .allowsHitTesting(false)
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         .animation(.easeOut(duration: 0.18), value: selected)
@@ -447,6 +461,13 @@ struct MonthsChart: View, Equatable {
     let activeText: String
     let scrub: ScrubState
     let reduceMotion: Bool
+
+    /// Each column's top in chart space, `nil` where nothing is drawn: what a tap is
+    /// tested against.
+    static func tops(_ columns: [ColumnModel], average: Double) -> [CGFloat?] {
+        let scale = MonthsGeometry.scale(maximum: max(columns.filter { !$0.isBeforeRecord }.map(\.charged).max() ?? 0, average))
+        return columns.map { $0.isBeforeRecord ? nil : MonthsGeometry.y($0.charged, top: scale.top) }
+    }
 
     static func columns(_ year: MonthsYear, calendar: Calendar) -> [ColumnModel] {
         year.columns.map {
@@ -557,7 +578,8 @@ struct MonthsChart: View, Equatable {
             .frame(width: 42, height: 42)
             .position(x: x, y: 286)
             .animation(reduceMotion ? nil : .glide(0.14), value: x)
-            .opacity(scrub.active == nil ? 0 : 1)
+            .opacity(scrub.finger == nil ? 0 : 1)
+            .animation(.easeOut(duration: 0.2), value: scrub.finger == nil)
             .allowsHitTesting(false)
     }
 

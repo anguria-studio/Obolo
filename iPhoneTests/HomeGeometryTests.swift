@@ -144,13 +144,32 @@ struct HomeGeometryTests {
         #expect(big.top == 2_400)
     }
 
-    @Test("Split pieces are labelled with up to two initials")
-    func initials() {
-        #expect(Initials.of("Basic-Fit") == "BF")
-        #expect(Initials.of("Claude Max") == "CM")
-        #expect(Initials.of("Netflix") == "N")
-        #expect(Initials.of("Apple Developer Program") == "AD")
-        #expect(Initials.of("") == "")
+    @Test("A tap lands on a column from just above its top to its letter")
+    func columnHit() {
+        // August reaches up to y 70 in the board; December has no record.
+        var tops: [CGFloat?] = Array(repeating: 200, count: 12)
+        tops[7] = 70
+        tops[11] = nil
+        let august = MonthsGeometry.columnCentre(7)
+        #expect(MonthsGeometry.columnHit(x: august, y: 60, tops: tops) == 7)
+        #expect(MonthsGeometry.columnHit(x: august, y: 330, tops: tops) == 7)
+        // Empty chart space above a column, or below its letter.
+        #expect(MonthsGeometry.columnHit(x: MonthsGeometry.columnCentre(3), y: 120, tops: tops) == nil)
+        #expect(MonthsGeometry.columnHit(x: august, y: 345, tops: tops) == nil)
+        // Outside the year, and where nothing is drawn.
+        #expect(MonthsGeometry.columnHit(x: 20, y: 250, tops: tops) == nil)
+        #expect(MonthsGeometry.columnHit(x: MonthsGeometry.columnCentre(11), y: 300, tops: tops) == nil)
+        // A tiny column is still at least 44 pt tall to the finger.
+        tops[0] = MonthsGeometry.baseline - 2
+        #expect(MonthsGeometry.columnHit(x: MonthsGeometry.columnCentre(0), y: MonthsGeometry.baseline - 40, tops: tops) == 0)
+    }
+
+    @Test("Once the finger lifts, the fisheye stays open around the picked tick")
+    func fisheyeAfterLift() {
+        let rail = RailGeometry(clusters: Self.boardClusters)
+        #expect(rail.fisheyeIndex(finger: nil, active: nil) == nil)
+        #expect(rail.fisheyeIndex(finger: nil, active: 9) == 9)
+        #expect(rail.fisheyeIndex(finger: rail.rest[4], active: 9) == 4)
     }
 
     @Test("Amounts split around the number, whichever side the symbol sits")

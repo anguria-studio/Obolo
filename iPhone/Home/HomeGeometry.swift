@@ -96,6 +96,13 @@ struct RailGeometry: Equatable {
         return CGFloat(count - 1)
     }
 
+    /// Where the fisheye opens: under the finger while it is down, around the picked
+    /// tick once it lifts, and nowhere with nothing picked.
+    func fisheyeIndex(finger: CGFloat?, active: Int?) -> CGFloat? {
+        if let finger { return continuousIndex(at: finger) }
+        return active.map { CGFloat($0) }
+    }
+
     /// The thumb ring's centre: the finger, held to the rail with the rubber band.
     func thumbY(for y: CGFloat) -> CGFloat {
         if y < Self.top { return Self.top - (Self.top - y) * Self.rubberBand }
@@ -278,6 +285,18 @@ enum MonthsGeometry {
         return min(columns - 1, max(0, index))
     }
 
+    /// The column a tap at (`x`, `y`) lands on: within the year's columns, from 20 pt
+    /// above the column's top (and never less than 44 pt tall) down to its letter.
+    /// `tops` holds each column's top, `nil` where none is drawn. Anything else is
+    /// empty chart space.
+    static func columnHit(x: CGFloat, y: CGFloat, tops: [CGFloat?]) -> Int? {
+        guard x >= left, x <= right else { return nil }
+        let index = column(at: x)
+        guard tops.indices.contains(index), let top = tops[index] else { return nil }
+        let upper = min(top - 20, baseline - 44)
+        return y >= upper && y <= baseline + 26 ? index : nil
+    }
+
     /// The axis: three guide values and the amount the plot's full height stands for.
     /// Guides step by the 1, 2 or 5 × a power of ten nearest a third of the tallest
     /// column, and the plot reaches 3.6 steps (or the tallest column, if higher): the
@@ -294,19 +313,5 @@ enum MonthsGeometry {
     static func y(_ value: Double, top: Double) -> CGFloat {
         guard top > 0 else { return baseline }
         return baseline - plotHeight * CGFloat(value / top)
-    }
-}
-
-// MARK: - Labels
-
-enum Initials {
-    /// Up to two letters for a split piece's label: the first letters of the first two
-    /// words ("Basic-Fit" → "BF"), or the first letter of a single word ("Netflix" → "N").
-    static func of(_ name: String) -> String {
-        let words = name
-            .split { !$0.isLetter && !$0.isNumber }
-            .filter { !$0.isEmpty }
-        let letters = words.prefix(2).compactMap(\.first)
-        return String(letters).uppercased()
     }
 }

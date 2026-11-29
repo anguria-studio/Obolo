@@ -6,7 +6,9 @@ import SwiftUI
 ///
 /// Charts sit straight on the background; only the month card is a card. Scrubbing
 /// follows each chart's own direction: up and down the rail for Category and Subs,
-/// sideways along the columns for Months.
+/// sideways along the columns for Months. A tap selects too (a slab or one of its
+/// pieces, a column, a segment), and a selection stays after the finger lifts until a
+/// tap anywhere else dismisses it. A sideways swipe pages between the three charts.
 struct HomeScreen: View {
     let model: PhoneLibrary
     let onAttention: () -> Void
@@ -21,8 +23,16 @@ struct HomeScreen: View {
     @State private var shownYear: Int?
     @State private var memo = HomeMemo()
     @State private var haptics = RailHaptics()
-    @AccessibilityFocusState private var railFocused: Bool
-    @AccessibilityFocusState private var monthsFocused: Bool
+    /// Which way the last chart change went, for the paging slide.
+    @State private var pageForward = true
+    /// How far the chart follows a sideways swipe between charts.
+    @State private var swipe: CGFloat = 0
+    /// Whether the current drag is a swipe between charts: `nil` until it is decided.
+    @State private var swipeMode: Bool?
+    /// The chart area, in the screen's coordinate space.
+    @State private var chartFrame: CGRect = .zero
+    /// A touch on the Months chart: where it started and whether it became a scrub.
+    @State private var monthsTouch: MonthsTouch?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
 
@@ -61,7 +71,7 @@ struct HomeScreen: View {
                 )
                 chartArea(figures, monthsYear: monthsYear, width: proxy.size.width, height: chartHeight)
                     .padding(.horizontal, -16)
-                ChartSwitch(selection: $chart)
+                ChartSwitch(selection: chart, onSelect: go(to:))
                     .padding(.top, 6)
                     .padding(.bottom, 12)
                 MonthCard(figures: MonthCardFigures(figures, locale: locale))
@@ -71,6 +81,12 @@ struct HomeScreen: View {
             .padding(.horizontal, 16)
             .padding(.top, max(0, proxy.safeAreaInsets.top - 2))
             .frame(width: proxy.size.width, height: proxy.size.height + proxy.safeAreaInsets.top, alignment: .top)
+            // A tap on anything that does not take it itself (the readout, the card, the
+            // background, empty chart space) dismisses the selection.
+            .contentShape(Rectangle())
+            .onTapGesture { dismissSelection() }
+            .simultaneousGesture(chartSwipe)
+            .coordinateSpace(.named(Self.space))
             .ignoresSafeArea(edges: .top)
         }
         .background(PhoneDS.Palette.bg100)
@@ -99,12 +115,12 @@ struct HomeScreen: View {
         guard defaults.object(forKey: "homeScrub") != nil else { return }
         let index = defaults.integer(forKey: "homeScrub")
         if chart == .months {
-            monthsMoved(to: MonthsGeometry.columnCentre(min(11, max(0, index))))
+            selectMonth(min(11, max(0, index)))
         } else {
             let figures = memo.figures(model.ledger, month: pickedMonth)
             let geometry = RailGeometry(clusters: figures.railClusters)
             guard geometry.rest.indices.contains(index) else { return }
-            railMoved(to: geometry.rest[index], figures: figures, geometry: geometry)
+            selectTick(index, figures: figures, geometry: geometry)
         }
     }
     #endif
@@ -126,12 +142,23 @@ struct HomeScreen: View {
                 case .subs: ringChart(figures)
                 }
             }
-            .transition(.opacity)
+            .id(chart)
+            .transition(pageTransition)
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
-        .animation(.easeOut(duration: 0.2), value: chart)
+        .offset(x: swipe / max(scale, 0.01))
         .scaleEffect(scale)
         .frame(width: width, height: height)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { chartFrame = $0 }
+    }
+
+    /// Charts page like cards: the next one slides in from the side it was swiped from.
+    private var pageTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .move(edge: pageForward ? .trailing : .leading).combined(with: .opacity),
+            removal: .move(edge: pageForward ? .leading : .trailing).combined(with: .opacity)
+        )
     }
 
     private func categoryChart(_ figures: HomeFigures) -> some View {
@@ -146,7 +173,11 @@ struct HomeScreen: View {
                     hot: hot?.slab,
                     piece: hot?.piece,
                     entering: rail.crossed,
-                    reduceMotion: reduceMotion
+                    reduceMotion: reduceMotion,
+                    onSelect: { slab, piece in
+                        guard let tick = figures.tick(slab: slab, piece: piece) else { return }
+                        selectTick(tick, figures: figures, geometry: geometry)
+                    }
                 )
                 .equatable()
                 .accessibilityElement(children: .ignore)
@@ -172,7 +203,8 @@ struct HomeScreen: View {
                     activeCount: figures.activeCount,
                     pickedName: picked?.name ?? "",
                     pickedAmount: picked.map { HomeText.amount($0.monthly, currency: figures.currency, locale: locale) } ?? "",
-                    pickedShare: picked.map { SharePercent.text($0.share, locale: locale) } ?? ""
+                    pickedShare: picked.map { SharePercent.text($0.share, locale: locale) } ?? "",
+                    onSelect: { selectTick($0, figures: figures, geometry: geometry) }
                 )
                 .equatable()
                 .accessibilityElement(children: .ignore)
@@ -220,14 +252,10 @@ struct HomeScreen: View {
                     let step = direction == .increment ? 1 : -1
                     let next = min(geometry.count - 1, max(0, (rail.active ?? (step > 0 ? -1 : geometry.count)) + step))
                     guard geometry.rest.indices.contains(next) else { return }
-                    railMoved(to: geometry.rest[next], figures: figures, geometry: geometry)
+                    selectTick(next, figures: figures, geometry: geometry)
                 }
-                .accessibilityFocused($railFocused)
                 .accessibilityIdentifier("home-rail")
                 .position(x: ChartSpace.width - RailGeometry.touchWidth / 2, y: RailGeometry.top - RailGeometry.touchOverhang + height / 2)
-        }
-        .onChange(of: railFocused) { _, focused in
-            if !focused { railReleased() }
         }
     }
 
@@ -235,37 +263,60 @@ struct HomeScreen: View {
     /// move calls for.
     private func railMoved(to y: CGFloat, figures: HomeFigures, geometry: RailGeometry) {
         guard let lock = geometry.nearest(to: y) else { return }
-        var next = rail
+        var next = locking(lock, in: rail, figures: figures, geometry: geometry)
         next.finger = y
-        if lock != rail.active {
-            if let previous = rail.active {
-                let crossed = geometry.clusters[previous] != geometry.clusters[lock]
-                if crossed {
-                    let share = figures.breakdown.slices.indices.contains(geometry.clusters[lock])
-                        ? figures.breakdown.slices[geometry.clusters[lock]].share : 0.5
-                    haptics.cross(share: share)
-                } else {
-                    haptics.tick()
-                }
-                next.crossed = crossed
-                next.movingBack = lock < previous
-            } else {
-                haptics.lock()
-                next.crossed = true
-                next.movingBack = false
-            }
-            next.active = lock
-            next.pulses += 1
-        }
         let overshooting = geometry.isOvershooting(y)
         if overshooting, !rail.overshooting { haptics.edge() }
         next.overshooting = overshooting
         rail = next
     }
 
+    /// A tap (or a VoiceOver step) picked `tick`: the same lock, with no thumb.
+    private func selectTick(_ tick: Int, figures: HomeFigures, geometry: RailGeometry) {
+        guard geometry.rest.indices.contains(tick) else { return }
+        var next = locking(tick, in: rail, figures: figures, geometry: geometry)
+        next.finger = nil
+        next.overshooting = false
+        rail = next
+    }
+
+    /// `state` with `tick` locked, playing the lock's haptic: medium for a new
+    /// category (by its share), a selection tick within one.
+    private func locking(_ tick: Int, in state: ScrubState, figures: HomeFigures, geometry: RailGeometry) -> ScrubState {
+        var next = state
+        guard tick != state.active else { return next }
+        if let previous = state.active {
+            let crossed = geometry.clusters[previous] != geometry.clusters[tick]
+            if crossed {
+                let share = figures.breakdown.slices.indices.contains(geometry.clusters[tick])
+                    ? figures.breakdown.slices[geometry.clusters[tick]].share : 0.5
+                haptics.cross(share: share)
+            } else {
+                haptics.tick()
+            }
+            next.crossed = crossed
+            next.movingBack = tick < previous
+        } else {
+            haptics.lock()
+            next.crossed = true
+            next.movingBack = false
+        }
+        next.active = tick
+        next.pulses += 1
+        return next
+    }
+
+    /// The finger lifted: the selection stays, the thumb goes.
     private func railReleased() {
-        guard rail.isActive || rail.finger != nil else { return }
-        rail = ScrubState(finger: nil, active: nil, crossed: false, movingBack: false, overshooting: false, pulses: rail.pulses)
+        rail.finger = nil
+        rail.overshooting = false
+    }
+
+    /// A tap outside the chart's marks: back to the average, as a release used to be.
+    private func dismissSelection() {
+        guard rail.isActive || months.isActive else { return }
+        rail = ScrubState(pulses: rail.pulses)
+        months = ScrubState(pulses: months.pulses)
     }
 
     // MARK: Months
@@ -274,6 +325,7 @@ struct HomeScreen: View {
         let active = months.active.flatMap { monthsYear.columns.indices.contains($0) ? monthsYear.columns[$0] : nil }
         let years = MonthsYear.years(ledger: model.ledger)
         let left = MonthsGeometry.left - 14
+        let tops = MonthsChart.tops(memo.columns(monthsYear, calendar: calendar), average: NSDecimalNumber(decimal: figures.average).doubleValue)
         return ZStack {
             MonthsChart(
                 columns: memo.columns(monthsYear, calendar: calendar),
@@ -295,8 +347,10 @@ struct HomeScreen: View {
                 .frame(width: ChartSpace.width - left, height: ChartSpace.height - 40)
                 .gesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                        .onChanged { value in monthsMoved(to: left + value.location.x) }
-                        .onEnded { value in monthsReleased(value, years: years, year: monthsYear.year) }
+                        .onChanged { value in
+                            monthsChanged(value, at: CGPoint(x: left + value.location.x, y: 40 + value.location.y), tops: tops)
+                        }
+                        .onEnded { value in monthsEnded(value, years: years, year: monthsYear.year) }
                 )
                 .accessibilityElement()
                 .accessibilityLabel("Months of \(String(monthsYear.year))")
@@ -305,18 +359,48 @@ struct HomeScreen: View {
                 .accessibilityAdjustableAction { direction in
                     let step = direction == .increment ? 1 : -1
                     let next = min(11, max(0, (months.active ?? (step > 0 ? -1 : 12)) + step))
-                    monthsMoved(to: MonthsGeometry.columnCentre(next))
+                    selectMonth(next)
                 }
                 .accessibilityAction(named: "Previous year") { page(-1, years: years, year: monthsYear.year) }
                 .accessibilityAction(named: "Next year") { page(1, years: years, year: monthsYear.year) }
-                .accessibilityFocused($monthsFocused)
                 .accessibilityIdentifier("home-months")
                 .position(x: left + (ChartSpace.width - left) / 2, y: 40 + (ChartSpace.height - 40) / 2)
         }
         .animation(.easeOut(duration: 0.25), value: monthsYear.year)
-        .onChange(of: monthsFocused) { _, focused in
-            if !focused { months = ScrubState() }
+    }
+
+    /// A touch on a column locks it at once and scrubs as it moves. A touch on empty
+    /// chart space becomes a scrub once it moves; if it never does, it was a tap
+    /// outside, which dismisses.
+    private func monthsChanged(_ value: DragGesture.Value, at point: CGPoint, tops: [CGFloat?]) {
+        guard var touch = monthsTouch else {
+            let onColumn = MonthsGeometry.columnHit(x: point.x, y: point.y, tops: tops) != nil
+            monthsTouch = MonthsTouch(onColumn: onColumn, scrubbing: onColumn)
+            if onColumn { monthsMoved(to: point.x) }
+            return
         }
+        if !touch.scrubbing, hypot(value.translation.width, value.translation.height) > 8 {
+            touch.scrubbing = true
+            monthsTouch = touch
+        }
+        if touch.scrubbing { monthsMoved(to: point.x) }
+    }
+
+    private func monthsEnded(_ value: DragGesture.Value, years: ClosedRange<Int>, year: Int) {
+        let touch = monthsTouch
+        monthsTouch = nil
+        guard touch?.scrubbing == true else {
+            dismissSelection()
+            return
+        }
+        monthsReleased(value, years: years, year: year)
+    }
+
+    /// A tap or a VoiceOver step picked column `index`.
+    private func selectMonth(_ index: Int) {
+        monthsMoved(to: MonthsGeometry.columnCentre(index))
+        months.finger = nil
+        months.overshooting = false
     }
 
     private func monthsMoved(to x: CGFloat) {
@@ -341,12 +425,13 @@ struct HomeScreen: View {
         months = next
     }
 
-    /// Letting go: a quick sideways flick pages to the year before (finger moving
-    /// right, as if pulling the timeline back) or after.
+    /// Letting go: the month stays selected. A quick sideways flick instead pages to
+    /// the year before (finger moving right, as if pulling the timeline back) or after.
     private func monthsReleased(_ value: DragGesture.Value, years: ClosedRange<Int>, year: Int) {
         let moved = value.translation.width
         let flick = value.predictedEndTranslation.width - moved
-        months = ScrubState(pulses: months.pulses)
+        months.finger = nil
+        months.overshooting = false
         guard abs(moved) > 30, abs(flick) > 120, abs(moved) > abs(value.translation.height) else { return }
         page(moved > 0 ? -1 : 1, years: years, year: year)
     }
@@ -358,7 +443,69 @@ struct HomeScreen: View {
             return
         }
         haptics.lock()
+        months = ScrubState(pulses: months.pulses)
         shownYear = next
+    }
+
+    // MARK: Paging between charts
+
+    static let space = "home"
+
+    /// A sideways swipe on Home moves between Category, Months and Subs. It leaves
+    /// alone the drags that belong to a chart: the Months columns, and the rail.
+    private var chartSwipe: some Gesture {
+        DragGesture(minimumDistance: 16, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                if swipeMode == nil {
+                    let dx = value.translation.width, dy = value.translation.height
+                    swipeMode = abs(dx) > abs(dy) * 1.3 && swipeAllowed(from: value.startLocation)
+                }
+                guard swipeMode == true else { return }
+                let charts = HomeChart.allCases
+                let index = charts.firstIndex(of: chart) ?? 0
+                var dx = value.translation.width
+                // Nothing further that way: the chart only gives a little.
+                if (dx > 0 && index == 0) || (dx < 0 && index == charts.count - 1) { dx *= 0.3 }
+                swipe = reduceMotion ? 0 : dx
+            }
+            .onEnded { value in
+                defer { swipeMode = nil }
+                guard swipeMode == true else { return }
+                let charts = HomeChart.allCases
+                let index = charts.firstIndex(of: chart) ?? 0
+                let dx = value.translation.width, predicted = value.predictedEndTranslation.width
+                let step = dx < -60 || predicted < -160 ? 1 : dx > 60 || predicted > 160 ? -1 : 0
+                if step != 0, charts.indices.contains(index + step) {
+                    haptics.tick()
+                    go(to: charts[index + step])
+                } else {
+                    withAnimation(.spring(duration: 0.35, bounce: 0.1)) { swipe = 0 }
+                }
+            }
+    }
+
+    /// Whether a swipe starting at `point` (screen space) may page charts: not from
+    /// the Months columns, which scrub sideways, nor from the rail's strip.
+    private func swipeAllowed(from point: CGPoint) -> Bool {
+        guard chartFrame.contains(point) else { return true }
+        switch chart {
+        case .months: return false
+        case .category, .subs: return point.x < chartFrame.maxX - RailGeometry.touchWidth * chartFrame.width / ChartSpace.width
+        }
+    }
+
+    /// Shows `next`, sliding in from the side it lies on. The direction is set first so
+    /// the outgoing chart leaves the right way.
+    private func go(to next: HomeChart) {
+        guard next != chart else { return }
+        let charts = HomeChart.allCases
+        pageForward = (charts.firstIndex(of: next) ?? 0) > (charts.firstIndex(of: chart) ?? 0)
+        Task { @MainActor in
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .glide(0.38)) {
+                chart = next
+                swipe = 0
+            }
+        }
     }
 
     // MARK: Readout
@@ -463,6 +610,14 @@ struct HomeScreen: View {
         let parts = figures.breakdown.slices.map { "\($0.category.name) \(SharePercent.text($0.share, spoken: true, locale: locale))" }
         return "Monthly average by category: " + parts.joined(separator: ", ")
     }
+}
+
+/// A touch on the Months chart.
+struct MonthsTouch {
+    /// It began on a column, which locks at once.
+    let onColumn: Bool
+    /// It moved far enough to scrub.
+    var scrubbing: Bool
 }
 
 /// Caches Home's figures between the many redraws a scrub makes: they only change

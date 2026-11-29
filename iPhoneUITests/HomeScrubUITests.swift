@@ -1,15 +1,16 @@
 import XCTest
 
-/// Drives Home's scrubs with real touches: down the rail, along the month columns, and
-/// a flick back a year. Each gesture holds at its end, so a screenshot taken from
-/// outside (`xcrun simctl io booted screenshot`) can catch the held state.
+/// Drives Home with real touches: taps that select, scrubs whose selection stays after
+/// the finger lifts, taps outside that dismiss, and swipes between the charts. Each
+/// held gesture can be caught from outside with `xcrun simctl io booted screenshot`.
 ///
 /// Positions are in points on a 402 pt wide iPhone (17 Pro): the chart's top edge sits
-/// at 232 pt, and the rail at x 384.
+/// at 232 pt and the rail at x 384. The library is the board's sample (14
+/// subscriptions; AI tools is the biggest category, ChatGPT Plus its biggest item).
 @MainActor
 final class HomeScrubUITests: XCTestCase {
     private static let chartTop: CGFloat = 232
-    private static let hold: TimeInterval = 4
+    private static let hold: TimeInterval = 2
 
     override func setUp() {
         continueAfterFailure = false
@@ -19,10 +20,33 @@ final class HomeScrubUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: Self.chartTop + chartY))
     }
 
-    func testScrubs() {
+    private func readout(_ app: XCUIApplication) -> String {
+        app.descendants(matching: .any)["home-readout"].label
+    }
+
+    /// Waits for the readout to start with `prefix`.
+    private func expectReadout(_ app: XCUIApplication, startsWith prefix: String, file: StaticString = #filePath, line: UInt = #line) {
+        let element = app.descendants(matching: .any)["home-readout"]
+        let predicate = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let found = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 3), .completed, "Readout: \(element.label)", file: file, line: line)
+    }
+
+    /// Taps the month card: outside every chart.
+    private func tapOutside(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: 700)).tap()
+    }
+
+    private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.staticTexts["Per month · average"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["home-readout"].waitForExistence(timeout: 10))
+        expectReadout(app, startsWith: "Per month")
+        return app
+    }
+
+    func testCategoryTapsAndScrubs() {
+        let app = launch()
 
         // VoiceOver reads the rail as one adjustable element.
         let rail = app.descendants(matching: .any)["home-rail"]
@@ -30,42 +54,126 @@ final class HomeScrubUITests: XCTestCase {
         XCTAssertEqual(rail.label, "Subscriptions")
         XCTAssertEqual(rail.value as? String, "14 subscriptions, none selected")
 
-        // Category: from the top tick down to the middle of the rail, then hold.
+        // A tap on the bottom slab picks AI tools and its biggest subscription.
+        point(app, x: 146, chartY: 254).tap()
+        expectReadout(app, startsWith: "AI tools")
+        XCTAssertTrue(readout(app).contains("ChatGPT Plus"))
+
+        // A tap on the split slab's second piece picks Claude Max.
+        sleep(1)
+        point(app, x: 216, chartY: 295).tap()
+        expectReadout(app, startsWith: "AI tools")
+        XCTAssertTrue(readout(app).contains("Claude Max"), readout(app))
+
+        // A scrub down the rail, held, then lifted: the selection stays.
         point(app, x: 384, chartY: 144).press(
             forDuration: 0.1,
             thenDragTo: point(app, x: 384, chartY: 279),
             withVelocity: .slow,
             thenHoldForDuration: Self.hold
         )
-        // Released: the readout is the average again.
-        XCTAssertTrue(app.staticTexts["Per month · average"].waitForExistence(timeout: 3))
+        expectReadout(app, startsWith: "Fitness")
+        sleep(1)
+        expectReadout(app, startsWith: "Fitness")
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("Fitness") == true)
 
-        // Subs: the same rail, held on the last tick past the end (rubber band).
-        app.buttons["Subscriptions"].firstMatch.tap()
-        point(app, x: 384, chartY: 200).press(
-            forDuration: 0.1,
-            thenDragTo: point(app, x: 384, chartY: 350),
-            withVelocity: .slow,
-            thenHoldForDuration: Self.hold
-        )
+        // A tap outside dismisses it.
+        tapOutside(app)
+        expectReadout(app, startsWith: "Per month")
 
-        // Months: from January along to August, then hold.
+        // Empty chart space counts as outside too.
+        point(app, x: 146, chartY: 254).tap()
+        expectReadout(app, startsWith: "AI tools")
+        point(app, x: 40, chartY: 30).tap()
+        expectReadout(app, startsWith: "Per month")
+    }
+
+    func testMonthsTapsScrubsAndPaging() {
+        let app = launch()
         app.buttons["Months"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+
+        // A tap on August's column selects it, and it stays.
+        point(app, x: 260, chartY: 250).tap()
+        expectReadout(app, startsWith: "August")
+        sleep(1)
+        expectReadout(app, startsWith: "August")
+
+        // Empty space above the columns dismisses.
+        point(app, x: 148, chartY: 60).tap()
+        expectReadout(app, startsWith: "Per month")
+
+        // A scrub from January to June, held, then lifted: June stays.
         point(app, x: 64, chartY: 250).press(
             forDuration: 0.1,
-            thenDragTo: point(app, x: 260, chartY: 250),
+            thenDragTo: point(app, x: 204, chartY: 250),
             withVelocity: .slow,
             thenHoldForDuration: Self.hold
         )
-        XCTAssertTrue(app.staticTexts["Per month · average"].waitForExistence(timeout: 3))
+        expectReadout(app, startsWith: "June")
 
-        // A quick flick to the right pages back a year.
+        // A tap on the card clears it.
+        tapOutside(app)
+        expectReadout(app, startsWith: "Per month")
+
+        // A quick flick to the right pages back a year, and stays on Months.
         point(app, x: 120, chartY: 250).press(
             forDuration: 0.05,
             thenDragTo: point(app, x: 330, chartY: 250),
             withVelocity: .fast,
             thenHoldForDuration: 0
         )
-        sleep(UInt32(Self.hold))
+        sleep(1)
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2025"))
+        XCTAssertTrue(app.buttons["Months"].firstMatch.isSelected)
+    }
+
+    func testSubsTapAndSwipesBetweenCharts() {
+        let app = launch()
+        let readout = app.descendants(matching: .any)["home-readout"]
+
+        // A swipe left on the readout moves to Months, then to Subs.
+        readout.swipeLeft()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        readout.swipeLeft()
+        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.waitForSelected())
+
+        // A tap on the ring's big segment (ChatGPT Plus, at nine o'clock) selects it.
+        sleep(1)
+        point(app, x: 80, chartY: 186).tap()
+        let rail = app.descendants(matching: .any)["home-rail"]
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("ChatGPT Plus") == true, rail.value as? String ?? "")
+        sleep(1)
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("ChatGPT Plus") == true)
+
+        // The ring's empty centre counts as outside.
+        point(app, x: 201, chartY: 186).tap()
+        XCTAssertEqual(rail.value as? String, "14 subscriptions, none selected")
+
+        // A swipe right goes back; switching chart clears any selection.
+        point(app, x: 80, chartY: 186).tap()
+        readout.swipeRight()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        expectReadout(app, startsWith: "Per month")
+
+        // On Category, a swipe across the cube pages too.
+        readout.swipeRight()
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+        sleep(1)
+        point(app, x: 260, chartY: 120).press(
+            forDuration: 0.05,
+            thenDragTo: point(app, x: 60, chartY: 130),
+            withVelocity: .fast,
+            thenHoldForDuration: 0
+        )
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+    }
+}
+
+private extension XCUIElement {
+    /// Waits a moment for the element to be selected, as a paging animation settles.
+    func waitForSelected(timeout: TimeInterval = 2) -> Bool {
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: self)
+        return XCTWaiter().wait(for: [selected], timeout: timeout) == .completed
     }
 }

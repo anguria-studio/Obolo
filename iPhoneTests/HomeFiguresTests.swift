@@ -65,6 +65,17 @@ struct HomeFiguresTests {
         #expect(figures.slabAndPiece(ofTick: 9) == nil)
     }
 
+    @Test("Tapping a slab picks its biggest subscription; a piece picks itself")
+    func tapToTick() {
+        let figures = HomeFigures(ledger: Self.ledger)
+        // AI tools is the bottom slab: ChatGPT Plus first, Claude Max second.
+        #expect(figures.tick(slab: 0, piece: nil) == 2)
+        #expect(figures.tick(slab: 0, piece: 1) == 3)
+        #expect(figures.tick(slab: 2, piece: nil) == 0)
+        #expect(figures.tick(slab: 0, piece: 5) == nil)
+        #expect(figures.tick(slab: 7, piece: nil) == nil)
+    }
+
     @Test("The card is this month's charges, split around today, in 48 ticks")
     func card() {
         let figures = HomeFigures(ledger: Self.ledger)

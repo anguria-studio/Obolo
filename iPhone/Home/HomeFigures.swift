@@ -64,6 +64,16 @@ struct HomeFigures {
         return (slab, piece)
     }
 
+    /// The rail tick of piece `piece` of slab `slab` (from the bottom); a slab alone
+    /// means its biggest subscription, the first piece.
+    func tick(slab: Int, piece: Int?) -> Int? {
+        guard breakdown.slices.indices.contains(slab) else { return nil }
+        let items = breakdown.slices[slab].items
+        let index = piece ?? 0
+        guard items.indices.contains(index) else { return nil }
+        return railItems.firstIndex { $0.id == items[index].id }
+    }
+
     /// The tick count of the month card's strip.
     static let cardTicks = 48
 
