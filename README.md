@@ -73,7 +73,21 @@ open Obolo.xcodeproj
 
 Choose the **Obolo** scheme and press **⌘R**. A signed run requires a development profile for the app ID `studio.anguria.obolo`, its App Group `group.studio.anguria.obolo` and its CloudKit container `iCloud.studio.anguria.obolo`. Edit build settings in [project.yml](project.yml), which XcodeGen uses to create the Xcode project.
 
-### Run the tests
+### iPhone app
+
+Build Obolo for iPhone with the iOS 26 simulator SDK or later. The app stores its library in Application Support in its own sandbox.
+
+```sh
+xcodegen generate --spec project-iphone.yml
+xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneTests \
+  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+```
+
+To launch the app, open `OboloiPhone.xcodeproj` and run the **OboloiPhone** scheme on an iPhone simulator. The library tests run on the Mac with temporary local files.
+
+### Run the Mac tests
 
 Both suites run without signing credentials. The app tests run without opening Obolo or reading your library.
 
@@ -83,7 +97,7 @@ xcodebuild -project Obolo.xcodeproj -scheme Obolo \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 ```
 
-The [Swift package](Core/Sources/OboloCore) contains the billing calculations, renewal schedule, importers and shared subscription editor model. The [Mac app](App) contains the SwiftUI views and macOS integrations. The [CI workflow](.github/workflows/ci.yml) runs both suites on macOS 15 and 26, builds the package for the iOS simulator, and archives both distribution editions without signing.
+The [Swift package](Core/Sources/OboloCore) contains the billing calculations, renewal schedule, importers and shared subscription editor model. The [Mac app](App) contains the SwiftUI views and macOS integrations. The [CI workflow](.github/workflows/ci.yml) runs both Mac suites on macOS 15 and 26. On macOS 26 it also builds the iPhone app for the simulator, tests its library and archives both Mac distribution editions without signing.
 
 <details>
 <summary>Maintainer commands</summary>

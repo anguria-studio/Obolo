@@ -41,6 +41,19 @@ jobs:
       - name: Test the Mac app
         run: xcodebuild -project Obolo.xcodeproj -scheme Obolo -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
+      - name: Build the iPhone app
+        if: matrix.os == 'macos-26'
+        run: |
+          xcodegen generate --spec project-iphone.yml
+          xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+
+      - name: Test the iPhone library
+        if: matrix.os == 'macos-26'
+        run: |
+          xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneTests \
+            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+
       - name: Build the iPhone validation app
         if: matrix.os == 'macos-26'
         run: |

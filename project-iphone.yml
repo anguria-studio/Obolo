@@ -1,0 +1,90 @@
+# Generate with xcodegen generate --spec project-iphone.yml.
+name: OboloiPhone
+
+options:
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+
+packages:
+  OboloCore:
+    path: Core
+
+targetTemplates:
+  Phone:
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+
+targets:
+  OboloiPhone:
+    templates:
+      - Phone
+    type: application
+    platform: iOS
+    sources:
+      - path: iPhone
+      - path: App/Resources/AppIcon.icon
+        buildPhase: resources
+    info:
+      path: build/iPhoneInfo.plist
+      properties:
+        CFBundleDisplayName: Obolo
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone
+        PRODUCT_NAME: Obolo
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        DEVELOPMENT_TEAM: L2P2KC4C69
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  OboloiPhoneTests:
+    templates:
+      - Phone
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: iPhone/PhoneLibrary.swift
+      - path: iPhoneTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+
+schemes:
+  OboloiPhone:
+    build:
+      targets:
+        OboloiPhone: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  OboloiPhoneTests:
+    build:
+      targets:
+        OboloiPhoneTests: [test]
+    test:
+      config: Debug
+      targets:
+        - OboloiPhoneTests
