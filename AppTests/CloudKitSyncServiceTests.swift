@@ -211,6 +211,76 @@ struct CloudKitSyncServiceTests {
         #expect(!state.canSendRecords)
     }
 
+    @Test("A missing established zone pauses with its local saves and deletes still pending",
+          arguments: [CKError.Code.zoneNotFound, .userDeletedZone])
+    func missingEstablishedZoneKeepsLocalWork(error: CKError.Code) throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CloudSyncStateStore(url: directory.appending(path: "state.json"))
+        let retained = syncedSubscription(name: "Still on this Mac")
+        let locallyDeleted = syncedSubscription(name: "Deleted on this Mac")
+        let added = syncedSubscription(name: "Added on this Mac")
+        let retainedID = SyncRecordID.subscription(retained.id)
+        let retainedRecordName = CloudKitRecordCodec.recordID(for: retainedID).recordName
+        var base = emptyDocument()
+        base.subscriptions = [retained, locallyDeleted]
+        let localChanges = SyncChangeSet(changes: [
+            .save(.subscription(added)), .delete(.subscription(locallyDeleted.id))
+        ])
+        var state = CloudSyncStateFile(baseDocument: base)
+        state.initialMergeCompleted = true
+        state.zoneCreated = true
+        let lastSync = Date(timeIntervalSince1970: 1_700_000_000)
+        state.lastSuccessfulSyncAt = lastSync
+        state.enqueue(localChanges)
+        #expect(state.changesToSend == localChanges.changes)
+        state.stageRemoteChanges(SyncChangeSet(changes: [.delete(retainedID)]))
+        state.recordSystemFields[retainedRecordName] = Data([1])
+        state.pendingRemoteAssets[retainedRecordName] = Data([2])
+
+        #expect(state.requiresApprovalForMissingZone(error, zoneID: CloudKitRecordCodec.zoneID))
+        state.pauseForRemovedZone()
+        try store.save(state)
+        var reloaded = try #require(try store.load())
+
+        #expect(reloaded.phase == .paused)
+        #expect(reloaded.accountNeedsApproval)
+        #expect(!reloaded.zoneCreated)
+        #expect(reloaded.baseDocument == base)
+        #expect(reloaded.pendingChanges == localChanges.changes)
+        #expect(Set(reloaded.baseDocument.applying(SyncChangeSet(changes: reloaded.pendingChanges))
+            .subscriptions.map(\.id)) == [retained.id, added.id])
+        #expect(reloaded.changesToSend.isEmpty)
+        #expect(!reloaded.canReplayRemoteChanges)
+        #expect(reloaded.recordSystemFields.isEmpty)
+        #expect(reloaded.pendingRemoteDocument == nil)
+        #expect(reloaded.pendingRemoteRecordIDs == nil)
+        #expect(reloaded.pendingRemoteAssets.isEmpty)
+        let stamped = reloaded.recordSuccessfulSync(at: lastSync.addingTimeInterval(60))
+        #expect(!stamped)
+        #expect(reloaded.lastSuccessfulSyncAt == lastSync)
+    }
+
+    @Test("An absent fresh zone can be created and only missing errors from the Obolo zone pause sync")
+    func freshAndUnrelatedZoneErrorsDoNotPause() {
+        let oboloZone = CloudKitRecordCodec.zoneID
+        let otherZone = CKRecordZone.ID(zoneName: "Unrelated")
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.initialMergeCompleted = true
+        let local = syncedSubscription(name: "Ready for the first upload")
+        state.enqueue(SyncChangeSet(changes: [.save(.subscription(local))]))
+
+        #expect(!state.requiresApprovalForMissingZone(.zoneNotFound, zoneID: oboloZone))
+        #expect(state.requiresApprovalForMissingZone(.userDeletedZone, zoneID: oboloZone))
+        #expect(!state.accountNeedsApproval)
+        #expect(!state.canSendRecords)
+        state.zoneCreated = true
+        #expect(state.changesToSend == [.save(.subscription(local))])
+        #expect(!state.requiresApprovalForMissingZone(.zoneNotFound, zoneID: otherZone))
+        #expect(!state.requiresApprovalForMissingZone(.userDeletedZone, zoneID: otherZone))
+        #expect(!state.requiresApprovalForMissingZone(.unknownItem, zoneID: oboloZone))
+    }
+
     @Test("A refused batch holds queued saves and deletes until the merge selects safe uploads")
     func refusedBatchHoldsUploads() throws {
         let directory = temporaryDirectory()

@@ -163,6 +163,20 @@ struct CloudSyncStateFile: Codable, Sendable {
         return changeSet
     }
 
+    func requiresApprovalForMissingZone(_ code: CKError.Code, zoneID: CKRecordZone.ID) -> Bool {
+        guard zoneID == CloudKitRecordCodec.zoneID else { return false }
+        return code == .userDeletedZone || (code == .zoneNotFound && zoneCreated)
+    }
+
+    mutating func pauseForRemovedZone() {
+        zoneCreated = false
+        recordSystemFields.removeAll()
+        pendingRemoteDocument = nil
+        pendingRemoteRecordIDs = nil
+        pendingRemoteAssets.removeAll()
+        accountNeedsApproval = true
+    }
+
     var canSendRecords: Bool {
         initialMergeCompleted && zoneCreated && !accountNeedsApproval && !hasUnappliedRemoteChanges
     }
@@ -267,7 +281,7 @@ struct CloudSyncStateFile: Codable, Sendable {
     /// Stamps `lastSuccessfulSyncAt` after a fetch, a send, or a replay that applied,
     /// unless a remote batch is still waiting to apply. Returns whether it stamped.
     mutating func recordSuccessfulSync(at date: Date) -> Bool {
-        guard initialMergeCompleted, !hasUnappliedRemoteChanges else { return false }
+        guard initialMergeCompleted, !accountNeedsApproval, !hasUnappliedRemoteChanges else { return false }
         lastSuccessfulSyncAt = date
         return true
     }
@@ -627,6 +641,7 @@ enum CloudKitRecordCodec {
 /// Syncs the private Obolo zone after the user enables iCloud sync.
 actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     static let containerIdentifier = "iCloud.studio.anguria.obolo"
+    private static let accountApprovalMessage = "Select a first-sync action before Obolo uses this iCloud account."
 
     private static let log = Logger(
         subsystem: "studio.anguria.obolo",
@@ -718,7 +733,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             guard state?.accountNeedsApproval != true else {
                 await publishStatus(
                     phase: .paused,
-                    message: "Select a first-sync action before Obolo uses this iCloud account."
+                    message: Self.accountApprovalMessage
                 )
                 return
             }
@@ -777,7 +792,10 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             self.state = state
             latestLocalSnapshot = snapshot
             if state.canSendRecords { refreshEnginePendingChanges() }
-            await publishStatus(phase: .syncing)
+            await publishStatus(
+                phase: state.accountNeedsApproval ? .paused : .syncing,
+                message: state.accountNeedsApproval ? Self.accountApprovalMessage : nil
+            )
         } catch {
             if state.hasUnappliedRemoteChanges { latestLocalSnapshot = snapshot }
             Self.log.error("Cloud sync cannot queue a local change: \(error.localizedDescription, privacy: .public)")
@@ -940,7 +958,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         // An AppModel-initiated replay may already be waiting for the store. Let it
         // commit before handling the next change to either of its snapshots.
         switch event {
-        case .fetchedRecordZoneChanges, .fetchedDatabaseChanges, .sentRecordZoneChanges, .accountChange:
+        case .fetchedRecordZoneChanges, .fetchedDatabaseChanges, .sentRecordZoneChanges,
+             .sentDatabaseChanges, .didFetchRecordZoneChanges, .accountChange:
             await waitForRemoteReplay()
         default:
             break
@@ -949,7 +968,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         do {
             switch event {
             case .stateUpdate(let update):
-                guard var state else { return }
+                guard var state, !state.accountNeedsApproval else { return }
                 // Keep the last good token so a retry fetches any unreadable page again.
                 if !state.initialMergeCompleted, firstFetchError != nil { return }
                 state.engineState = update.stateSerialization
@@ -958,7 +977,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             case .fetchedRecordZoneChanges(let changes):
                 try await handleFetchedRecordChanges(changes)
             case .fetchedDatabaseChanges(let changes):
-                try await handleFetchedDatabaseChanges(changes)
+                try await handleFetchedDatabaseChanges(changes, syncEngine: syncEngine)
             case .sentRecordZoneChanges(let changes):
                 try await handleSentRecordChanges(changes, syncEngine: syncEngine)
             case .sentDatabaseChanges(let changes):
@@ -966,8 +985,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             case .accountChange(let change):
                 try await handleAccountChange(change, syncEngine: syncEngine)
             case .didFetchRecordZoneChanges(let fetch):
-                if state?.initialMergeCompleted == false, fetch.zoneID == CloudKitRecordCodec.zoneID,
-                   let error = fetch.error, !isMissingFreshValidationZone(error) {
+                guard let state, !state.accountNeedsApproval, fetch.zoneID == CloudKitRecordCodec.zoneID,
+                      let error = fetch.error else { return }
+                if state.requiresApprovalForMissingZone(error.code, zoneID: fetch.zoneID) {
+                    try await pauseForRemovedZone(using: syncEngine)
+                } else if !state.initialMergeCompleted, !isMissingFreshValidationZone(error) {
                     firstFetchError = error
                 }
             case .didFetchChanges:
@@ -1140,31 +1162,38 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     private func handleFetchedDatabaseChanges(
-        _ event: CKSyncEngine.Event.FetchedDatabaseChanges
+        _ event: CKSyncEngine.Event.FetchedDatabaseChanges,
+        syncEngine: CKSyncEngine
     ) async throws {
-        if event.modifications.contains(where: { $0.zoneID == CloudKitRecordCodec.zoneID }),
-           var state,
-           !state.zoneCreated,
-           !state.accountNeedsApproval {
+        let zoneID = CloudKitRecordCodec.zoneID
+        guard var state, !state.accountNeedsApproval else { return }
+        if event.deletions.contains(where: { $0.zoneID == zoneID }) {
+            try await pauseForRemovedZone(using: syncEngine)
+        } else if !state.zoneCreated, event.modifications.contains(where: { $0.zoneID == zoneID }) {
             state.zoneCreated = true
             try persist(state)
             self.state = state
             refreshEnginePendingChanges()
         }
-        guard event.deletions.contains(where: { $0.zoneID == CloudKitRecordCodec.zoneID }),
-              var state,
-              !state.accountNeedsApproval else { return }
-        state.zoneCreated = false
-        state.recordSystemFields.removeAll()
-        state.pendingRemoteDocument = nil
-        state.pendingRemoteRecordIDs = nil
-        state.pendingRemoteAssets.removeAll()
-        // A deleted private zone can represent an account or recovery event. Keep
-        // the local document until the user selects the next sync action.
-        state.accountNeedsApproval = true
-        try persist(state)
+    }
+
+    private func pauseForRemovedZone(using engine: CKSyncEngine) async throws {
+        guard var state, !state.accountNeedsApproval else { return }
+        state.pauseForRemovedZone()
+        // Block record and zone sends even if the state file cannot be written.
         self.state = state
+        sentIconFingerprints.removeAll()
         refreshEnginePendingChanges()
+        let zoneID = CloudKitRecordCodec.zoneID
+        engine.state.remove(pendingDatabaseChanges: engine.state.pendingDatabaseChanges.filter { change in
+            switch change {
+            case .saveZone(let zone): zone.zoneID == zoneID
+            case .deleteZone(let id): id == zoneID
+            @unknown default: false
+            }
+        })
+        Task { await engine.cancelOperations() }
+        try persist(state)
         await publishStatus(
             phase: .paused,
             message: "The Obolo iCloud data was removed. Your data on this \(CloudSyncDevice.name) is unchanged."
@@ -1313,6 +1342,16 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async throws {
         guard var state, !state.accountNeedsApproval else { return }
+        // A zone-level failure invalidates acknowledgements for this entire batch.
+        let zoneRemoved = event.failedRecordSaves.contains { failure in
+            state.requiresApprovalForMissingZone(failure.error.code, zoneID: failure.record.recordID.zoneID)
+        } || event.failedRecordDeletes.contains { recordID, error in
+            state.requiresApprovalForMissingZone(error.code, zoneID: recordID.zoneID)
+        }
+        if zoneRemoved {
+            try await pauseForRemovedZone(using: syncEngine)
+            return
+        }
         var acknowledgedIDs: Set<SyncRecordID> = []
 
         for record in event.savedRecords {
@@ -1334,7 +1373,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         var serverRecords: [CKRecord] = []
         var serverDeletions: [SyncRecordID] = []
         var retryZone = false
-        for failure in event.failedRecordSaves {
+        for failure in event.failedRecordSaves where failure.record.recordID.zoneID == CloudKitRecordCodec.zoneID {
             sentIconFingerprints.removeValue(forKey: failure.record.recordID.recordName)
             switch failure.error.code {
             case .serverRecordChanged:
@@ -1352,14 +1391,15 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 break
             }
         }
-        for (recordID, error) in event.failedRecordDeletes {
+        for (recordID, error) in event.failedRecordDeletes where recordID.zoneID == CloudKitRecordCodec.zoneID {
             switch error.code {
             case .serverRecordChanged:
                 if let serverRecord = error.serverRecord {
                     serverRecords.append(serverRecord)
                 }
-            case .zoneNotFound, .unknownItem:
-                if error.code == .zoneNotFound { retryZone = true }
+            case .zoneNotFound:
+                retryZone = true
+            case .unknownItem:
                 if let id = CloudKitRecordCodec.syncRecordID(for: recordID) {
                     state.acknowledgeSentChange(.delete(id), systemFields: nil)
                     acknowledgedIDs.insert(id)
@@ -1395,16 +1435,19 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async throws {
         guard var state, !state.accountNeedsApproval else { return }
-        if event.savedZones.contains(where: { $0.zoneID == CloudKitRecordCodec.zoneID }) {
+        let zoneID = CloudKitRecordCodec.zoneID
+        let zoneRemoved = event.deletedZoneIDs.contains(zoneID) || event.failedZoneSaves.contains { failure in
+            state.requiresApprovalForMissingZone(failure.error.code, zoneID: failure.zone.zoneID)
+        } || event.failedZoneDeletes.contains { id, error in
+            state.requiresApprovalForMissingZone(error.code, zoneID: id)
+        }
+        if zoneRemoved {
+            try await pauseForRemovedZone(using: syncEngine)
+            return
+        }
+        if event.savedZones.contains(where: { $0.zoneID == zoneID }) ||
+            event.failedZoneSaves.contains(where: { $0.zone.zoneID == zoneID && $0.error.code == .serverRecordChanged }) {
             state.zoneCreated = true
-        }
-        for failure in event.failedZoneSaves where failure.zone.zoneID == CloudKitRecordCodec.zoneID {
-            if failure.error.code == .serverRecordChanged {
-                state.zoneCreated = true
-            }
-        }
-        if event.deletedZoneIDs.contains(CloudKitRecordCodec.zoneID) {
-            state.zoneCreated = false
         }
         try persist(state)
         self.state = state
