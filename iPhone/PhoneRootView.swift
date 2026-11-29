@@ -1,29 +1,21 @@
 import OboloCore
 import SwiftUI
+import UIKit
 
-/// The app's shell: Home, Calendar and All in a Liquid Glass capsule, with the orange
-/// + beside it opening the editor for a new subscription.
+/// The app's shell: the native Liquid Glass tab bar with Home, Calendar and All, and
+/// the + beside it as the bar's trailing circle, opening the editor for a new
+/// subscription.
+///
+/// The + is a tab in the bar's prominent role (the search role on iOS 26), which the
+/// system draws as its own glass circle at the bar's trailing end. It never becomes
+/// the selected tab: picking it opens the editor and the bar stays where it was.
 struct PhoneRootView: View {
     let model: PhoneLibrary
 
     enum Section: Hashable, CaseIterable {
         case home, calendar, all
-
-        var title: LocalizedStringKey {
-            switch self {
-            case .home: "Home"
-            case .calendar: "Calendar"
-            case .all: "All"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .home: "house"
-            case .calendar: "calendar"
-            case .all: "list.bullet"
-            }
-        }
+        /// The + circle: not a place, an action.
+        case add
     }
 
     @State private var section: Section = .home
@@ -32,29 +24,43 @@ struct PhoneRootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        TabView(selection: Binding(get: { section }, set: select)) {
+            Tab(value: Section.home) {
+                HomeScreen(
+                    model: model,
+                    onAttention: { section = .all },
+                    onSettings: { showsSettings = true }
+                )
+            } label: {
+                tabLabel("Home", symbol: "house")
+            }
+            .accessibilityIdentifier("tab-home")
 
-            // The design's fade under the bar, so the card and lists sink beneath it.
-            LinearGradient(
-                stops: [
-                    .init(color: PhoneDS.Palette.bg100.opacity(0), location: 0),
-                    .init(color: PhoneDS.Palette.bg100.opacity(0.92), location: 0.55),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 150)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            Tab(value: Section.calendar) {
+                CalendarPlaceholder()
+            } label: {
+                tabLabel("Calendar", symbol: "calendar")
+            }
+            .accessibilityIdentifier("tab-calendar")
 
-            PhoneTabBar(section: $section, onAdd: presentAdd)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+            Tab(value: Section.all) {
+                PhoneSubscriptionsView(model: model)
+            } label: {
+                tabLabel("All", symbol: "list.bullet")
+            }
+            .accessibilityIdentifier("tab-all")
+
+
+            Tab(value: Section.add, role: Self.addRole) {
+                Color.clear
+            } label: {
+                Image(uiImage: Self.addGlyph)
+                    .accessibilityLabel("Add subscription")
+            }
+            .accessibilityIdentifier("add-subscription-tab")
         }
-        .ignoresSafeArea(edges: .bottom)
-        .background(PhoneDS.Palette.bg100)
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tint(PhoneDS.Palette.accent)
         .preferredColorScheme(.dark)
         .sheet(item: $newSubscription) { route in
             PhoneSubscriptionEditor(model: model, original: nil, draft: route.draft)
@@ -67,24 +73,38 @@ struct PhoneRootView: View {
         }
     }
 
-    @ViewBuilder
-    private var content: some View {
-        switch section {
-        case .home:
-            HomeScreen(
-                model: model,
-                onAttention: { section = .all },
-                onSettings: { showsSettings = true }
-            )
-            .ignoresSafeArea(edges: .bottom)
-        case .calendar:
-            CalendarPlaceholder()
-                .safeAreaPadding(.bottom, 90)
-        case .all:
-            PhoneSubscriptionsView(model: model)
-                .safeAreaPadding(.bottom, 70)
+    /// Our line icon, not the filled variant the bar picks by default.
+    private func tabLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: symbol)
+                .environment(\.symbolVariants, .none)
         }
     }
+
+    /// The bar asked for `next`. The + opens the editor and leaves the bar on the tab
+    /// it was on.
+    private func select(_ next: Section) {
+        guard next == .add else {
+            section = next
+            return
+        }
+        presentAdd()
+    }
+
+    /// The role that draws the + as the bar's separate trailing circle: `prominent` from
+    /// iOS 27; on iOS 26 the search tab is the one drawn apart.
+    private static var addRole: TabRole {
+        if #available(iOS 27.0, *) { .prominent } else { .search }
+    }
+
+    /// An orange +, kept orange: the bar draws its other icons in its own colours.
+    private static let addGlyph: UIImage = {
+        let configuration = UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)
+        let image = UIImage(systemName: "plus", withConfiguration: configuration) ?? UIImage()
+        return image.withTintColor(UIColor(red: 0xF2 / 255, green: 0x70 / 255, blue: 0x3A / 255, alpha: 1), renderingMode: .alwaysOriginal)
+    }()
 
     private func presentAdd() {
         guard model.isLoaded, model.loadError == nil else { return }
@@ -94,72 +114,6 @@ struct PhoneRootView: View {
     private struct NewSubscription: Identifiable {
         let id = UUID()
         let draft: SubscriptionDraft
-    }
-}
-
-/// The floating bar: a glass capsule with the three sections and the orange +.
-struct PhoneTabBar: View {
-    @Binding var section: PhoneRootView.Section
-    let onAdd: () -> Void
-    @Namespace private var selection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                HStack(spacing: 0) {
-                    ForEach(PhoneRootView.Section.allCases, id: \.self) { item in
-                        tab(item)
-                    }
-                }
-                .padding(4)
-                .frame(height: 62)
-                .glassEffect(.regular, in: Capsule())
-
-                Button(action: onAdd) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 24, weight: .regular))
-                        .foregroundStyle(PhoneDS.Palette.accentInk)
-                        .frame(width: 62, height: 62)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.tint(PhoneDS.Palette.accent).interactive(), in: Circle())
-                .accessibilityLabel("Add subscription")
-                .accessibilityIdentifier("add-subscription-tab")
-            }
-        }
-    }
-
-    private func tab(_ item: PhoneRootView.Section) -> some View {
-        let isOn = section == item
-        return Button {
-            withAnimation(reduceMotion ? nil : .glide(0.3)) { section = item }
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: item.symbol)
-                    .font(.system(size: 19, weight: .light))
-                    .frame(height: 24)
-                Text(item.title)
-                    .font(PhoneDS.font(.monoMedium, 10))
-                    .tracking(0.8)
-                    .textCase(.uppercase)
-            }
-            .foregroundStyle(isOn ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
-            .frame(maxWidth: .infinity)
-            .frame(height: 54)
-            .background {
-                if isOn {
-                    Capsule()
-                        .fill(PhoneDS.Palette.ink.opacity(0.1))
-                        .matchedGeometryEffect(id: "tab", in: selection)
-                }
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isOn ? [.isSelected, .isButton] : .isButton)
-        .accessibilityIdentifier("tab-\(item)")
     }
 }
 

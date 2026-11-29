@@ -36,8 +36,9 @@ struct HomeScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
 
-    /// Room kept under the card for the floating tab bar, from the screen's bottom edge.
-    static let bottomReserve: CGFloat = 103
+    /// Room kept between the card and the tab bar. The bar's own height comes from the
+    /// bottom safe area, which the tab view sets.
+    static let bottomReserve: CGFloat = 12
     private static let cardHeight: CGFloat = 128
     private static let switchHeight: CGFloat = 6 + 38 + 12
 
@@ -386,12 +387,15 @@ struct HomeScreen: View {
     /// chart space becomes a scrub once it moves; if it never does, it was a tap
     /// outside, which dismisses.
     private func monthsChanged(_ value: DragGesture.Value, at point: CGPoint, tops: [CGFloat?]) {
-        guard var touch = monthsTouch else {
+        // A new touch starts at zero; a cancelled one never reached `onEnded`, so its
+        // state must not leak into the next.
+        guard var touch = monthsTouch, value.translation != .zero else {
             let onColumn = MonthsGeometry.columnHit(x: point.x, y: point.y, tops: tops) != nil
             monthsTouch = MonthsTouch(
                 onColumn: onColumn,
                 scrubbing: onColumn,
-                startMonth: SharedMonth.index(of: sharedMonth, calendar: calendar)
+                startMonth: SharedMonth.index(of: sharedMonth, calendar: calendar),
+                startTime: value.time
             )
             if onColumn { monthsMoved(to: point.x) }
             return
@@ -410,7 +414,7 @@ struct HomeScreen: View {
             dismissSelection()
             return
         }
-        monthsReleased(value, years: years, startMonth: touch.startMonth)
+        monthsReleased(value, years: years, startMonth: touch.startMonth, startTime: touch.startTime)
     }
 
     /// A tap or a VoiceOver step picked column `index`.
@@ -449,13 +453,15 @@ struct HomeScreen: View {
     /// Letting go: the month stays selected. A quick sideways flick instead pages to
     /// the year before (finger moving right, as if pulling the timeline back) or after,
     /// keeping the month the touch started on.
-    private func monthsReleased(_ value: DragGesture.Value, years: ClosedRange<Int>, startMonth: Int) {
+    private func monthsReleased(_ value: DragGesture.Value, years: ClosedRange<Int>, startMonth: Int, startTime: Date) {
         let moved = value.translation.width
         let flick = value.predictedEndTranslation.width - moved
         months.finger = nil
         months.overshooting = false
-        // A flick is fast at the end: by its momentum or its release speed.
-        let isFlick = abs(flick) > 120 || abs(value.velocity.width) > 500
+        // A flick is fast: by its momentum, its release speed, or a long way covered
+        // in under a third of a second.
+        let quick = abs(moved) > 100 && value.time.timeIntervalSince(startTime) < 0.3
+        let isFlick = abs(flick) > 120 || abs(value.velocity.width) > 500 || quick
         guard abs(moved) > 30, isFlick, abs(moved) > abs(value.translation.height) else { return }
         page(moved > 0 ? -1 : 1, years: years, keeping: startMonth)
     }
@@ -646,6 +652,8 @@ struct MonthsTouch {
     var scrubbing: Bool
     /// The shared month's place when the touch began, which a year flick keeps.
     let startMonth: Int
+    /// When the touch began, to tell a flick from a scrub.
+    let startTime: Date
 }
 
 /// Caches Home's figures between the many redraws a scrub makes: they only change

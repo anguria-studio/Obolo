@@ -180,10 +180,10 @@ final class HomeScrubUITests: XCTestCase {
 
     /// A quick flick to the right across the columns: back a year.
     private func flickBack(_ app: XCUIApplication) {
-        point(app, x: 120, chartY: 250).press(
+        point(app, x: 90, chartY: 250).press(
             forDuration: 0.05,
-            thenDragTo: point(app, x: 330, chartY: 250),
-            withVelocity: .fast,
+            thenDragTo: point(app, x: 360, chartY: 250),
+            withVelocity: XCUIGestureVelocity(3000),
             thenHoldForDuration: 0
         )
         sleep(1)
@@ -228,6 +228,48 @@ final class HomeScrubUITests: XCTestCase {
             thenHoldForDuration: 0
         )
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+    }
+}
+
+/// The native tab bar: the + opens the editor without leaving the tab, the ⚠ pill
+/// opens All, and scrolling All down minimises the bar.
+@MainActor
+final class TabBarUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func testTabBarAddAndAttention() {
+        let app = XCUIApplication()
+        app.launch()
+        let home = app.tabBars.buttons["Home"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        XCTAssertTrue(home.isSelected)
+
+        let add = app.buttons["Add subscription"].firstMatch
+        XCTAssertTrue(add.exists)
+
+        // The + opens the editor and the bar stays on Home.
+        add.tap()
+        XCTAssertTrue(app.navigationBars["New Subscription"].waitForExistence(timeout: 3))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(home.waitForSelected())
+        XCTAssertFalse(app.navigationBars["New Subscription"].exists)
+
+        // The ⚠ pill opens All.
+        app.buttons["1 subscription needs attention"].firstMatch.tap()
+        let all = app.tabBars.buttons["All"].firstMatch
+        XCTAssertTrue(all.waitForSelected())
+
+        // Scrolling the list down minimises the bar; scrolling up brings it back.
+        // Minimised, the bar keeps only the selected tab and the + circle.
+        let calendar = app.tabBars.buttons["Calendar"].firstMatch
+        XCTAssertTrue(calendar.exists)
+        app.swipeUp(velocity: .slow)
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: calendar)
+        XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 3), .completed)
+        app.swipeDown(velocity: .slow)
+        XCTAssertTrue(calendar.waitForExistence(timeout: 3))
     }
 }
 
