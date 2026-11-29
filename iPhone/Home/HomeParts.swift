@@ -1,0 +1,363 @@
+import OboloCore
+import SwiftUI
+
+// MARK: - Readout
+
+/// What the readout above the chart says.
+struct ReadoutContent: Equatable {
+    enum Label: Equatable {
+        /// "PER MONTH · AVERAGE".
+        case plain(String)
+        /// "● FITNESS · 10% OF NOV": dot and name in ink, the rest muted.
+        case category(color: Color, name: String, detail: String)
+        /// "AUGUST 2026 · 7 PAYMENTS": the month in ink, the rest muted.
+        case month(name: String, detail: String)
+    }
+
+    struct Segment: Equatable {
+        let text: String
+        let color: Color
+    }
+
+    let label: Label
+    /// Identifies the label for its cross-fade.
+    let labelKey: String
+    let amount: Decimal
+    let currency: String
+    let line: [Segment]
+    /// Identifies the line for its slide.
+    let lineKey: String
+    let accessibilityText: String
+}
+
+/// The label, the big number with its smaller currency symbol, and the line under it.
+///
+/// The number rolls digit by digit in the scrub direction (0.22 s), the line slides
+/// 6 pt (0.14 s) and the label cross-fades (0.15 s). With Reduce Motion everything
+/// cross-fades.
+struct Readout: View {
+    let content: ReadoutContent
+    /// The scrub moved up the rail (or back along the months).
+    let movingBack: Bool
+    let reduceMotion: Bool
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .leading) {
+                label
+                    .id(content.labelKey)
+                    .transition(.opacity)
+            }
+            .frame(height: 16, alignment: .leading)
+            .animation(.easeOut(duration: 0.15), value: content.labelKey)
+
+            number
+                .frame(height: 64, alignment: .leading)
+                .padding(.top, 6)
+
+            ZStack(alignment: .leading) {
+                line
+                    .id(content.lineKey)
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .offset(y: movingBack ? 6 : -6).combined(with: .opacity),
+                        removal: .opacity
+                    ))
+            }
+            .frame(height: 20, alignment: .leading)
+            .clipped()
+            .padding(.top, 2)
+            .animation(.easeOut(duration: 0.14), value: content.lineKey)
+        }
+        .padding(.top, 18)
+        .padding(.horizontal, 4)
+        .frame(height: 128, alignment: .top)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(content.accessibilityText)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    @ViewBuilder
+    private var label: some View {
+        switch content.label {
+        case .plain(let text):
+            Text(text).phoneLabel()
+        case .category(let color, let name, let detail):
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 8, height: 8)
+                Text(name).phoneLabel(color: PhoneDS.Palette.ink)
+                Text("· \(detail)").phoneLabel()
+            }
+            .lineLimit(1)
+        case .month(let name, let detail):
+            HStack(spacing: 8) {
+                Text(name).phoneLabel(color: PhoneDS.Palette.ink)
+                Text("· \(detail)").phoneLabel()
+            }
+            .lineLimit(1)
+        }
+    }
+
+    private var number: some View {
+        let parts = HomeText.split(HomeText.amount(content.amount, currency: content.currency, locale: locale))
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if !parts.prefix.isEmpty { symbol(parts.prefix) }
+            Text(parts.number)
+                .font(PhoneDS.font(.sans, 60))
+                .tracking(-1.5)
+                .monospacedDigit()
+                .foregroundStyle(PhoneDS.Palette.ink)
+                .lineLimit(1)
+                .fixedSize()
+                .contentTransition(reduceMotion ? .opacity : .numericText(countsDown: !movingBack))
+                .animation(reduceMotion ? .easeOut(duration: 0.15) : .glide(0.22), value: content.amount)
+            if !parts.suffix.isEmpty { symbol(parts.suffix) }
+        }
+    }
+
+    private func symbol(_ text: String) -> some View {
+        Text(text)
+            .font(PhoneDS.font(.sans, 28))
+            .foregroundStyle(PhoneDS.Palette.inkMuted)
+    }
+
+    private var line: some View {
+        HStack(spacing: 10) {
+            ForEach(content.line.indices, id: \.self) { index in
+                Text(content.line[index].text)
+                    .foregroundStyle(content.line[index].color)
+            }
+        }
+        .font(PhoneDS.font(.mono, 13))
+        .tracking(0.26)
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+    }
+}
+
+// MARK: - Segmented control
+
+enum HomeChart: String, CaseIterable, Identifiable {
+    case category, months, subs
+
+    var id: String { rawValue }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .category: "Category"
+        case .months: "Months"
+        case .subs: "Subs"
+        }
+    }
+
+    var spokenTitle: String {
+        switch self {
+        case .category: "Category"
+        case .months: "Months"
+        case .subs: "Subscriptions"
+        }
+    }
+}
+
+/// CATEGORY | MONTHS | SUBS: a pill-shaped switch, mono 11 pt.
+struct ChartSwitch: View {
+    @Binding var selection: HomeChart
+    @Namespace private var pill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(HomeChart.allCases) { chart in
+                let isOn = selection == chart
+                Button {
+                    withAnimation(reduceMotion ? nil : .glide(0.25)) { selection = chart }
+                } label: {
+                    Text(chart.title)
+                        .phoneLabel(size: 11, color: isOn ? PhoneDS.Palette.ink : PhoneDS.Palette.inkMuted)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 30)
+                        .background {
+                            if isOn {
+                                Capsule().fill(PhoneDS.Palette.bg300)
+                                    .matchedGeometryEffect(id: "pill", in: pill)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(chart.spokenTitle)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(PhoneDS.Palette.bg100))
+        .overlay(Capsule().stroke(PhoneDS.Palette.line, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Chart")
+    }
+}
+
+// MARK: - Month card
+
+/// NOVEMBER · 6 PAYMENTS, what the month charges, a strip of 48 ticks (paid in orange)
+/// and paid / to come. Payments own runs of ticks by amount; a run's first tick is taller.
+struct MonthCard: View, Equatable {
+    let figures: MonthCardFigures
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("\(figures.month) · \(Text(verbatim: "\(figures.count)").foregroundStyle(PhoneDS.Palette.ink)) \(HomeText.payments(figures.count))")
+                    .phoneLabel()
+                Spacer(minLength: 8)
+                Text(figures.total)
+                    .font(PhoneDS.font(.mono, 14))
+                    .tracking(0.28)
+                    .monospacedDigit()
+                    .foregroundStyle(PhoneDS.Palette.ink)
+            }
+            .lineLimit(1)
+
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(figures.ticks.indices, id: \.self) { index in
+                    let tick = figures.ticks[index]
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(tick.isPaid ? PhoneDS.Palette.accent : PhoneDS.Palette.lineStrong.opacity(0.7))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: tick.isRunStart ? 30 : 22)
+                }
+            }
+            .frame(height: 30)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+
+            HStack {
+                Text("\(Text(figures.paid).foregroundStyle(PhoneDS.Palette.ink)) paid").phoneLabel()
+                Spacer(minLength: 8)
+                if figures.excluded > 0 {
+                    Text("\(Text(verbatim: "\(figures.excluded)").foregroundStyle(PhoneDS.Palette.warning)) without a rate ·").phoneLabel()
+                }
+                Text("\(Text(figures.toCome).foregroundStyle(PhoneDS.Palette.ink)) to come").phoneLabel()
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        }
+        .padding(18)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(PhoneDS.Palette.bg200))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(PhoneDS.Palette.line, lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(figures.spoken)
+    }
+}
+
+/// The card's figures, formatted.
+struct MonthCardFigures: Equatable {
+    struct Tick: Equatable {
+        let isPaid: Bool
+        let isRunStart: Bool
+    }
+
+    let month: String
+    let count: Int
+    let total: String
+    let paid: String
+    let toCome: String
+    let excluded: Int
+    let ticks: [Tick]
+    let spoken: String
+
+    init(_ figures: HomeFigures, locale: Locale) {
+        let progress = figures.progress
+        let currency = figures.currency
+        let name = HomeText.monthName(progress.month, calendar: figures.calendar, locale: locale)
+        month = name
+        count = progress.payments.count
+        total = HomeText.amount(progress.total, currency: currency, locale: locale)
+        paid = HomeText.amount(progress.paid, currency: currency, locale: locale)
+        toCome = HomeText.amount(progress.toCome, currency: currency, locale: locale)
+        excluded = progress.excludedCount
+        let owners = figures.cardOwners
+        ticks = owners.indices.map { index in
+            let owner = owners[index]
+            let isPaid = owner.map { progress.payments.indices.contains($0) && progress.payments[$0].isPaid } ?? false
+            let isRunStart = owner != nil && (index == 0 || owners[index - 1] != owner)
+            return Tick(isPaid: isPaid, isRunStart: isRunStart)
+        }
+        spoken = "\(name), \(count) \(HomeText.payments(count)), \(HomeText.spokenAmount(progress.total, currency: currency, locale: locale)). "
+            + "\(HomeText.spokenAmount(progress.paid, currency: currency, locale: locale)) paid, "
+            + "\(HomeText.spokenAmount(progress.toCome, currency: currency, locale: locale)) to come."
+    }
+}
+
+// MARK: - Top bar
+
+struct HomeTopBar: View {
+    let monthTitle: String
+    let months: [Date]
+    let calendar: Calendar
+    @Binding var selectedMonth: Date
+    let attentionCount: Int
+    let onAttention: () -> Void
+    let onSettings: () -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Picker("Month", selection: $selectedMonth) {
+                    ForEach(months, id: \.self) { month in
+                        Text(HomeText.monthAndYear(month, calendar: calendar, locale: locale)).tag(month)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(monthTitle)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .phoneLabel(color: PhoneDS.Palette.ink)
+                .padding(.horizontal, 13)
+                .frame(height: 32)
+                .background(Capsule().fill(PhoneDS.Palette.bg200))
+                .overlay(Capsule().stroke(PhoneDS.Palette.line, lineWidth: 1))
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel("Month, \(monthTitle)")
+
+            Spacer(minLength: 0)
+
+            if attentionCount > 0 {
+                Button(action: onAttention) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 12, weight: .regular))
+                        Text(verbatim: "\(attentionCount)")
+                    }
+                    .phoneLabel(color: PhoneDS.Palette.warning)
+                    .padding(.horizontal, 13)
+                    .frame(height: 32)
+                    .overlay(Capsule().stroke(PhoneDS.Palette.warning.opacity(0.35), lineWidth: 1))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(attentionCount) \(attentionCount == 1 ? "subscription needs" : "subscriptions need") attention")
+            }
+
+            Button(action: onSettings) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .light))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(PhoneDS.Palette.bg200))
+                    .overlay(Circle().stroke(PhoneDS.Palette.line, lineWidth: 1))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
+        }
+        .frame(height: 44)
+        .padding(.horizontal, 2)
+    }
+}

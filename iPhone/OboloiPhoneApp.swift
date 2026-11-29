@@ -13,7 +13,7 @@ struct OboloiPhoneApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PhoneSubscriptionsView(model: library)
+            PhoneRootView(model: library)
                 .task { await library.load() }
         }
     }

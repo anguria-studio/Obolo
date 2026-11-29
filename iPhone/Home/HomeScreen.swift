@@ -1,0 +1,520 @@
+import OboloCore
+import SwiftUI
+
+/// The iPhone Home tab, "Home B": the readout, a chart (cube with a scrub rail, month
+/// columns, or the subscriptions ring), the chart switch and this month's card.
+///
+/// Charts sit straight on the background; only the month card is a card. Scrubbing
+/// follows each chart's own direction: up and down the rail for Category and Subs,
+/// sideways along the columns for Months.
+struct HomeScreen: View {
+    let model: PhoneLibrary
+    let onAttention: () -> Void
+    let onSettings: () -> Void
+
+    @State private var chart: HomeChart = .category
+    /// The month the top bar picked; `nil` is the current month.
+    @State private var pickedMonth: Date?
+    @State private var rail = ScrubState()
+    @State private var months = ScrubState()
+    /// The year the Months chart shows; `nil` is the picked month's year.
+    @State private var shownYear: Int?
+    @State private var memo = HomeMemo()
+    @State private var haptics = RailHaptics()
+    @AccessibilityFocusState private var railFocused: Bool
+    @AccessibilityFocusState private var monthsFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
+
+    /// Room kept under the card for the floating tab bar, from the screen's bottom edge.
+    static let bottomReserve: CGFloat = 103
+    private static let cardHeight: CGFloat = 128
+    private static let switchHeight: CGFloat = 6 + 38 + 12
+
+    private var calendar: Calendar { model.calendar }
+    private var currentMonth: Date { MonthRange.start(of: model.ledger.today, calendar: calendar) }
+
+    var body: some View {
+        let figures = memo.figures(model.ledger, month: pickedMonth)
+        let year = shownYear ?? calendar.component(.year, from: figures.month)
+        let monthsYear = memo.year(model.ledger, year: year)
+        GeometryReader { proxy in
+            let fixed = 44 + 128 + Self.switchHeight + Self.cardHeight + Self.bottomReserve
+            let chartHeight = min(ChartSpace.height, max(200, proxy.size.height - fixed))
+            VStack(spacing: 0) {
+                HomeTopBar(
+                    monthTitle: HomeText.monthAndYear(figures.month, calendar: calendar, abbreviated: true, locale: locale),
+                    months: monthChoices,
+                    calendar: calendar,
+                    selectedMonth: Binding(
+                        get: { pickedMonth ?? currentMonth },
+                        set: { pickedMonth = $0 == currentMonth ? nil : $0; shownYear = nil }
+                    ),
+                    attentionCount: figures.attentionCount,
+                    onAttention: onAttention,
+                    onSettings: onSettings
+                )
+                Readout(
+                    content: readout(figures, monthsYear: monthsYear),
+                    movingBack: chart == .months ? months.movingBack : rail.movingBack,
+                    reduceMotion: reduceMotion
+                )
+                chartArea(figures, monthsYear: monthsYear, width: proxy.size.width, height: chartHeight)
+                    .padding(.horizontal, -16)
+                ChartSwitch(selection: $chart)
+                    .padding(.top, 6)
+                    .padding(.bottom, 12)
+                MonthCard(figures: MonthCardFigures(figures, locale: locale))
+                    .equatable()
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, max(0, proxy.safeAreaInsets.top - 2))
+            .frame(width: proxy.size.width, height: proxy.size.height + proxy.safeAreaInsets.top, alignment: .top)
+            .ignoresSafeArea(edges: .top)
+        }
+        .background(PhoneDS.Palette.bg100)
+        .onChange(of: chart) { _, _ in
+            rail = ScrubState()
+            months = ScrubState()
+        }
+        .onAppear { haptics.prepare() }
+        #if DEBUG
+        .task(id: model.isLoaded) { await applyDebugPreset() }
+        #endif
+    }
+
+    #if DEBUG
+    /// Launch arguments for checking a scrub state against the boards without a finger:
+    /// `-homeChart months -homeScrub 7` holds August; `-homeChart subs -homeScrub 13`
+    /// holds the bottom tick. Debug builds only.
+    private func applyDebugPreset() async {
+        guard model.isLoaded else { return }
+        let defaults = UserDefaults.standard
+        if let raw = defaults.string(forKey: "homeChart"), let preset = HomeChart(rawValue: raw), preset != chart {
+            chart = preset
+            // Switching charts clears the scrub; hold it after the switch has settled.
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+        guard defaults.object(forKey: "homeScrub") != nil else { return }
+        let index = defaults.integer(forKey: "homeScrub")
+        if chart == .months {
+            monthsMoved(to: MonthsGeometry.columnCentre(min(11, max(0, index))))
+        } else {
+            let figures = memo.figures(model.ledger, month: pickedMonth)
+            let geometry = RailGeometry(clusters: figures.railClusters)
+            guard geometry.rest.indices.contains(index) else { return }
+            railMoved(to: geometry.rest[index], figures: figures, geometry: geometry)
+        }
+    }
+    #endif
+
+    /// Twelve months back to twelve ahead, for the top bar's pill.
+    private var monthChoices: [Date] {
+        (-12...12).map { MonthRange.start(of: model.ledger.today, offsetByMonths: $0, calendar: calendar) }
+    }
+
+    // MARK: Chart area
+
+    private func chartArea(_ figures: HomeFigures, monthsYear: MonthsYear, width: CGFloat, height: CGFloat) -> some View {
+        let scale = min(width / ChartSpace.width, height / ChartSpace.height)
+        return ZStack {
+            Group {
+                switch chart {
+                case .category: categoryChart(figures)
+                case .months: monthsChart(figures, monthsYear: monthsYear)
+                case .subs: ringChart(figures)
+                }
+            }
+            .transition(.opacity)
+        }
+        .frame(width: ChartSpace.width, height: ChartSpace.height)
+        .animation(.easeOut(duration: 0.2), value: chart)
+        .scaleEffect(scale)
+        .frame(width: width, height: height)
+    }
+
+    private func categoryChart(_ figures: HomeFigures) -> some View {
+        let geometry = RailGeometry(clusters: figures.railClusters)
+        let hot = rail.active.flatMap { figures.slabAndPiece(ofTick: $0) }
+        return ZStack {
+            if figures.breakdown.slices.isEmpty {
+                emptyChart("Add a subscription to see where the money goes.")
+            } else {
+                CubeChart(
+                    slabs: memo.slabs(figures.breakdown),
+                    hot: hot?.slab,
+                    piece: hot?.piece,
+                    entering: rail.crossed,
+                    reduceMotion: reduceMotion
+                )
+                .equatable()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(cubeSummary(figures))
+                railLayer(figures, geometry: geometry, shareOfTotal: false)
+            }
+        }
+    }
+
+    private func ringChart(_ figures: HomeFigures) -> some View {
+        let geometry = RailGeometry(clusters: figures.railClusters)
+        let ring = memo.ring(figures)
+        let items = figures.railItems
+        let picked = rail.active.flatMap { items.indices.contains($0) ? items[$0] : nil }
+        return ZStack {
+            if items.isEmpty {
+                emptyChart("Add a subscription to see what each one costs.")
+            } else {
+                RingChart(
+                    items: ring.items,
+                    categories: ring.categories,
+                    selected: rail.active,
+                    activeCount: figures.activeCount,
+                    pickedName: picked?.name ?? "",
+                    pickedAmount: picked.map { HomeText.amount($0.monthly, currency: figures.currency, locale: locale) } ?? "",
+                    pickedShare: picked.map { SharePercent.text($0.share, locale: locale) } ?? ""
+                )
+                .equatable()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(figures.activeCount) active subscriptions")
+                railLayer(figures, geometry: geometry, shareOfTotal: true)
+            }
+        }
+    }
+
+    private func emptyChart(_ text: String) -> some View {
+        Text(text)
+            .font(PhoneDS.font(.sans, 15))
+            .foregroundStyle(PhoneDS.Palette.inkMuted)
+            .multilineTextAlignment(.center)
+            .frame(width: 240)
+            .position(x: ChartSpace.width / 2, y: ChartSpace.height / 2)
+    }
+
+    // MARK: Rail
+
+    private func railLayer(_ figures: HomeFigures, geometry: RailGeometry, shareOfTotal: Bool) -> some View {
+        let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
+        let height = RailGeometry.bottom - RailGeometry.top + 2 * RailGeometry.touchOverhang
+        return ZStack {
+            RailTicks(geometry: geometry, colors: colors, scrub: rail)
+                .equatable()
+                .accessibilityHidden(true)
+            // Not `Color.clear`, which VoiceOver skips: the strip is the rail's element.
+            Rectangle()
+                .fill(Color.black.opacity(0.001))
+                .contentShape(Rectangle())
+                .frame(width: RailGeometry.touchWidth, height: height)
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in
+                            railMoved(to: RailGeometry.top - RailGeometry.touchOverhang + value.location.y, figures: figures, geometry: geometry)
+                        }
+                        .onEnded { _ in railReleased() }
+                )
+                .accessibilityElement()
+                .accessibilityLabel("Subscriptions")
+                .accessibilityValue(railSpoken(figures, shareOfTotal: shareOfTotal))
+                .accessibilityHint("Swipe up or down to step through your subscriptions.")
+                .accessibilityAdjustableAction { direction in
+                    let step = direction == .increment ? 1 : -1
+                    let next = min(geometry.count - 1, max(0, (rail.active ?? (step > 0 ? -1 : geometry.count)) + step))
+                    guard geometry.rest.indices.contains(next) else { return }
+                    railMoved(to: geometry.rest[next], figures: figures, geometry: geometry)
+                }
+                .accessibilityFocused($railFocused)
+                .accessibilityIdentifier("home-rail")
+                .position(x: ChartSpace.width - RailGeometry.touchWidth / 2, y: RailGeometry.top - RailGeometry.touchOverhang + height / 2)
+        }
+        .onChange(of: railFocused) { _, focused in
+            if !focused { railReleased() }
+        }
+    }
+
+    /// The thumb moved to `y` (chart space): lock the nearest tick, with the haptic the
+    /// move calls for.
+    private func railMoved(to y: CGFloat, figures: HomeFigures, geometry: RailGeometry) {
+        guard let lock = geometry.nearest(to: y) else { return }
+        var next = rail
+        next.finger = y
+        if lock != rail.active {
+            if let previous = rail.active {
+                let crossed = geometry.clusters[previous] != geometry.clusters[lock]
+                if crossed {
+                    let share = figures.breakdown.slices.indices.contains(geometry.clusters[lock])
+                        ? figures.breakdown.slices[geometry.clusters[lock]].share : 0.5
+                    haptics.cross(share: share)
+                } else {
+                    haptics.tick()
+                }
+                next.crossed = crossed
+                next.movingBack = lock < previous
+            } else {
+                haptics.lock()
+                next.crossed = true
+                next.movingBack = false
+            }
+            next.active = lock
+            next.pulses += 1
+        }
+        let overshooting = geometry.isOvershooting(y)
+        if overshooting, !rail.overshooting { haptics.edge() }
+        next.overshooting = overshooting
+        rail = next
+    }
+
+    private func railReleased() {
+        guard rail.isActive || rail.finger != nil else { return }
+        rail = ScrubState(finger: nil, active: nil, crossed: false, movingBack: false, overshooting: false, pulses: rail.pulses)
+    }
+
+    // MARK: Months
+
+    private func monthsChart(_ figures: HomeFigures, monthsYear: MonthsYear) -> some View {
+        let active = months.active.flatMap { monthsYear.columns.indices.contains($0) ? monthsYear.columns[$0] : nil }
+        let years = MonthsYear.years(ledger: model.ledger)
+        let left = MonthsGeometry.left - 14
+        return ZStack {
+            MonthsChart(
+                columns: memo.columns(monthsYear, calendar: calendar),
+                year: monthsYear.year,
+                average: NSDecimalNumber(decimal: figures.average).doubleValue,
+                averageText: figures.average.formatted(.number.locale(locale).precision(.fractionLength(2))),
+                activeText: active.map { $0.charged.formatted(.number.locale(locale).precision(.fractionLength(2))) } ?? "",
+                scrub: months,
+                reduceMotion: reduceMotion
+            )
+            .equatable()
+            .id(monthsYear.year)
+            .transition(.opacity)
+            .accessibilityHidden(true)
+
+            Rectangle()
+                .fill(Color.black.opacity(0.001))
+                .contentShape(Rectangle())
+                .frame(width: ChartSpace.width - left, height: ChartSpace.height - 40)
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in monthsMoved(to: left + value.location.x) }
+                        .onEnded { value in monthsReleased(value, years: years, year: monthsYear.year) }
+                )
+                .accessibilityElement()
+                .accessibilityLabel("Months of \(String(monthsYear.year))")
+                .accessibilityValue(monthsSpoken(monthsYear, figures: figures))
+                .accessibilityHint("Swipe up or down to step through the months.")
+                .accessibilityAdjustableAction { direction in
+                    let step = direction == .increment ? 1 : -1
+                    let next = min(11, max(0, (months.active ?? (step > 0 ? -1 : 12)) + step))
+                    monthsMoved(to: MonthsGeometry.columnCentre(next))
+                }
+                .accessibilityAction(named: "Previous year") { page(-1, years: years, year: monthsYear.year) }
+                .accessibilityAction(named: "Next year") { page(1, years: years, year: monthsYear.year) }
+                .accessibilityFocused($monthsFocused)
+                .accessibilityIdentifier("home-months")
+                .position(x: left + (ChartSpace.width - left) / 2, y: 40 + (ChartSpace.height - 40) / 2)
+        }
+        .animation(.easeOut(duration: 0.25), value: monthsYear.year)
+        .onChange(of: monthsFocused) { _, focused in
+            if !focused { months = ScrubState() }
+        }
+    }
+
+    private func monthsMoved(to x: CGFloat) {
+        let column = MonthsGeometry.column(at: x)
+        var next = months
+        next.finger = x
+        if column != months.active {
+            if let previous = months.active {
+                haptics.tick()
+                next.movingBack = column < previous
+            } else {
+                haptics.lock()
+                next.movingBack = false
+            }
+            next.crossed = true
+            next.active = column
+            next.pulses += 1
+        }
+        let overshooting = x < MonthsGeometry.left || x > MonthsGeometry.right
+        if overshooting, !months.overshooting { haptics.edge() }
+        next.overshooting = overshooting
+        months = next
+    }
+
+    /// Letting go: a quick sideways flick pages to the year before (finger moving
+    /// right, as if pulling the timeline back) or after.
+    private func monthsReleased(_ value: DragGesture.Value, years: ClosedRange<Int>, year: Int) {
+        let moved = value.translation.width
+        let flick = value.predictedEndTranslation.width - moved
+        months = ScrubState(pulses: months.pulses)
+        guard abs(moved) > 30, abs(flick) > 120, abs(moved) > abs(value.translation.height) else { return }
+        page(moved > 0 ? -1 : 1, years: years, year: year)
+    }
+
+    private func page(_ step: Int, years: ClosedRange<Int>, year: Int) {
+        let next = year + step
+        guard years.contains(next) else {
+            haptics.edge()
+            return
+        }
+        haptics.lock()
+        shownYear = next
+    }
+
+    // MARK: Readout
+
+    private func readout(_ figures: HomeFigures, monthsYear: MonthsYear) -> ReadoutContent {
+        let currency = figures.currency
+        if chart == .category, let tick = rail.active, figures.railItems.indices.contains(tick),
+           let place = figures.slabAndPiece(ofTick: tick) {
+            let slice = figures.breakdown.slices[place.slab]
+            let item = figures.railItems[tick]
+            let share = SharePercent.text(slice.share, locale: locale)
+            let month = HomeText.monthAbbreviation(figures.month, calendar: calendar, locale: locale)
+            return ReadoutContent(
+                label: .category(color: PhoneDS.category(slice.category.tint), name: slice.category.name, detail: "\(share) of \(month)"),
+                labelKey: "category-\(slice.id)",
+                amount: slice.monthly,
+                currency: currency,
+                line: [.init(text: "↳ \(item.name) · \(HomeText.amount(item.monthly, currency: currency, locale: locale))", color: PhoneDS.Palette.ink)],
+                lineKey: "item-\(item.id)",
+                accessibilityText: "\(slice.category.name), \(HomeText.spokenAmount(slice.monthly, currency: currency, locale: locale)) a month, \(SharePercent.text(slice.share, spoken: true, locale: locale)) of \(HomeText.monthName(figures.month, calendar: calendar, locale: locale)). \(item.name), \(HomeText.spokenAmount(item.monthly, currency: currency, locale: locale))."
+            )
+        }
+        if chart == .months, let index = months.active, monthsYear.columns.indices.contains(index) {
+            let column = monthsYear.columns[index]
+            let name = HomeText.monthAndYear(column.start, calendar: calendar, locale: locale)
+            var line: [ReadoutContent.Segment]
+            if column.isBeforeRecord {
+                line = [.init(text: "No record this far back", color: PhoneDS.Palette.inkMuted)]
+            } else if let largest = column.largest {
+                line = [.init(text: "↳ \(largest.name) · \(HomeText.amount(largest.amount, currency: currency, locale: locale))", color: PhoneDS.Palette.ink)]
+                if figures.average > 0 {
+                    line.append(.init(text: "· \(HomeText.signedWhole(column.charged - figures.average, currency: currency, locale: locale)) vs avg", color: PhoneDS.Palette.inkMuted))
+                }
+            } else {
+                line = [.init(text: "No payments", color: PhoneDS.Palette.inkMuted)]
+            }
+            return ReadoutContent(
+                label: .month(name: name, detail: "\(column.count) \(HomeText.payments(column.count))"),
+                labelKey: "month-\(column.start.timeIntervalSinceReferenceDate)",
+                amount: column.charged,
+                currency: currency,
+                line: line,
+                lineKey: "month-\(column.start.timeIntervalSinceReferenceDate)",
+                accessibilityText: "\(name), \(column.count) \(HomeText.payments(column.count)), \(HomeText.spokenAmount(column.charged, currency: currency, locale: locale))."
+            )
+        }
+        var line: [ReadoutContent.Segment] = []
+        var spoken = "Per month, average, \(HomeText.spokenAmount(figures.average, currency: currency, locale: locale))."
+        if let change = figures.change {
+            let up = change > 0
+            let since = HomeText.monthName(figures.previousMonth, calendar: calendar, locale: locale)
+            line.append(.init(
+                text: "\(up ? "↑" : "↓") \(HomeText.amount(abs(change), currency: currency, locale: locale)) since \(since)",
+                color: up ? PhoneDS.Palette.danger : PhoneDS.Palette.positive
+            ))
+            spoken += " \(up ? "Up" : "Down") \(HomeText.spokenAmount(abs(change), currency: currency, locale: locale)) since \(since)."
+        }
+        let yearly = "\(HomeText.amount(figures.yearly, currency: currency, locale: locale)) / yr"
+        line.append(.init(text: line.isEmpty ? yearly : "· \(yearly)", color: PhoneDS.Palette.inkMuted))
+        spoken += " \(HomeText.spokenAmount(figures.yearly, currency: currency, locale: locale)) a year."
+        return ReadoutContent(
+            label: .plain("Per month · average"),
+            labelKey: "rest",
+            amount: figures.average,
+            currency: currency,
+            line: line,
+            lineKey: "rest",
+            accessibilityText: spoken
+        )
+    }
+
+    // MARK: VoiceOver
+
+    /// "Fitness, Basic-Fit, 14,99 euros, 10% of November".
+    private func railSpoken(_ figures: HomeFigures, shareOfTotal: Bool) -> String {
+        guard let tick = rail.active, figures.railItems.indices.contains(tick),
+              let place = figures.slabAndPiece(ofTick: tick)
+        else { return "\(figures.railItems.count) subscriptions, none selected" }
+        let slice = figures.breakdown.slices[place.slab]
+        let item = figures.railItems[tick]
+        let amount = HomeText.spokenAmount(item.monthly, currency: figures.currency, locale: locale)
+        if shareOfTotal {
+            return "\(item.name), \(slice.category.name), \(amount), \(SharePercent.text(item.share, spoken: true, locale: locale)) of total"
+        }
+        let month = HomeText.monthName(figures.month, calendar: calendar, locale: locale)
+        return "\(slice.category.name), \(item.name), \(amount), \(SharePercent.text(slice.share, spoken: true, locale: locale)) of \(month)"
+    }
+
+    private func monthsSpoken(_ year: MonthsYear, figures: HomeFigures) -> String {
+        guard let index = months.active, year.columns.indices.contains(index) else { return "None selected" }
+        let column = year.columns[index]
+        var text = "\(HomeText.monthAndYear(column.start, calendar: calendar, locale: locale)), "
+            + "\(HomeText.spokenAmount(column.charged, currency: figures.currency, locale: locale)), "
+            + "\(column.count) \(HomeText.payments(column.count))"
+        if let largest = column.largest {
+            text += ", biggest \(largest.name), \(HomeText.spokenAmount(largest.amount, currency: figures.currency, locale: locale))"
+        }
+        return text
+    }
+
+    private func cubeSummary(_ figures: HomeFigures) -> String {
+        let parts = figures.breakdown.slices.map { "\($0.category.name) \(SharePercent.text($0.share, spoken: true, locale: locale))" }
+        return "Monthly average by category: " + parts.joined(separator: ", ")
+    }
+}
+
+/// Caches Home's figures between the many redraws a scrub makes: they only change
+/// with the library, the day or the picked month.
+@MainActor
+final class HomeMemo {
+    private var figuresKey: (StoreDocument, Date, Date?)?
+    private var cachedFigures: HomeFigures?
+    private var yearKey: (StoreDocument, Date, Int)?
+    private var cachedYear: MonthsYear?
+    private var cachedColumns: [MonthsChart.ColumnModel] = []
+    private var slabKey: HomeBreakdown?
+    private var cachedSlabs: [SlabModel] = []
+    private var ringKey: HomeBreakdown?
+    private var cachedRing: (items: [RingItemModel], categories: [RingCategoryModel]) = ([], [])
+
+    func figures(_ ledger: Ledger, month: Date?) -> HomeFigures {
+        if let key = figuresKey, let cachedFigures, key.0 == ledger.document, key.1 == ledger.today, key.2 == month {
+            return cachedFigures
+        }
+        let figures = HomeFigures(ledger: ledger, month: month)
+        figuresKey = (ledger.document, ledger.today, month)
+        cachedFigures = figures
+        return figures
+    }
+
+    func year(_ ledger: Ledger, year: Int) -> MonthsYear {
+        if let key = yearKey, let cachedYear, key.0 == ledger.document, key.1 == ledger.today, key.2 == year {
+            return cachedYear
+        }
+        let result = MonthsYear(ledger: ledger, year: year)
+        yearKey = (ledger.document, ledger.today, year)
+        cachedYear = result
+        cachedColumns = MonthsChart.columns(result, calendar: ledger.calendar)
+        return result
+    }
+
+    func columns(_ year: MonthsYear, calendar: Calendar) -> [MonthsChart.ColumnModel] {
+        cachedColumns.count == year.columns.count ? cachedColumns : MonthsChart.columns(year, calendar: calendar)
+    }
+
+    func slabs(_ breakdown: HomeBreakdown) -> [SlabModel] {
+        if slabKey == breakdown { return cachedSlabs }
+        slabKey = breakdown
+        cachedSlabs = SlabModel.build(breakdown)
+        return cachedSlabs
+    }
+
+    func ring(_ figures: HomeFigures) -> (items: [RingItemModel], categories: [RingCategoryModel]) {
+        if ringKey == figures.breakdown { return cachedRing }
+        ringKey = figures.breakdown
+        cachedRing = RingChart.build(railItems: figures.railItems, clusters: figures.railClusters)
+        return cachedRing
+    }
+}

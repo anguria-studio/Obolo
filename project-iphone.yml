@@ -31,6 +31,8 @@ targets:
       - path: iPhone
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
+      - path: App/Resources/Fonts
+        buildPhase: resources
     info:
       path: build/iPhoneInfo.plist
       properties:
@@ -38,6 +40,11 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
+        UIAppFonts:
+          - Geist-Regular.ttf
+          - Geist-Medium.ttf
+          - GeistMono-Regular.ttf
+          - GeistMono-Medium.ttf
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
     settings:
@@ -62,6 +69,8 @@ targets:
     platform: macOS
     sources:
       - path: iPhone/PhoneLibrary.swift
+      - path: iPhone/Home/HomeGeometry.swift
+      - path: iPhone/Home/HomeFigures.swift
       - path: iPhoneTests
     settings:
       base:
@@ -69,6 +78,23 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: ""
         BUNDLE_LOADER: ""
+
+  OboloiPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: iPhoneUITests
+    dependencies:
+      - target: OboloiPhone
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: OboloiPhone
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: L2P2KC4C69
 
 schemes:
   OboloiPhone:
@@ -88,3 +114,13 @@ schemes:
       config: Debug
       targets:
         - OboloiPhoneTests
+
+  OboloiPhoneUITests:
+    build:
+      targets:
+        OboloiPhone: all
+        OboloiPhoneUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - OboloiPhoneUITests
