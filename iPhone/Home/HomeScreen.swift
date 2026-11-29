@@ -15,12 +15,12 @@ struct HomeScreen: View {
     let onSettings: () -> Void
 
     @State private var chart: HomeChart = .category
-    /// The month the top bar picked; `nil` is the current month.
+    /// Home's one shared month, first day; `nil` is the current month. The top bar's
+    /// pill names it, the Months chart lights its column (and shows its year), and the
+    /// month card reads it. The readout's average, the cube and the ring stay today's.
     @State private var pickedMonth: Date?
     @State private var rail = ScrubState()
     @State private var months = ScrubState()
-    /// The year the Months chart shows; `nil` is the picked month's year.
-    @State private var shownYear: Int?
     @State private var memo = HomeMemo()
     @State private var haptics = RailHaptics()
     /// Which way the last chart change went, for the paging slide.
@@ -46,20 +46,17 @@ struct HomeScreen: View {
 
     var body: some View {
         let figures = memo.figures(model.ledger, month: pickedMonth)
-        let year = shownYear ?? calendar.component(.year, from: figures.month)
-        let monthsYear = memo.year(model.ledger, year: year)
+        let monthsYear = memo.year(model.ledger, year: calendar.component(.year, from: figures.month))
         GeometryReader { proxy in
             let fixed = 44 + 128 + Self.switchHeight + Self.cardHeight + Self.bottomReserve
             let chartHeight = min(ChartSpace.height, max(200, proxy.size.height - fixed))
             VStack(spacing: 0) {
                 HomeTopBar(
                     monthTitle: HomeText.monthAndYear(figures.month, calendar: calendar, abbreviated: true, locale: locale),
-                    months: monthChoices,
+                    years: MonthsYear.years(ledger: model.ledger),
+                    currentMonth: currentMonth,
                     calendar: calendar,
-                    selectedMonth: Binding(
-                        get: { pickedMonth ?? currentMonth },
-                        set: { pickedMonth = $0 == currentMonth ? nil : $0; shownYear = nil }
-                    ),
+                    selectedMonth: Binding(get: { pickedMonth ?? currentMonth }, set: pickFromMenu),
                     attentionCount: figures.attentionCount,
                     onAttention: onAttention,
                     onSettings: onSettings
@@ -90,6 +87,7 @@ struct HomeScreen: View {
             .ignoresSafeArea(edges: .top)
         }
         .background(PhoneDS.Palette.bg100)
+        // Another chart: no selection, but the picked month stays on the pill and card.
         .onChange(of: chart) { _, _ in
             rail = ScrubState()
             months = ScrubState()
@@ -125,9 +123,21 @@ struct HomeScreen: View {
     }
     #endif
 
-    /// Twelve months back to twelve ahead, for the top bar's pill.
-    private var monthChoices: [Date] {
-        (-12...12).map { MonthRange.start(of: model.ledger.today, offsetByMonths: $0, calendar: calendar) }
+    // MARK: Shared month
+
+    /// The month Home shares, never `nil`.
+    private var sharedMonth: Date { pickedMonth ?? currentMonth }
+
+    private func setMonth(_ month: Date) {
+        let start = MonthRange.start(of: month, calendar: calendar)
+        pickedMonth = start == currentMonth ? nil : start
+    }
+
+    /// The pill picked `month`. On Months its column lights (in its year); on the other
+    /// charts only the card follows.
+    private func pickFromMenu(_ month: Date) {
+        setMonth(month)
+        if chart == .months { selectMonth(SharedMonth.index(of: month, calendar: calendar)) }
     }
 
     // MARK: Chart area
@@ -313,10 +323,13 @@ struct HomeScreen: View {
     }
 
     /// A tap outside the chart's marks: back to the average, as a release used to be.
+    /// On Months it also returns the shared month to today.
     private func dismissSelection() {
-        guard rail.isActive || months.isActive else { return }
+        let monthPicked = chart == .months && pickedMonth != nil
+        guard rail.isActive || months.isActive || monthPicked else { return }
         rail = ScrubState(pulses: rail.pulses)
         months = ScrubState(pulses: months.pulses)
+        if chart == .months { pickedMonth = nil }
     }
 
     // MARK: Months
@@ -350,7 +363,7 @@ struct HomeScreen: View {
                         .onChanged { value in
                             monthsChanged(value, at: CGPoint(x: left + value.location.x, y: 40 + value.location.y), tops: tops)
                         }
-                        .onEnded { value in monthsEnded(value, years: years, year: monthsYear.year) }
+                        .onEnded { value in monthsEnded(value, years: years) }
                 )
                 .accessibilityElement()
                 .accessibilityLabel("Months of \(String(monthsYear.year))")
@@ -361,8 +374,8 @@ struct HomeScreen: View {
                     let next = min(11, max(0, (months.active ?? (step > 0 ? -1 : 12)) + step))
                     selectMonth(next)
                 }
-                .accessibilityAction(named: "Previous year") { page(-1, years: years, year: monthsYear.year) }
-                .accessibilityAction(named: "Next year") { page(1, years: years, year: monthsYear.year) }
+                .accessibilityAction(named: "Previous year") { page(-1, years: years, keeping: SharedMonth.index(of: sharedMonth, calendar: calendar)) }
+                .accessibilityAction(named: "Next year") { page(1, years: years, keeping: SharedMonth.index(of: sharedMonth, calendar: calendar)) }
                 .accessibilityIdentifier("home-months")
                 .position(x: left + (ChartSpace.width - left) / 2, y: 40 + (ChartSpace.height - 40) / 2)
         }
@@ -375,7 +388,11 @@ struct HomeScreen: View {
     private func monthsChanged(_ value: DragGesture.Value, at point: CGPoint, tops: [CGFloat?]) {
         guard var touch = monthsTouch else {
             let onColumn = MonthsGeometry.columnHit(x: point.x, y: point.y, tops: tops) != nil
-            monthsTouch = MonthsTouch(onColumn: onColumn, scrubbing: onColumn)
+            monthsTouch = MonthsTouch(
+                onColumn: onColumn,
+                scrubbing: onColumn,
+                startMonth: SharedMonth.index(of: sharedMonth, calendar: calendar)
+            )
             if onColumn { monthsMoved(to: point.x) }
             return
         }
@@ -386,14 +403,14 @@ struct HomeScreen: View {
         if touch.scrubbing { monthsMoved(to: point.x) }
     }
 
-    private func monthsEnded(_ value: DragGesture.Value, years: ClosedRange<Int>, year: Int) {
+    private func monthsEnded(_ value: DragGesture.Value, years: ClosedRange<Int>) {
         let touch = monthsTouch
         monthsTouch = nil
-        guard touch?.scrubbing == true else {
+        guard let touch, touch.scrubbing else {
             dismissSelection()
             return
         }
-        monthsReleased(value, years: years, year: year)
+        monthsReleased(value, years: years, startMonth: touch.startMonth)
     }
 
     /// A tap or a VoiceOver step picked column `index`.
@@ -403,10 +420,14 @@ struct HomeScreen: View {
         months.overshooting = false
     }
 
+    /// The thumb moved to `x` along the year: lock its column, which becomes the shared
+    /// month.
     private func monthsMoved(to x: CGFloat) {
         let column = MonthsGeometry.column(at: x)
         var next = months
         next.finger = x
+        let year = calendar.component(.year, from: sharedMonth)
+        setMonth(SharedMonth.month(year: year, index: column, calendar: calendar))
         if column != months.active {
             if let previous = months.active {
                 haptics.tick()
@@ -426,25 +447,30 @@ struct HomeScreen: View {
     }
 
     /// Letting go: the month stays selected. A quick sideways flick instead pages to
-    /// the year before (finger moving right, as if pulling the timeline back) or after.
-    private func monthsReleased(_ value: DragGesture.Value, years: ClosedRange<Int>, year: Int) {
+    /// the year before (finger moving right, as if pulling the timeline back) or after,
+    /// keeping the month the touch started on.
+    private func monthsReleased(_ value: DragGesture.Value, years: ClosedRange<Int>, startMonth: Int) {
         let moved = value.translation.width
         let flick = value.predictedEndTranslation.width - moved
         months.finger = nil
         months.overshooting = false
-        guard abs(moved) > 30, abs(flick) > 120, abs(moved) > abs(value.translation.height) else { return }
-        page(moved > 0 ? -1 : 1, years: years, year: year)
+        // A flick is fast at the end: by its momentum or its release speed.
+        let isFlick = abs(flick) > 120 || abs(value.velocity.width) > 500
+        guard abs(moved) > 30, isFlick, abs(moved) > abs(value.translation.height) else { return }
+        page(moved > 0 ? -1 : 1, years: years, keeping: startMonth)
     }
 
-    private func page(_ step: Int, years: ClosedRange<Int>, year: Int) {
-        let next = year + step
+    /// Another year, the same month: November 2026 pages to November 2025, lit, so the
+    /// pill always names the lit column.
+    private func page(_ step: Int, years: ClosedRange<Int>, keeping index: Int) {
+        let next = calendar.component(.year, from: sharedMonth) + step
         guard years.contains(next) else {
             haptics.edge()
             return
         }
         haptics.lock()
-        months = ScrubState(pulses: months.pulses)
-        shownYear = next
+        setMonth(SharedMonth.month(year: next, index: index, calendar: calendar))
+        months = ScrubState(active: index, crossed: true, movingBack: step < 0, pulses: months.pulses + 1)
     }
 
     // MARK: Paging between charts
@@ -517,7 +543,7 @@ struct HomeScreen: View {
             let slice = figures.breakdown.slices[place.slab]
             let item = figures.railItems[tick]
             let share = SharePercent.text(slice.share, locale: locale)
-            let month = HomeText.monthAbbreviation(figures.month, calendar: calendar, locale: locale)
+            let month = HomeText.monthAbbreviation(figures.today, calendar: calendar, locale: locale)
             return ReadoutContent(
                 label: .category(color: PhoneDS.category(slice.category.tint), name: slice.category.name, detail: "\(share) of \(month)"),
                 labelKey: "category-\(slice.id)",
@@ -525,7 +551,7 @@ struct HomeScreen: View {
                 currency: currency,
                 line: [.init(text: "↳ \(item.name) · \(HomeText.amount(item.monthly, currency: currency, locale: locale))", color: PhoneDS.Palette.ink)],
                 lineKey: "item-\(item.id)",
-                accessibilityText: "\(slice.category.name), \(HomeText.spokenAmount(slice.monthly, currency: currency, locale: locale)) a month, \(SharePercent.text(slice.share, spoken: true, locale: locale)) of \(HomeText.monthName(figures.month, calendar: calendar, locale: locale)). \(item.name), \(HomeText.spokenAmount(item.monthly, currency: currency, locale: locale))."
+                accessibilityText: "\(slice.category.name), \(HomeText.spokenAmount(slice.monthly, currency: currency, locale: locale)) a month, \(SharePercent.text(slice.share, spoken: true, locale: locale)) of \(HomeText.monthName(figures.today, calendar: calendar, locale: locale)). \(item.name), \(HomeText.spokenAmount(item.monthly, currency: currency, locale: locale))."
             )
         }
         if chart == .months, let index = months.active, monthsYear.columns.indices.contains(index) {
@@ -590,7 +616,7 @@ struct HomeScreen: View {
         if shareOfTotal {
             return "\(item.name), \(slice.category.name), \(amount), \(SharePercent.text(item.share, spoken: true, locale: locale)) of total"
         }
-        let month = HomeText.monthName(figures.month, calendar: calendar, locale: locale)
+        let month = HomeText.monthName(figures.today, calendar: calendar, locale: locale)
         return "\(slice.category.name), \(item.name), \(amount), \(SharePercent.text(slice.share, spoken: true, locale: locale)) of \(month)"
     }
 
@@ -618,6 +644,8 @@ struct MonthsTouch {
     let onColumn: Bool
     /// It moved far enough to scrub.
     var scrubbing: Bool
+    /// The shared month's place when the touch began, which a year flick keeps.
+    let startMonth: Int
 }
 
 /// Caches Home's figures between the many redraws a scrub makes: they only change

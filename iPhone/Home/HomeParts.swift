@@ -251,6 +251,7 @@ struct MonthCard: View, Equatable {
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(PhoneDS.Palette.line, lineWidth: 1))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(figures.spoken)
+        .accessibilityIdentifier("home-card")
     }
 }
 
@@ -273,7 +274,10 @@ struct MonthCardFigures: Equatable {
     init(_ figures: HomeFigures, locale: Locale) {
         let progress = figures.progress
         let currency = figures.currency
-        let name = HomeText.monthName(progress.month, calendar: figures.calendar, locale: locale)
+        // Another year's month names its year: "AUGUST 2025".
+        let name = figures.isOtherYear
+            ? HomeText.monthAndYear(progress.month, calendar: figures.calendar, locale: locale)
+            : HomeText.monthName(progress.month, calendar: figures.calendar, locale: locale)
         month = name
         count = progress.payments.count
         total = HomeText.amount(progress.total, currency: currency, locale: locale)
@@ -295,9 +299,13 @@ struct MonthCardFigures: Equatable {
 
 // MARK: - Top bar
 
+/// The month pill names Home's one shared month and picks it: the picked month's
+/// year inline, the other years the Months chart reaches as submenus, and a way back
+/// to this month.
 struct HomeTopBar: View {
     let monthTitle: String
-    let months: [Date]
+    let years: ClosedRange<Int>
+    let currentMonth: Date
     let calendar: Calendar
     @Binding var selectedMonth: Date
     let attentionCount: Int
@@ -308,9 +316,22 @@ struct HomeTopBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Menu {
-                Picker("Month", selection: $selectedMonth) {
-                    ForEach(months, id: \.self) { month in
-                        Text(HomeText.monthAndYear(month, calendar: calendar, locale: locale)).tag(month)
+                let pickedYear = calendar.component(.year, from: selectedMonth)
+                if selectedMonth != currentMonth {
+                    Button {
+                        selectedMonth = currentMonth
+                    } label: {
+                        Label("This month", systemImage: "arrow.uturn.backward")
+                    }
+                }
+                Section(String(pickedYear)) {
+                    monthPicker(year: pickedYear)
+                }
+                Section {
+                    ForEach(years.reversed().filter { $0 != pickedYear }, id: \.self) { year in
+                        Menu(String(year)) {
+                            monthPicker(year: year)
+                        }
                     }
                 }
             } label: {
@@ -327,6 +348,7 @@ struct HomeTopBar: View {
                 .contentShape(Capsule())
             }
             .accessibilityLabel("Month, \(monthTitle)")
+            .accessibilityIdentifier("home-month")
 
             Spacer(minLength: 0)
 
@@ -361,5 +383,15 @@ struct HomeTopBar: View {
         }
         .frame(height: 44)
         .padding(.horizontal, 2)
+    }
+
+    private func monthPicker(year: Int) -> some View {
+        Picker("Month", selection: $selectedMonth) {
+            ForEach(0..<12, id: \.self) { index in
+                let month = SharedMonth.month(year: year, index: index, calendar: calendar)
+                Text(HomeText.monthAndYear(month, calendar: calendar, locale: locale)).tag(month)
+            }
+        }
+        .pickerStyle(.inline)
     }
 }

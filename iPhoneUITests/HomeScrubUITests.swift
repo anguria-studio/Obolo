@@ -93,17 +93,19 @@ final class HomeScrubUITests: XCTestCase {
         app.buttons["Months"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
 
-        // A tap on August's column selects it, and it stays.
+        // A tap on August's column picks the shared month: pill and card follow.
         point(app, x: 260, chartY: 250).tap()
         expectReadout(app, startsWith: "August")
+        expectMonth(app, "Aug 2026", card: "August,")
         sleep(1)
         expectReadout(app, startsWith: "August")
 
-        // Empty space above the columns dismisses.
+        // Empty space above the columns dismisses, back to this month.
         point(app, x: 148, chartY: 60).tap()
         expectReadout(app, startsWith: "Per month")
+        expectMonth(app, "Nov 2026", card: "November,")
 
-        // A scrub from January to June, held, then lifted: June stays.
+        // A scrub from January to June, held, then lifted: June stays, on the pill too.
         point(app, x: 64, chartY: 250).press(
             forDuration: 0.1,
             thenDragTo: point(app, x: 204, chartY: 250),
@@ -111,12 +113,73 @@ final class HomeScrubUITests: XCTestCase {
             thenHoldForDuration: Self.hold
         )
         expectReadout(app, startsWith: "June")
+        expectMonth(app, "Jun 2026", card: "June,")
 
-        // A tap on the card clears it.
+        // A quick flick to the right pages back a year and keeps June, lit.
+        flickBack(app)
+        expectReadout(app, startsWith: "June 2025")
+        expectMonth(app, "Jun 2025", card: "June 2025,")
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2025"))
+        XCTAssertTrue(app.buttons["Months"].firstMatch.isSelected)
+
+        // A tap on the card returns everything to this month.
         tapOutside(app)
         expectReadout(app, startsWith: "Per month")
+        expectMonth(app, "Nov 2026", card: "November,")
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2026"))
 
-        // A quick flick to the right pages back a year, and stays on Months.
+        // With nothing lit, a flick pages from this month's place: November 2025.
+        flickBack(app)
+        expectReadout(app, startsWith: "November 2025")
+        expectMonth(app, "Nov 2025", card: "November 2025,")
+        tapOutside(app)
+
+        // The pill picks a month too, and lights its column.
+        pickFromPill(app, "September 2026")
+        expectReadout(app, startsWith: "September 2026")
+        expectMonth(app, "Sep 2026", card: "September,")
+    }
+
+    func testPillOnCategoryMovesOnlyTheCard() {
+        let app = launch()
+
+        // On Category the pill moves the card; the readout stays the average.
+        pickFromPill(app, "August 2026")
+        expectMonth(app, "Aug 2026", card: "August,")
+        expectReadout(app, startsWith: "Per month")
+
+        // On to Months: the month stays on pill and card, with no column lit.
+        app.buttons["Months"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        expectMonth(app, "Aug 2026", card: "August,")
+        expectReadout(app, startsWith: "Per month")
+
+        // There, a tap outside returns to this month.
+        tapOutside(app)
+        expectMonth(app, "Nov 2026", card: "November,")
+    }
+
+    // MARK: Shared month
+
+    /// Waits for the pill to name `month` and the card to start with `card`.
+    private func expectMonth(_ app: XCUIApplication, _ month: String, card: String, file: StaticString = #filePath, line: UInt = #line) {
+        let pill = app.descendants(matching: .any)["home-month"]
+        let named = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Month, \(month)"), object: pill)
+        XCTAssertEqual(XCTWaiter().wait(for: [named], timeout: 3), .completed, "Pill: \(pill.label)", file: file, line: line)
+        let cardElement = app.descendants(matching: .any)["home-card"]
+        let shows = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", card), object: cardElement)
+        XCTAssertEqual(XCTWaiter().wait(for: [shows], timeout: 3), .completed, "Card: \(cardElement.label)", file: file, line: line)
+    }
+
+    private func pickFromPill(_ app: XCUIApplication, _ item: String) {
+        app.descendants(matching: .any)["home-month"].firstMatch.tap()
+        let choice = app.buttons[item].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 3), "No \(item) in the month menu")
+        choice.tap()
+    }
+
+    /// A quick flick to the right across the columns: back a year.
+    private func flickBack(_ app: XCUIApplication) {
         point(app, x: 120, chartY: 250).press(
             forDuration: 0.05,
             thenDragTo: point(app, x: 330, chartY: 250),
@@ -124,8 +187,6 @@ final class HomeScrubUITests: XCTestCase {
             thenHoldForDuration: 0
         )
         sleep(1)
-        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2025"))
-        XCTAssertTrue(app.buttons["Months"].firstMatch.isSelected)
     }
 
     func testSubsTapAndSwipesBetweenCharts() {

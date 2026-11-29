@@ -6,12 +6,14 @@ import OboloCore
 struct HomeFigures {
     let currency: String
     let calendar: Calendar
-    /// The month Home is reading (the top bar's pill), first day.
+    /// The picked month (the top bar's pill, and the lit Months column), first day.
+    /// Only the month card reads it.
     let month: Date
     /// The real today, which decides past, current and future months.
     let today: Date
 
-    /// PER MONTH · AVERAGE: the monthly equivalent, yearly plans spread over 12.
+    /// PER MONTH · AVERAGE: the monthly equivalent, yearly plans spread over 12. Like
+    /// the cube and the ring, it is today's, whichever month is picked.
     let average: Decimal
     /// What price changes did to the average since the month before; `nil` for none.
     let change: Decimal?
@@ -21,26 +23,33 @@ struct HomeFigures {
     let activeCount: Int
 
     let breakdown: HomeBreakdown
-    /// What the month actually charges, paid and to come.
+    /// What the picked month actually charges, paid and to come: a past month is all
+    /// paid and a future one all to come (`Ledger.monthProgress`).
     let progress: MonthProgress
 
-    /// `ledger` is the library's own (today's); `month` any day of the month to read.
-    init(ledger base: Ledger, month: Date? = nil) {
-        let calendar = base.calendar
-        let ledger = month.map { base.ledger(forMonthContaining: $0) } ?? base
+    /// `ledger` is the library's own (today's); `month` any day of the month the card
+    /// reads, `nil` for the current month.
+    init(ledger: Ledger, month: Date? = nil) {
+        let calendar = ledger.calendar
         self.calendar = calendar
-        currency = base.document.settings.baseCurrency
-        today = base.today
-        self.month = MonthRange.start(of: ledger.today, calendar: calendar)
+        currency = ledger.document.settings.baseCurrency
+        today = ledger.today
+        self.month = MonthRange.start(of: month ?? ledger.today, calendar: calendar)
         average = ledger.monthlyTotal
         previousMonth = calendar.date(byAdding: .month, value: -1, to: ledger.today) ?? ledger.today
         change = ledger.monthlyTotalChange(since: previousMonth)
         yearly = ledger.yearlyTotal
-        attentionCount = base.needsAttention.count
+        attentionCount = ledger.needsAttention.count
         activeCount = ledger.activeCount
         breakdown = ledger.homeBreakdown
-        progress = base.monthProgress(containing: ledger.today, paidThrough: base.today)
+        progress = ledger.monthProgress(containing: month ?? ledger.today, paidThrough: ledger.today)
     }
+
+    /// The picked month is today's.
+    var isCurrentMonth: Bool { month == MonthRange.start(of: today, calendar: calendar) }
+
+    /// The picked month falls in another year than today's, so the card names the year.
+    var isOtherYear: Bool { calendar.component(.year, from: month) != calendar.component(.year, from: today) }
 
     /// Subscriptions in rail order (top tick first), with each one's category index
     /// counted from the top slab.
@@ -86,6 +95,25 @@ struct HomeFigures {
             owners += Array(repeating: payment, count: run)
         }
         return owners.isEmpty ? Array(repeating: nil, count: Self.cardTicks) : owners
+    }
+}
+
+/// The one month Home shares between the top bar's pill, the lit Months column and
+/// the month card, as positions on the Months chart.
+enum SharedMonth {
+    /// The month's place in its year, 0 for January.
+    static func index(of month: Date, calendar: Calendar) -> Int {
+        calendar.component(.month, from: month) - 1
+    }
+
+    /// The first day of month `index` (0 for January) of `year`.
+    static func month(year: Int, index: Int, calendar: Calendar) -> Date {
+        calendar.date(from: DateComponents(year: year, month: min(11, max(0, index)) + 1, day: 1)) ?? .now
+    }
+
+    /// The pill's choices: every month of the years the Months chart pages through.
+    static func choices(years: ClosedRange<Int>, calendar: Calendar) -> [Date] {
+        years.flatMap { year in (0..<12).map { month(year: year, index: $0, calendar: calendar) } }
     }
 }
 

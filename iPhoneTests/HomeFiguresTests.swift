@@ -87,12 +87,36 @@ struct HomeFiguresTests {
         #expect(owners.first == 0)
     }
 
-    @Test("Another month reads its own payments")
+    @Test("A picked month moves the card only: the average, cube and ring stay today's")
     func pickedMonth() {
+        let today = HomeFigures(ledger: Self.ledger)
         let august = HomeFigures(ledger: Self.ledger, month: Self.day(2026, 8, 5))
         #expect(august.month == Self.day(2026, 8, 1))
+        #expect(!august.isCurrentMonth && today.isCurrentMonth)
+        #expect(august.average == today.average)
+        #expect(august.breakdown == today.breakdown)
+        #expect(august.previousMonth == today.previousMonth)
+        // A past month is all paid…
         #expect(august.progress.payments.contains { $0.name == "Apple Developer" })
         #expect(august.progress.toCome == 0)
+        #expect(august.progress.paid == august.progress.total)
+        // …and a future one all to come.
+        let january = HomeFigures(ledger: Self.ledger, month: Self.day(2027, 1, 1))
+        #expect(january.progress.paid == 0)
+        #expect(january.progress.toCome == january.progress.total)
+        #expect(january.isOtherYear && !august.isOtherYear)
+    }
+
+    @Test("The shared month maps to and from a column, and lists every pageable year")
+    func sharedMonth() {
+        let calendar = Self.calendar
+        #expect(SharedMonth.index(of: Self.day(2026, 11, 29), calendar: calendar) == 10)
+        #expect(SharedMonth.month(year: 2025, index: 10, calendar: calendar) == Self.day(2025, 11, 1))
+        #expect(SharedMonth.month(year: 2025, index: 40, calendar: calendar) == Self.day(2025, 12, 1))
+        let choices = SharedMonth.choices(years: 2025...2027, calendar: calendar)
+        #expect(choices.count == 36)
+        #expect(choices.first == Self.day(2025, 1, 1))
+        #expect(choices.last == Self.day(2027, 12, 1))
     }
 
     @Test("A year of columns names each month's biggest charge and marks big renewals")
