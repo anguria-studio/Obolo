@@ -9,12 +9,13 @@ import UIKit
 /// Home is dark-only for now: the light theme is out of scope for this pass.
 enum PhoneDS {
     enum Palette {
-        static let bg000 = Color(hex: 0x0B0B0C)
-        static let bg100 = Color(hex: 0x131314)
-        static let bg200 = Color(hex: 0x1A1A1B)
-        static let bg300 = Color(hex: 0x242426)
-        static let bg400 = Color(hex: 0x2F2F31)
-        static let line = Color(hex: 0x2A2A2C)
+        // TEMPORARY: three sets under comparison (`PhoneBackground`).
+        @MainActor static var bg000: Color { Color(hex: PhoneBackground.tokens.bg000) }
+        @MainActor static var bg100: Color { Color(hex: PhoneBackground.tokens.bg100) }
+        @MainActor static var bg200: Color { Color(hex: PhoneBackground.tokens.bg200) }
+        @MainActor static var bg300: Color { Color(hex: PhoneBackground.tokens.bg300) }
+        @MainActor static var bg400: Color { Color(hex: PhoneBackground.tokens.bg400) }
+        @MainActor static var line: Color { Color(hex: PhoneBackground.tokens.line) }
         static let lineStrong = Color(hex: 0x6B6B70)
         static let ink = Color(hex: 0xF2F2F0)
         static let inkMuted = Color(hex: 0x9A9A9F)

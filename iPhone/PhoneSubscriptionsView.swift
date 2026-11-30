@@ -187,8 +187,9 @@ private struct PhoneSubscriptionIcon: View {
 }
 
 enum PhonePalette {
-    static let background = adaptive(light: 0xF4F4F6, dark: 0x131314)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x1A1A1B)
+    // TEMPORARY: three sets under comparison (`PhoneBackground`).
+    @MainActor static var background: Color { adaptive(light: 0xF4F4F6, dark: PhoneBackground.tokens.bg100) }
+    @MainActor static var surface: Color { adaptive(light: 0xFFFFFF, dark: PhoneBackground.tokens.bg200) }
     static let accent = adaptive(light: 0x9E3813, dark: 0xFF9A6F)
     static let actionFill = adaptive(light: 0x9E3813, dark: 0xA23D18)
     static let accentSurface = adaptive(light: 0xFDECE3, dark: 0x2B1A11)
