@@ -72,6 +72,7 @@ targets:
     sources:
       - path: iPhone/PhoneLibrary.swift
       - path: iPhone/Home/HomeGeometry.swift
+      - path: iPhone/Home/CubeHit.swift
       - path: iPhone/Home/HomeFigures.swift
       - path: iPhone/Home/HomeBuild.swift
       - path: iPhone/Home/MonthPickerModel.swift

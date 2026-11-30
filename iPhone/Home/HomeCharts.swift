@@ -17,17 +17,6 @@ struct ChartPolygon: Shape {
     }
 }
 
-/// Several polygons as one shape: what a slab's three faces cover.
-struct ChartPolygons: Shape {
-    let polygons: [[CGPoint]]
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        for points in polygons { path.addPath(ChartPolygon(points: points).path(in: rect)) }
-        return path
-    }
-}
-
 /// Several chart-space rectangles as one shape.
 struct ChartRects: Shape {
     let rects: [CGRect]
@@ -144,6 +133,8 @@ struct CubeChart: View, Equatable {
     var build = BuildClock.done
     /// A tap on slab `slab` (from the bottom), on piece `piece` when it is split.
     var onSelect: (_ slab: Int, _ piece: Int?) -> Void = { _, _ in }
+    /// A tap outside the cube.
+    var onMiss: () -> Void = {}
 
     nonisolated static func == (lhs: CubeChart, rhs: CubeChart) -> Bool {
         lhs.slabs == rhs.slabs && lhs.hot == rhs.hot && lhs.piece == rhs.piece
@@ -161,43 +152,36 @@ struct CubeChart: View, Equatable {
             }
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
+        .allowsHitTesting(false)
+        // One tap for the whole chart area: the cube, or outside it.
+        .overlay {
+            Rectangle()
+                .fill(Color.black.opacity(0.001))
+                .contentShape(Rectangle())
+                .gesture(SpatialTapGesture().onEnded { value in
+                    if let hit = hits.hit(value.location) { onSelect(hit.slab, hit.piece) } else { onMiss() }
+                })
+        }
     }
 
     private func slab(_ index: Int) -> some View {
         let isHot = hot == index
         let landed = build.progress(delay: HomeBuild.slabDelay(index), duration: HomeBuild.slabDuration)
-        return ZStack {
-            SlabView(model: slabs[index], piece: isHot ? piece : nil, isOpen: isHot, reduceMotion: reduceMotion)
-                .offset(y: -HomeBuild.slabDrop * (1 - landed))
-                .opacity(landed)
-                .allowsHitTesting(false)
-            taps(index, isHot: isHot)
-        }
-        .opacity(hot == nil || isHot ? 1 : 0.28)
-        .animation(.easeOut(duration: 0.22), value: hot)
+        return SlabView(model: slabs[index], piece: isHot ? piece : nil, isOpen: isHot, reduceMotion: reduceMotion)
+            .offset(y: -HomeBuild.slabDrop * (1 - landed))
+            .opacity(landed)
+            .opacity(hot == nil || isHot ? 1 : 0.28)
+            .animation(.easeOut(duration: 0.22), value: hot)
     }
 
-    /// What a finger can hit: the whole slab closed, its pieces open, each where it
-    /// comes to rest, so a tap never depends on where an animation has got to.
-    @ViewBuilder
-    private func taps(_ index: Int, isHot: Bool) -> some View {
-        let model = slabs[index]
-        if isHot {
-            ForEach(model.pieces.indices, id: \.self) { k in
-                let move = reduceMotion ? 0 : CubeGeometry.pull + CubeGeometry.spread(index: k, count: model.pieces.count)
-                tap(u0: model.pieces[k].u0 + move, u1: model.pieces[k].u1 + move, model) { onSelect(index, k) }
-            }
-        } else {
-            tap(u0: 0, u1: CubeGeometry.side, model) { onSelect(index, nil) }
-        }
-    }
-
-    private func tap(u0: CGFloat, u1: CGFloat, _ model: SlabModel, action: @escaping () -> Void) -> some View {
-        let faces = CubeGeometry.faces(u0: u0, u1: u1, z0: model.z0, z1: model.z1)
-        return Rectangle()
-            .fill(Color.black.opacity(0.001))
-            .contentShape(ChartPolygons(polygons: [faces.right, faces.left, faces.top]))
-            .onTapGesture(perform: action)
+    /// The cube as a finger finds it: as it rests, whatever is moving.
+    private var hits: CubeHitModel {
+        CubeHitModel(
+            drawn: slabs.map { ($0.z0, $0.z1) },
+            open: hot,
+            pieces: hot.map { slabs[$0].pieces.map { ($0.u0, $0.u1) } } ?? [],
+            parted: !reduceMotion
+        )
     }
 }
 

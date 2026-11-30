@@ -254,7 +254,8 @@ struct HomeScreen: View {
                         onSelect: { slab, piece in
                             guard let tick = figures.tick(slab: slab, piece: piece) else { return }
                             selectTick(tick, figures: figures, geometry: geometry)
-                        }
+                        },
+                        onMiss: dismissSelection
                     )
                     .equatable()
                     .accessibilityElement(children: .ignore)

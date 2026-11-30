@@ -127,6 +127,45 @@ final class HomeScrubUITests: XCTestCase {
         expectReadout(app, startsWith: "Per month")
     }
 
+    /// The sample's slabs, bottom to top, with the middle of each one's left face at
+    /// x 146.
+    private static let slabs: [(name: String, y: CGFloat)] = [
+        ("AI tools", 254), ("Fitness", 191), ("Utilities", 168), ("Software", 148), ("Security", 130), ("Cloud storage", 115),
+    ]
+
+    func testEverySlabPicksItself() {
+        let app = launch()
+        // Nothing open.
+        for slab in Self.slabs {
+            point(app, x: 146, chartY: slab.y).tap()
+            expectReadout(app, startsWith: slab.name)
+            tapOutside(app)
+            expectReadout(app, startsWith: "Per month")
+        }
+        // The top face is the top slab's, and the sides reach past the cube's edge.
+        point(app, x: 201, chartY: 60).tap()
+        expectReadout(app, startsWith: "Cloud storage")
+        tapOutside(app)
+        point(app, x: 82, chartY: 225).tap()
+        expectReadout(app, startsWith: "AI tools")
+        tapOutside(app)
+        expectReadout(app, startsWith: "Per month")
+    }
+
+    func testEveryOtherSlabWithEachOneOpen() {
+        let app = launch()
+        for open in Self.slabs {
+            for other in Self.slabs where other.name != open.name {
+                point(app, x: 146, chartY: open.y).tap()
+                expectReadout(app, startsWith: open.name)
+                point(app, x: 146, chartY: other.y).tap()
+                expectReadout(app, startsWith: other.name)
+                tapOutside(app)
+                expectReadout(app, startsWith: "Per month")
+            }
+        }
+    }
+
     func testMonthsTapsScrubsAndPaging() {
         let app = launch()
         app.buttons["Months"].firstMatch.tap()
