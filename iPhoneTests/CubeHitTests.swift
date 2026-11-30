@@ -367,12 +367,12 @@ struct CubeHitTests {
     @Test("A tap counts from where its own finger went down")
     func touch() {
         let down = CGPoint(x: 146, y: 148), lift = CGPoint(x: 164, y: 148)
-        var touch = CubeTouch()
+        var touch = ChartTouch()
         touch.moved(from: down, to: down)
         touch.moved(from: down, to: lift)
         #expect(touch.tapped(at: lift) == down)
         // It is over: the next one starts clean.
-        #expect(touch == CubeTouch())
+        #expect(touch == ChartTouch())
         #expect(touch.tapped(at: lift) == lift)
         // One that was cancelled leaves nothing for a tap elsewhere, whose own start comes
         // first in any case.

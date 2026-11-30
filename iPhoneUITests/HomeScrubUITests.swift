@@ -305,9 +305,10 @@ final class HomeScrubUITests: XCTestCase {
         }
         point(app, x: 330, chartY: 190).tap()
         sleep(1)
+        XCTAssertTrue(isBasicFit(), "x 330: \(rail.value ?? "")")
         point(app, x: 347, chartY: 190).tap()
         sleep(1)
-        XCTAssertTrue(isBasicFit())
+        XCTAssertTrue(isBasicFit(), "x 347: \(rail.value ?? "")")
 
         // From just inside the strip it is the rail: the scrub clears on lifting, over the
         // tap before it.
@@ -328,6 +329,66 @@ final class HomeScrubUITests: XCTestCase {
         // A swipe from the ring's right edge changes chart.
         swipe(app, fromX: 325, toX: 90, chartY: 190)
         XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+    }
+
+    /// The ring's inner arcs pick their category; segments, the rail and a tap outside
+    /// replace or clear it.
+    func testArcsPickTheirCategory() {
+        let app = launch()
+        sleep(2)
+        let rail = app.descendants(matching: .any)["home-rail"]
+        let none = "14 subscriptions, none selected"
+        func reads(_ prefix: String, line: UInt = #line) {
+            let expected = NSPredicate { _, _ in (rail.value as? String)?.hasPrefix(prefix) == true }
+            let wait = XCTNSPredicateExpectation(predicate: expected, object: nil)
+            XCTAssertEqual(XCTWaiter().wait(for: [wait], timeout: 3), .completed, rail.value as? String ?? "", line: line)
+        }
+        func onRing(_ degrees: Double, _ radius: Double) -> XCUICoordinate {
+            let angle = degrees * .pi / 180
+            return point(app, x: 201 + radius * sin(angle), chartY: 186 - radius * cos(angle))
+        }
+        // The middle of Fitness & health's arc, and of Cloud storage's, 9 degrees wide: on
+        // the arc, and inside it.
+        for radius in [93.0, 80] {
+            onRing(95, radius).tap()
+            reads("Fitness & health, ")
+            XCTAssertTrue((rail.value as? String)?.hasSuffix("of total, 3 subscriptions") == true, rail.value as? String ?? "")
+            onRing(4.5, radius).tap()
+            reads("Cloud storage, ")
+        }
+        // It stays, and the readout keeps the average.
+        sleep(1)
+        reads("Cloud storage, ")
+        expectReadout(app, startsWith: "Per month")
+        // Its own arc again clears it.
+        onRing(4.5, 93).tap()
+        XCTAssertTrue(rail.waitForValue(none))
+
+        // A segment replaces it, an arc replaces that, and the centre clears.
+        onRing(95, 93).tap()
+        reads("Fitness & health, ")
+        onRing(270, 120).tap()
+        reads("ChatGPT Plus")
+        onRing(95, 93).tap()
+        reads("Fitness & health, ")
+        onRing(270, 60).tap()
+        XCTAssertTrue(rail.waitForValue(none))
+
+        // A scrub replaces it, and clears on lifting.
+        onRing(95, 93).tap()
+        reads("Fitness & health, ")
+        point(app, x: 384, chartY: 160).press(
+            forDuration: 0.1, thenDragTo: point(app, x: 384, chartY: 300), withVelocity: .slow, thenHoldForDuration: 0.5
+        )
+        XCTAssertTrue(rail.waitForValue(none))
+
+        // A swipe that starts on an arc changes chart, and the pick is gone on return.
+        onRing(270, 93).tap()
+        reads("AI tools, ")
+        swipe(app, fromX: 285, toX: 60, chartY: 186)
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+        app.buttons["Subscriptions"].firstMatch.tap()
+        XCTAssertTrue(rail.waitForValue(none))
     }
 
     func testMonthsTapsScrubsAndPaging() {

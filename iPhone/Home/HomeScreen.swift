@@ -24,6 +24,8 @@ struct HomeScreen: View {
     @State private var pickedMonth: Date?
     /// What is picked on Subs, on Category and on Months.
     @State private var rail = ScrubState()
+    /// On Subs, the category picked by its arc, in place of a subscription.
+    @State private var arc: Int?
     @State private var cube = CubePick()
     /// The ruler's light ticks, for the finger on it now.
     @State private var beats = RulerBeats(crossings: [])
@@ -108,6 +110,7 @@ struct HomeScreen: View {
         // Another chart: no selection, but the picked month stays on the pill and card.
         .onChange(of: chart) { _, _ in
             rail = ScrubState()
+            arc = nil
             cube = CubePick()
             months = ScrubState()
         }
@@ -168,7 +171,8 @@ struct HomeScreen: View {
     /// Launch arguments for checking a scrub state against the boards without a finger:
     /// `-homeChart months -homeScrub 7` holds August, `-homeChart subs -homeScrub 13` the
     /// bottom tick, and `-homeChart category -homeScrub 2 -homePiece 0` the third slab up
-    /// with its first piece lit. Debug builds only.
+    /// with its first piece lit; `-homeArc YES` makes a Subs index a category's arc. Debug
+    /// builds only.
     private func applyDebugPreset() async {
         guard model.isLoaded else { return }
         let defaults = UserDefaults.standard
@@ -188,6 +192,8 @@ struct HomeScreen: View {
             if defaults.object(forKey: "homePiece") != nil {
                 selectCategory(index, piece: defaults.integer(forKey: "homePiece"), figures: figures)
             }
+        case .subs where defaults.bool(forKey: "homeArc"):
+            selectArc(index, figures: figures)
         case .subs:
             selectTick(index, figures: figures, geometry: RailGeometry(clusters: figures.railClusters))
         }
@@ -288,31 +294,75 @@ struct HomeScreen: View {
     private func ringChart(_ figures: HomeFigures) -> some View {
         let geometry = RailGeometry(clusters: figures.railClusters)
         let ring = memo.ring(figures)
-        let items = figures.railItems
-        let picked = rail.active.flatMap { items.indices.contains($0) ? items[$0] : nil }
         return ZStack {
-            if items.isEmpty {
+            if figures.railItems.isEmpty {
                 emptyChart("Add a subscription to see what each one costs.")
             } else {
                 BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, isOnScreen: isOnScreen, settles: settles) { build in
                     RingChart(
-                        items: ring.items,
-                        categories: ring.categories,
+                        ring: ring,
                         selected: rail.active,
+                        category: arc,
                         activeCount: figures.activeCount,
-                        pickedName: picked?.name ?? "",
-                        pickedAmount: picked.map { HomeText.amount($0.monthly, currency: figures.currency, locale: locale) } ?? "",
-                        pickedShare: picked.map { SharePercent.text($0.share, locale: locale) } ?? "",
+                        centre: ringCentre(figures),
                         sweep: build.progress(duration: HomeBuild.sweepDuration),
-                        onSelect: { selectTick($0, figures: figures, geometry: geometry) }
+                        onSelect: { hit in
+                            switch hit {
+                            case .item(let tick): selectTick(tick, figures: figures, geometry: geometry)
+                            case .category(let category): selectArc(category, figures: figures)
+                            }
+                        },
+                        onMiss: dismissSelection
                     )
                     .equatable()
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("\(figures.activeCount) active subscriptions")
+                    .accessibilityActions {
+                        ForEach(ring.arcs.map(\.category), id: \.self) { category in
+                            if figures.breakdown.slices.indices.contains(category) {
+                                Button(arcSpoken(category, figures: figures)) { selectArc(category, figures: figures) }
+                            }
+                        }
+                    }
                 }
                 railLayer(figures, geometry: geometry)
             }
         }
+    }
+
+    private func ringCentre(_ figures: HomeFigures) -> RingChart.Centre? {
+        func amount(_ value: Decimal) -> String { HomeText.amount(value, currency: figures.currency, locale: locale) }
+        if let arc, figures.breakdown.slices.indices.contains(arc) {
+            let slice = figures.breakdown.slices[arc], count = slice.items.count
+            return .init(
+                name: slice.category.name,
+                amount: amount(slice.monthly),
+                note: "\(SharePercent.text(slice.share, locale: locale)) of total · \(count) \(count == 1 ? "sub" : "subs")"
+            )
+        }
+        guard let tick = rail.active, figures.railItems.indices.contains(tick) else { return nil }
+        let item = figures.railItems[tick]
+        return .init(name: item.name, amount: amount(item.monthly), note: "\(SharePercent.text(item.share, locale: locale)) of total")
+    }
+
+    /// The category's arc was tapped: it is picked whole, or if it was, no longer.
+    private func selectArc(_ category: Int, figures: HomeFigures) {
+        guard figures.breakdown.slices.indices.contains(category) else { return }
+        settles += 1
+        guard arc != category else {
+            arc = nil
+            return
+        }
+        let before = arc ?? rail.active.flatMap { figures.slabAndPiece(ofTick: $0)?.slab }
+        if before == nil {
+            haptics.lock()
+        } else if before == category {
+            haptics.tick()
+        } else {
+            haptics.cross(share: figures.breakdown.slices[category].share)
+        }
+        rail = ScrubState()
+        arc = category
     }
 
     private func emptyChart(_ text: String) -> some View {
@@ -330,7 +380,7 @@ struct HomeScreen: View {
         let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
         let strip = RailGeometry.ringStrip
         return ZStack {
-            RailTicks(geometry: geometry, colors: colors, scrub: rail)
+            RailTicks(geometry: geometry, colors: colors, scrub: rail, category: arc)
                 .equatable()
                 .accessibilityHidden(true)
             // Not `Color.clear`, which VoiceOver skips: the strip is the rail's element.
@@ -369,6 +419,7 @@ struct HomeScreen: View {
         guard let lock = geometry.nearest(to: y) else { return }
         if rail.finger == nil { settles += 1 }
         var next = locking(lock, in: rail, figures: figures, geometry: geometry)
+        arc = nil
         next.finger = y
         let overshooting = geometry.isOvershooting(y)
         if overshooting, !rail.overshooting { haptics.edge() }
@@ -381,6 +432,7 @@ struct HomeScreen: View {
         guard geometry.rest.indices.contains(tick) else { return }
         settles += 1
         var next = locking(tick, in: rail, figures: figures, geometry: geometry)
+        arc = nil
         next.finger = nil
         next.overshooting = false
         rail = next
@@ -391,8 +443,9 @@ struct HomeScreen: View {
     private func locking(_ tick: Int, in state: ScrubState, figures: HomeFigures, geometry: RailGeometry) -> ScrubState {
         var next = state
         guard tick != state.active else { return next }
-        if let previous = state.active {
-            let crossed = geometry.clusters[previous] != geometry.clusters[tick]
+        // From a subscription, or from a category picked whole.
+        if let previous = state.active.map({ geometry.clusters[$0] }) ?? arc {
+            let crossed = previous != geometry.clusters[tick]
             if crossed {
                 let share = figures.breakdown.slices.indices.contains(geometry.clusters[tick])
                     ? figures.breakdown.slices[geometry.clusters[tick]].share : 0.5
@@ -401,7 +454,7 @@ struct HomeScreen: View {
                 haptics.tick()
             }
             next.crossed = crossed
-            next.movingBack = tick < previous
+            next.movingBack = state.active.map { tick < $0 } ?? false
         } else {
             haptics.lock()
             next.crossed = true
@@ -507,8 +560,9 @@ struct HomeScreen: View {
     private func dismissSelection() {
         settles += 1
         let monthPicked = chart == .months && pickedMonth != nil
-        guard rail.isActive || cube.slab != nil || months.isActive || monthPicked else { return }
+        guard rail.isActive || arc != nil || cube.slab != nil || months.isActive || monthPicked else { return }
         rail = ScrubState()
+        arc = nil
         cube = CubePick()
         months = ScrubState()
         if chart == .months {
@@ -821,6 +875,7 @@ struct HomeScreen: View {
 
     /// "Basic-Fit, Fitness, 14,99 euros, 8% of total".
     private func railSpoken(_ figures: HomeFigures) -> String {
+        if let arc, figures.breakdown.slices.indices.contains(arc) { return arcSpoken(arc, figures: figures) }
         guard let tick = rail.active, figures.railItems.indices.contains(tick),
               let place = figures.slabAndPiece(ofTick: tick)
         else { return "\(figures.railItems.count) subscriptions, none selected" }
@@ -828,6 +883,13 @@ struct HomeScreen: View {
         let item = figures.railItems[tick]
         let amount = HomeText.spokenAmount(item.monthly, currency: figures.currency, locale: locale)
         return "\(item.name), \(slice.category.name), \(amount), \(SharePercent.text(item.share, spoken: true, locale: locale)) of total"
+    }
+
+    /// "Fitness & health, 18,56 euros, 10% of total, 3 subscriptions".
+    private func arcSpoken(_ category: Int, figures: HomeFigures) -> String {
+        let slice = figures.breakdown.slices[category], count = slice.items.count
+        return "\(slice.category.name), \(HomeText.spokenAmount(slice.monthly, currency: figures.currency, locale: locale)), "
+            + "\(SharePercent.text(slice.share, spoken: true, locale: locale)) of total, \(count) \(count == 1 ? "subscription" : "subscriptions")"
     }
 
     private func rulerSpoken(_ figures: HomeFigures) -> String {
@@ -889,7 +951,7 @@ final class HomeMemo {
     private var rulerKey: HomeBreakdown?
     private var cachedRuler: RulerGeometry?
     private var ringKey: HomeBreakdown?
-    private var cachedRing: (items: [RingItemModel], categories: [RingCategoryModel]) = ([], [])
+    private var cachedRing = RingModel(railItems: [], clusters: [])
 
     func figures(_ ledger: Ledger, month: Date?) -> HomeFigures {
         if let key = figuresKey, let cachedFigures, key.0 == ledger.document, key.1 == ledger.today, key.2 == month {
@@ -931,10 +993,10 @@ final class HomeMemo {
         return ruler
     }
 
-    func ring(_ figures: HomeFigures) -> (items: [RingItemModel], categories: [RingCategoryModel]) {
+    func ring(_ figures: HomeFigures) -> RingModel {
         if ringKey == figures.breakdown { return cachedRing }
         ringKey = figures.breakdown
-        cachedRing = RingChart.build(railItems: figures.railItems, clusters: figures.railClusters)
+        cachedRing = RingModel(railItems: figures.railItems, clusters: figures.railClusters)
         return cachedRing
     }
 }

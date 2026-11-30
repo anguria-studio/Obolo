@@ -19,9 +19,9 @@ struct CubeHit: Equatable {
     }
 }
 
-/// The touch on the cube, so that a tap picks where the finger went down: by the time it
+/// The touch on a chart, so that a tap picks where the finger went down: by the time it
 /// lifts it may have drifted onto a neighbour.
-struct CubeTouch: Equatable {
+struct ChartTouch: Equatable {
     private var start: CGPoint?
     private var last: CGPoint?
 
@@ -35,7 +35,7 @@ struct CubeTouch: Equatable {
     /// start kept from another touch (one that was cancelled, say) is recognised by not
     /// ending where this tap did, and left out.
     mutating func tapped(at point: CGPoint) -> CGPoint {
-        defer { self = CubeTouch() }
+        defer { self = ChartTouch() }
         guard let start, let last, abs(last.x - point.x) < 1, abs(last.y - point.y) < 1 else { return point }
         return start
     }
@@ -176,16 +176,27 @@ struct CubeHitModel: Equatable {
 
     // MARK: Bands
 
-    /// The sides shared out for the finger. A band under 24 pt grows towards it into what
-    /// its neighbours can spare, the tall bottom slab above all. Nothing under 24 pt ever
-    /// shrinks, and around its drawn middle every slab stays its own: without that, taps
-    /// on a thin slab would pick the one above it. The top slab has its top face besides,
-    /// so it leaves the room to the others.
+    /// The sides shared out for the finger. The top slab has its top face besides, so it
+    /// leaves the room to the others.
     static func bands(_ drawn: [(z0: CGFloat, z1: CGFloat)]) -> [(z0: CGFloat, z1: CGFloat)] {
+        BandShare.share(drawn.map { ($0.z0, $0.z1) }, wanted: wantedBand, ownMiddle: ownMiddle) { $0 < drawn.count - 1 }
+            .map { (z0: $0.0, z1: $0.1) }
+    }
+}
+
+/// Shares a line out between neighbours for the finger: a thin one grows towards `wanted`
+/// into what its neighbours can spare. Nothing under `wanted` ever shrinks, and around its
+/// drawn middle each stays its own: without that, taps on a thin one would pick its
+/// neighbour.
+enum BandShare {
+    /// `drawn` runs from one end to the other without gaps; `grows` says which may.
+    static func share(
+        _ drawn: [(CGFloat, CGFloat)], wanted: CGFloat, ownMiddle: CGFloat, grows: (Int) -> Bool
+    ) -> [(CGFloat, CGFloat)] {
         let count = drawn.count
-        guard count > 1, let bottom = drawn.first?.z0, let top = drawn.last?.z1 else { return drawn }
-        let heights = drawn.map { $0.z1 - $0.z0 }
-        let middles = drawn.map { ($0.z0 + $0.z1) / 2 }
+        guard count > 1, let bottom = drawn.first?.0, let top = drawn.last?.1 else { return drawn }
+        let heights = drawn.map { $0.1 - $0.0 }
+        let middles = drawn.map { ($0.0 + $0.1) / 2 }
         let own = heights.map { min(ownMiddle, $0 / 4) }
         // The boundary over slab i: above its own middle, below the next one's.
         let lowest = (0..<count - 1).map { middles[$0] + own[$0] }
@@ -205,25 +216,25 @@ struct CubeHitModel: Equatable {
         }
 
         // Raise the thin ones together, a little at a time, while they all still fit.
-        var needs = heights.map { min($0, wantedBand) }
-        var growing = Set((0..<count - 1).filter { heights[$0] < wantedBand })
+        var needs = heights.map { min($0, wanted) }
+        var growing = Set((0..<count).filter { heights[$0] < wanted && grows($0) })
         while let next = growing.min(by: { (needs[$0], $0) < (needs[$1], $1) }) {
             let before = needs[next]
-            needs[next] = min(wantedBand, before + 0.25)
+            needs[next] = min(wanted, before + 0.25)
             if room(needs) == nil {
                 needs[next] = before
                 growing.remove(next)
-            } else if needs[next] >= wantedBand {
+            } else if needs[next] >= wanted {
                 growing.remove(next)
             }
         }
 
         // Each boundary as near as that allows to where it is drawn.
         guard let room = room(needs) else { return drawn }
-        var result: [(z0: CGFloat, z1: CGFloat)] = []
+        var result: [(CGFloat, CGFloat)] = []
         var floor = bottom
         for i in 0..<count - 1 {
-            let edge = min(room.high[i], max(drawn[i].z1, room.low[i], floor + needs[i]))
+            let edge = min(room.high[i], max(drawn[i].1, room.low[i], floor + needs[i]))
             result.append((floor, edge))
             floor = edge
         }

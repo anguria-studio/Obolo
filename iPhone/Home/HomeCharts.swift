@@ -50,12 +50,13 @@ struct RingSector: Shape {
     var outer: CGFloat
     var centre: CGPoint
 
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, CGFloat> {
-        get { AnimatablePair(AnimatablePair(start, end), outer) }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(AnimatablePair(start, end), AnimatablePair(inner, outer)) }
         set {
             start = newValue.first.first
             end = newValue.first.second
-            outer = newValue.second
+            inner = newValue.second.first
+            outer = newValue.second.second
         }
     }
 
@@ -90,6 +91,34 @@ struct ScrubState: Equatable {
     var overshooting = false
 
     var isActive: Bool { active != nil }
+}
+
+// MARK: - Tap
+
+/// A tap anywhere on a chart, as where its finger went down.
+struct ChartTap: View {
+    let onTap: (CGPoint) -> Void
+    /// Held by reference: a moving finger has nothing to redraw.
+    @State private var finger = Finger()
+
+    @MainActor
+    private final class Finger { var touch = ChartTouch() }
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.black.opacity(0.001))
+            .contentShape(Rectangle())
+            .gesture(
+                // The tap decides whether it is one (a swipe or a long press is not); the
+                // drag beside it only notes where the finger went down.
+                SpatialTapGesture().onEnded { value in
+                    onTap(finger.touch.tapped(at: value.location))
+                }
+                .simultaneously(with: DragGesture(minimumDistance: 0).onChanged { value in
+                    finger.touch.moved(from: value.startLocation, to: value.location)
+                })
+            )
+    }
 }
 
 // MARK: - Cube
@@ -135,11 +164,6 @@ struct CubeChart: View, Equatable {
     var onSelect: (_ slab: Int, _ piece: Int?) -> Void = { _, _ in }
     /// A tap outside the cube.
     var onMiss: () -> Void = {}
-    /// Held by reference: a moving finger has nothing to redraw.
-    @State private var finger = Finger()
-
-    @MainActor
-    private final class Finger { var touch = CubeTouch() }
 
     nonisolated static func == (lhs: CubeChart, rhs: CubeChart) -> Bool {
         lhs.slabs == rhs.slabs && lhs.hot == rhs.hot && lhs.piece == rhs.piece
@@ -160,20 +184,9 @@ struct CubeChart: View, Equatable {
         .allowsHitTesting(false)
         // One tap for the whole chart area: the cube, or outside it.
         .overlay {
-            Rectangle()
-                .fill(Color.black.opacity(0.001))
-                .contentShape(Rectangle())
-                .gesture(
-                    // The tap decides whether it is one (a swipe or a long press is not);
-                    // the drag beside it only notes where the finger went down.
-                    SpatialTapGesture().onEnded { value in
-                        let point = finger.touch.tapped(at: value.location)
-                        if let hit = hits.hit(point) { onSelect(hit.slab, hit.piece) } else { onMiss() }
-                    }
-                    .simultaneously(with: DragGesture(minimumDistance: 0).onChanged { value in
-                        finger.touch.moved(from: value.startLocation, to: value.location)
-                    })
-                )
+            ChartTap { point in
+                if let hit = hits.hit(point) { onSelect(hit.slab, hit.piece) } else { onMiss() }
+            }
         }
     }
 
@@ -324,6 +337,8 @@ struct RailTicks: View, Equatable {
     /// Each cluster's colour, by cluster index.
     let colors: [Color]
     let scrub: ScrubState
+    /// A category picked as a whole, whose ticks stand out together; no fisheye.
+    var category: Int?
 
     var body: some View {
         // Under the thumb while it is down; around the picked tick once it lifts.
@@ -332,11 +347,13 @@ struct RailTicks: View, Equatable {
         let activeCluster = scrub.active.map { geometry.clusters[$0] }
         ZStack {
             ForEach(ys.indices, id: \.self) { tick in
-                let length = RailGeometry.length(tick: tick, around: index)
                 let isActive = tick == scrub.active
                 let cluster = geometry.clusters[tick]
-                let color: Color = isActive || cluster == activeCluster ? colors[cluster] : PhoneDS.Palette.lineStrong
-                let opacity: Double = index == nil ? 0.9 : isActive ? 1 : cluster == activeCluster ? 0.55 : 0.7
+                let isLit = category == cluster
+                let length = isLit ? RailGeometry.categoryLength : RailGeometry.length(tick: tick, around: index)
+                let color: Color = isActive || isLit || cluster == activeCluster ? colors[cluster] : PhoneDS.Palette.lineStrong
+                let opacity: Double = category != nil ? (isLit ? 1 : 0.5)
+                    : index == nil ? 0.9 : isActive ? 1 : cluster == activeCluster ? 0.55 : 0.7
                 let thickness: CGFloat = isActive ? 3 : 2
                 Capsule()
                     .fill(color.opacity(opacity))
@@ -347,6 +364,7 @@ struct RailTicks: View, Equatable {
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         // Following the thumb: a quick spring. Letting go: back to grey together, 0.38 s.
         .animation(scrub.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0), value: scrub)
+        .animation(.glide(0.38), value: category)
         .allowsHitTesting(false)
     }
 }
@@ -410,82 +428,57 @@ struct RulerTicks: View, Equatable {
 
 // MARK: - Ring
 
-/// One subscription segment of the ring.
-struct RingItemModel: Equatable {
-    let color: Color
-    let category: Int
-    let start: Double
-    let end: Double
+/// The ring, ready to draw: its segments and the category arcs inside them.
+struct RingModel: Equatable {
+    let items: [RingGeometry.Run]
+    let arcs: [RingGeometry.Run]
+    /// Each category's colour, by its index.
+    let colors: [Int: Color]
+
+    init(railItems: [HomeBreakdown.Item], clusters: [Int]) {
+        (items, arcs) = RingGeometry.layout(
+            amounts: railItems.map { NSDecimalNumber(decimal: $0.monthly).doubleValue }, categories: clusters
+        )
+        colors = Dictionary(zip(clusters, railItems).map { ($0, PhoneDS.category($1.category.tint)) }, uniquingKeysWith: { first, _ in first })
+    }
 }
 
-/// One category arc inside the ring.
-struct RingCategoryModel: Equatable {
-    let color: Color
-    let category: Int
-    let start: Double
-    let end: Double
-}
-
-/// The subscriptions sunburst with the picked segment grown and named in the centre.
+/// The subscriptions sunburst. A picked segment grows and is named in the centre; a
+/// category picked by its inner arc lights its segments together.
 struct RingChart: View, Equatable {
-    let items: [RingItemModel]
-    let categories: [RingCategoryModel]
+    /// The centre while something is picked.
+    struct Centre: Equatable {
+        let name: String
+        let amount: String
+        let note: String
+    }
+
+    let ring: RingModel
+    /// The picked segment, or the category picked by its arc.
     let selected: Int?
+    let category: Int?
     /// The centre at rest: active subscriptions.
     let activeCount: Int
-    /// The centre while a segment is picked.
-    let pickedName: String
-    let pickedAmount: String
-    let pickedShare: String
+    let centre: Centre?
     /// The launch build's clockwise sweep, 0…1.
     var sweep = 1.0
-    /// A tap on segment `index` (rail order).
-    var onSelect: (Int) -> Void = { _ in }
+    var onSelect: (RingHit) -> Void = { _ in }
+    /// A tap outside the ring.
+    var onMiss: () -> Void = {}
 
     nonisolated static func == (lhs: RingChart, rhs: RingChart) -> Bool {
-        lhs.items == rhs.items && lhs.categories == rhs.categories && lhs.selected == rhs.selected
-            && lhs.activeCount == rhs.activeCount && lhs.pickedName == rhs.pickedName
-            && lhs.pickedAmount == rhs.pickedAmount && lhs.pickedShare == rhs.pickedShare && lhs.sweep == rhs.sweep
+        lhs.ring == rhs.ring && lhs.selected == rhs.selected && lhs.category == rhs.category
+            && lhs.activeCount == rhs.activeCount && lhs.centre == rhs.centre && lhs.sweep == rhs.sweep
     }
 
-    static func build(railItems: [HomeBreakdown.Item], clusters: [Int]) -> (items: [RingItemModel], categories: [RingCategoryModel]) {
-        let sweeps = RingGeometry.sweeps(railItems.map { NSDecimalNumber(decimal: $0.monthly).doubleValue })
-        let arcs = RingGeometry.arcs(sweeps, gap: RingGeometry.gap)
-        let items = railItems.indices.map { index in
-            RingItemModel(
-                color: PhoneDS.category(railItems[index].category.tint),
-                category: clusters[index],
-                start: arcs[index].start,
-                end: arcs[index].end
-            )
-        }
-        // Category arcs: consecutive items of one category, summed.
-        var groupSweeps: [Double] = []
-        var groupItems: [Int] = []
-        for index in railItems.indices {
-            if index > 0, clusters[index] == clusters[index - 1] {
-                groupSweeps[groupSweeps.count - 1] += sweeps[index]
-            } else {
-                groupSweeps.append(sweeps[index])
-                groupItems.append(index)
-            }
-        }
-        let categoryArcs = RingGeometry.arcs(groupSweeps, gap: RingGeometry.categoryGap)
-        let categories = groupItems.indices.map { group in
-            RingCategoryModel(
-                color: items[groupItems[group]].color,
-                category: clusters[groupItems[group]],
-                start: categoryArcs[group].start,
-                end: categoryArcs[group].end
-            )
-        }
-        return (items, categories)
-    }
+    /// What is picked, for the animations.
+    private var pick: RingHit? { category.map(RingHit.category) ?? selected.map(RingHit.item) }
+
+    private func color(_ category: Int) -> Color { ring.colors[category] ?? PhoneDS.Palette.lineStrong }
 
     var body: some View {
-        let selectedCategory = selected.map { items[$0].category }
         ZStack {
-            rings(selectedCategory: selectedCategory)
+            rings
                 // A thick circle traced clockwise from twelve reveals both rings, a grown
                 // segment included (radius 119 ± 35).
                 .mask {
@@ -496,66 +489,84 @@ struct RingChart: View, Equatable {
                         .frame(width: 238, height: 238)
                         .position(RingGeometry.centre)
                 }
-            centre
-                .allowsHitTesting(false)
+            words
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
-        .animation(.easeOut(duration: 0.18), value: selected)
+        .animation(.easeOut(duration: 0.18), value: pick)
+        .allowsHitTesting(false)
+        // One tap for the whole chart area: the ring, or outside it.
+        .overlay {
+            ChartTap { point in
+                if let hit = RingHitModel(items: ring.items, arcs: ring.arcs, grown: selected).hit(point) {
+                    onSelect(hit)
+                } else {
+                    onMiss()
+                }
+            }
+        }
     }
 
-    private func rings(selectedCategory: Int?) -> some View {
-        ZStack {
-            ForEach(items.indices, id: \.self) { index in
-                let item = items[index]
-                let isPicked = selected == index
-                let fill: Double = selected == nil ? 0.6 : isPicked ? 0.95 : 0.22
-                let stroke: Double = selected == nil ? 0.5 : isPicked ? 0.9 : 0.3
+    private var rings: some View {
+        // A picked segment keeps its category's arc bright too.
+        let bright = category ?? selected.map { ring.items[$0].category }
+        return ZStack {
+            ForEach(ring.items.indices, id: \.self) { index in
+                let item = ring.items[index]
+                let isLit = category.map { $0 == item.category } ?? (selected == index)
+                let fill: Double = pick == nil ? 0.6 : isLit ? 0.95 : 0.22
+                let stroke: Double = pick == nil ? 0.5 : isLit ? (category == nil ? 0.9 : 1) : (category == nil ? 0.3 : 0.2)
                 let shape = RingSector(
                     start: item.start, end: item.end,
                     inner: RingGeometry.inner,
-                    outer: isPicked ? RingGeometry.pickedOuter : RingGeometry.outer,
+                    outer: selected == index ? RingGeometry.pickedOuter : RingGeometry.outer,
                     centre: RingGeometry.centre
                 )
                 shape
-                    .fill(item.color.opacity(fill))
-                    .overlay(shape.stroke(item.color.opacity(stroke), lineWidth: 1))
-                    .contentShape(shape)
-                    .onTapGesture { onSelect(index) }
+                    .fill(color(item.category).opacity(fill))
+                    .overlay(shape.stroke(color(item.category).opacity(stroke), lineWidth: 1))
             }
-            ForEach(categories.indices, id: \.self) { index in
-                let category = categories[index]
+            ForEach(ring.arcs.indices, id: \.self) { index in
+                let arc = ring.arcs[index], thick = category == arc.category ? RingGeometry.arcSwell : 0
                 RingSector(
-                    start: category.start, end: category.end,
-                    inner: RingGeometry.categoryInner, outer: RingGeometry.categoryOuter,
+                    start: arc.start, end: arc.end,
+                    inner: RingGeometry.categoryInner - thick, outer: RingGeometry.categoryOuter + thick,
                     centre: RingGeometry.centre
                 )
-                .fill(category.color.opacity(selectedCategory == nil || selectedCategory == category.category ? 1 : 0.3))
+                .fill(color(arc.category).opacity(bright == nil || bright == arc.category ? 1 : 0.25))
             }
         }
     }
 
     @ViewBuilder
-    private var centre: some View {
+    private var words: some View {
         ZStack {
-            if selected != nil {
+            if let centre {
                 VStack(spacing: 0) {
-                    Text(pickedName)
-                        .font(PhoneDS.font(.sans, 15))
-                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    Text(centre.name)
+                        .font(PhoneDS.font(category == nil ? .sans : .sansMedium, 15))
+                        .foregroundStyle(category.map(color) ?? PhoneDS.Palette.inkMuted)
                         .lineLimit(1)
+                        .minimumScaleFactor(category == nil ? 1 : 0.75)
                         .frame(height: 22)
-                    Text(pickedAmount)
+                        // The ring is narrower at the name's height than across its middle.
+                        .frame(maxWidth: category == nil ? 168 : 142)
+                    Text(centre.amount)
                         .font(PhoneDS.font(.mono, 30))
+                        .tracking(category == nil ? 0 : -0.6)
                         .foregroundStyle(PhoneDS.Palette.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                         .frame(height: 38)
-                        .padding(.top, 4)
-                    Text("\(pickedShare) of total")
-                        .phoneLabel(size: 11)
-                        .padding(.top, 4)
+                        .padding(.top, category == nil ? 4 : 0)
+                    Text(centre.note)
+                        .phoneLabel(size: category == nil ? 11 : 10)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.top, category == nil ? 4 : 5)
                 }
-                .frame(width: 168)
+                .frame(width: 160)
+                .offset(y: category == nil ? 0 : -11.5)
+                .id(pick.map { "\($0)" })
                 .transition(.opacity)
             } else {
                 VStack(spacing: 0) {
@@ -574,8 +585,7 @@ struct RingChart: View, Equatable {
             }
         }
         .position(x: RingGeometry.centre.x, y: RingGeometry.centre.y + 6)
-        .animation(.easeOut(duration: 0.15), value: selected)
-        .animation(.easeOut(duration: 0.15), value: pickedName)
+        .animation(.easeOut(duration: 0.15), value: pick)
     }
 }
 

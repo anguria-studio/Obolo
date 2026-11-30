@@ -35,6 +35,8 @@ struct RailGeometry: Equatable {
     static let bottom: CGFloat = 332
     /// Where the ticks end, on the right.
     static let x: CGFloat = 384
+    /// A tick of the category picked by its arc on the ring.
+    static let categoryLength: CGFloat = 18
     /// How far the touch strip reaches past either end of the rail.
     static let touchOverhang: CGFloat = 24
     /// Where a rail's touch strip starts: just past the ring's edge, a grown segment and
@@ -432,6 +434,8 @@ enum RingGeometry {
     static let pickedOuter: CGFloat = 148
     static let categoryInner: CGFloat = 90
     static let categoryOuter: CGFloat = 96
+    /// How far a picked category's arc thickens, both ways.
+    static let arcSwell: CGFloat = 2.5
     /// The narrowest a segment is drawn, gap included.
     static let minimumSweep = 3.2
     /// The gaps between segments and between categories, in degrees.
@@ -457,6 +461,30 @@ enum RingGeometry {
             let trim = min(gap, sweep / 3) / 2
             return (cursor + trim, cursor + sweep - trim)
         }
+    }
+
+    /// A run of the ring: a subscription's segment, or a category's arc.
+    struct Run: Equatable {
+        let category: Int
+        /// The degrees it takes up, its half of the gaps included.
+        let sweep: Double
+        /// Where it is drawn, clockwise from twelve.
+        let start: Double
+        let end: Double
+    }
+
+    /// The segments, and the arcs of the categories they run through, for the amounts in
+    /// rail order and the category each belongs to.
+    static func layout(amounts: [Double], categories: [Int]) -> (items: [Run], arcs: [Run]) {
+        let sweeps = sweeps(amounts)
+        var groups: [(category: Int, sweep: Double)] = []
+        for (sweep, category) in zip(sweeps, categories) {
+            if groups.last?.category == category { groups[groups.count - 1].sweep += sweep } else { groups.append((category, sweep)) }
+        }
+        func runs(_ parts: [(category: Int, sweep: Double)], gap: Double) -> [Run] {
+            zip(parts, arcs(parts.map(\.sweep), gap: gap)).map { Run(category: $0.category, sweep: $0.sweep, start: $1.start, end: $1.end) }
+        }
+        return (runs(Array(zip(categories, sweeps)).map { ($0, $1) }, gap: gap), runs(groups, gap: categoryGap))
     }
 }
 
