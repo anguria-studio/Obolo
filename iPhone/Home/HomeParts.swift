@@ -224,6 +224,8 @@ struct ChartSwitch: View {
 /// and paid / to come. Payments own runs of ticks by amount; a run's first tick is taller.
 struct MonthCard: View, Equatable {
     let figures: MonthCardFigures
+    /// Counts the touches on Home, which settle the strip's fill.
+    var settles = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -239,16 +241,9 @@ struct MonthCard: View, Equatable {
             }
             .lineLimit(1)
 
-            HStack(alignment: .bottom, spacing: 3) {
-                ForEach(figures.ticks.indices, id: \.self) { index in
-                    let tick = figures.ticks[index]
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(tick.isPaid ? PhoneDS.Palette.accent : PhoneDS.Palette.lineStrong.opacity(0.7))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: tick.isRunStart ? 30 : 22)
-                }
-            }
-            .frame(height: 30)
+            TickStrip(month: figures.monthStart, ticks: figures.ticks, settles: settles)
+                // Another month is another strip, which fills again.
+                .id(figures.monthStart)
             .padding(.top, 14)
             .padding(.bottom, 12)
 
@@ -275,10 +270,12 @@ struct MonthCard: View, Equatable {
 /// The card's figures, formatted.
 struct MonthCardFigures: Equatable {
     struct Tick: Equatable {
-        let isPaid: Bool
+        /// Its place among the paid ticks; `nil` for one still to come.
+        let paidOrdinal: Int?
         let isRunStart: Bool
     }
 
+    let monthStart: Date
     let month: String
     let count: Int
     let total: String
@@ -295,6 +292,7 @@ struct MonthCardFigures: Equatable {
         let name = figures.isOtherYear
             ? HomeText.monthAndYear(progress.month, calendar: figures.calendar, locale: locale)
             : HomeText.monthName(progress.month, calendar: figures.calendar, locale: locale)
+        monthStart = progress.month
         month = name
         count = progress.payments.count
         total = HomeText.amount(progress.total, currency: currency, locale: locale)
@@ -302,11 +300,15 @@ struct MonthCardFigures: Equatable {
         toCome = HomeText.amount(progress.toCome, currency: currency, locale: locale)
         excluded = progress.excludedCount
         let owners = figures.cardOwners
+        var paidSoFar = 0
         ticks = owners.indices.map { index in
             let owner = owners[index]
             let isPaid = owner.map { progress.payments.indices.contains($0) && progress.payments[$0].isPaid } ?? false
-            let isRunStart = owner != nil && (index == 0 || owners[index - 1] != owner)
-            return Tick(isPaid: isPaid, isRunStart: isRunStart)
+            defer { if isPaid { paidSoFar += 1 } }
+            return Tick(
+                paidOrdinal: isPaid ? paidSoFar : nil,
+                isRunStart: owner != nil && (index == 0 || owners[index - 1] != owner)
+            )
         }
         spoken = "\(name), \(count) \(HomeText.payments(count)), \(HomeText.spokenAmount(progress.total, currency: currency, locale: locale)). "
             + "\(HomeText.spokenAmount(progress.paid, currency: currency, locale: locale)) paid, "

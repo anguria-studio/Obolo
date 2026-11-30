@@ -140,12 +140,14 @@ struct CubeChart: View, Equatable {
     let hot: Int?
     let piece: Int?
     let reduceMotion: Bool
+    /// The launch build: slabs drop in, the bottom one first.
+    var build = BuildClock.done
     /// A tap on slab `slab` (from the bottom), on piece `piece` when it is split.
     var onSelect: (_ slab: Int, _ piece: Int?) -> Void = { _, _ in }
 
     nonisolated static func == (lhs: CubeChart, rhs: CubeChart) -> Bool {
         lhs.slabs == rhs.slabs && lhs.hot == rhs.hot && lhs.piece == rhs.piece
-            && lhs.reduceMotion == rhs.reduceMotion
+            && lhs.reduceMotion == rhs.reduceMotion && lhs.build == rhs.build
     }
 
     var body: some View {
@@ -163,8 +165,11 @@ struct CubeChart: View, Equatable {
 
     private func slab(_ index: Int) -> some View {
         let isHot = hot == index
+        let landed = build.progress(delay: HomeBuild.slabDelay(index), duration: HomeBuild.slabDuration)
         return ZStack {
             SlabView(model: slabs[index], piece: isHot ? piece : nil, isOpen: isHot, reduceMotion: reduceMotion)
+                .offset(y: -HomeBuild.slabDrop * (1 - landed))
+                .opacity(landed)
                 .allowsHitTesting(false)
             taps(index, isHot: isHot)
         }
@@ -309,6 +314,8 @@ struct RailTicks: View, Equatable {
     /// Each cluster's colour, by cluster index.
     let colors: [Color]
     let scrub: ScrubState
+    /// How far each cluster has faded in during the launch build; empty for all of it.
+    var fade: [Double] = []
 
     var body: some View {
         // Under the thumb while it is down; around the picked tick once it lifts.
@@ -327,6 +334,7 @@ struct RailTicks: View, Equatable {
                     .fill(color.opacity(opacity))
                     .frame(width: length, height: thickness)
                     .position(x: RailGeometry.x - length / 2, y: ys[tick])
+                    .opacity(fade.indices.contains(cluster) ? fade[cluster] : 1)
             }
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
@@ -365,13 +373,15 @@ struct RingChart: View, Equatable {
     let pickedName: String
     let pickedAmount: String
     let pickedShare: String
+    /// The launch build's clockwise sweep, 0…1.
+    var sweep = 1.0
     /// A tap on segment `index` (rail order).
     var onSelect: (Int) -> Void = { _ in }
 
     nonisolated static func == (lhs: RingChart, rhs: RingChart) -> Bool {
         lhs.items == rhs.items && lhs.categories == rhs.categories && lhs.selected == rhs.selected
             && lhs.activeCount == rhs.activeCount && lhs.pickedName == rhs.pickedName
-            && lhs.pickedAmount == rhs.pickedAmount && lhs.pickedShare == rhs.pickedShare
+            && lhs.pickedAmount == rhs.pickedAmount && lhs.pickedShare == rhs.pickedShare && lhs.sweep == rhs.sweep
     }
 
     static func build(railItems: [HomeBreakdown.Item], clusters: [Int]) -> (items: [RingItemModel], categories: [RingCategoryModel]) {
@@ -411,6 +421,26 @@ struct RingChart: View, Equatable {
     var body: some View {
         let selectedCategory = selected.map { items[$0].category }
         ZStack {
+            rings(selectedCategory: selectedCategory)
+                // A thick circle traced clockwise from twelve reveals both rings, a grown
+                // segment included (radius 119 ± 35).
+                .mask {
+                    Circle()
+                        .trim(from: 0, to: sweep)
+                        .stroke(Color.black, lineWidth: 70)
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 238, height: 238)
+                        .position(RingGeometry.centre)
+                }
+            centre
+                .allowsHitTesting(false)
+        }
+        .frame(width: ChartSpace.width, height: ChartSpace.height)
+        .animation(.easeOut(duration: 0.18), value: selected)
+    }
+
+    private func rings(selectedCategory: Int?) -> some View {
+        ZStack {
             ForEach(items.indices, id: \.self) { index in
                 let item = items[index]
                 let isPicked = selected == index
@@ -437,11 +467,7 @@ struct RingChart: View, Equatable {
                 )
                 .fill(category.color.opacity(selectedCategory == nil || selectedCategory == category.category ? 1 : 0.3))
             }
-            centre
-                .allowsHitTesting(false)
         }
-        .frame(width: ChartSpace.width, height: ChartSpace.height)
-        .animation(.easeOut(duration: 0.18), value: selected)
     }
 
     @ViewBuilder
@@ -509,6 +535,10 @@ struct MonthsChart: View, Equatable {
     let activeText: String
     let scrub: ScrubState
     let reduceMotion: Bool
+    /// The launch build: columns grow from the baseline, the current month first.
+    var build = BuildClock.done
+    /// The current month's place counted from this year's January; may be outside 0…11.
+    var currentIndex = 0
 
     /// Each column's top in chart space, `nil` where nothing is drawn: what a tap is
     /// tested against.
@@ -575,8 +605,12 @@ struct MonthsChart: View, Equatable {
     private func column(_ index: Int, scale: (top: Double, guides: [Double]), active: Int?) -> some View {
         let model = columns[index]
         let x = MonthsGeometry.columnX(index), width = MonthsGeometry.columnWidth
-        let top = MonthsGeometry.y(model.charged, top: scale.top)
-        let height = max(0, MonthsGeometry.baseline - top)
+        let grown = build.progress(
+            delay: HomeBuild.columnDelay(monthsAway: index - currentIndex), duration: HomeBuild.columnDuration
+        )
+        let height = max(0, MonthsGeometry.baseline - MonthsGeometry.y(model.charged, top: scale.top)) * grown
+        let top = MonthsGeometry.baseline - height
+        let marked = build.progress(delay: HomeBuild.markDelay, duration: HomeBuild.markDuration)
         let isActive = active == index
         let dimmed = active != nil && !isActive
         let rect = RoundedRectangle(cornerRadius: 2)
@@ -606,7 +640,7 @@ struct MonthsChart: View, Equatable {
                         .frame(width: 5, height: 5)
                         .rotationEffect(.degrees(45))
                         .position(x: x + width / 2, y: top - 8)
-                        .opacity(dimmed ? 0.3 : 1)
+                        .opacity((dimmed ? 0.3 : 1) * marked)
                 }
             }
             Text(model.letter)

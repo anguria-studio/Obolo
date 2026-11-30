@@ -37,6 +37,8 @@ struct HomeScreen: View {
     /// a touch is cancelled as well as when it lifts, which `onEnded` does not.
     @GestureState private var railTouching = false
     @GestureState private var monthsTouching = false
+    /// Counts the touches that act on Home: each settles whatever is still building.
+    @State private var settles = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
 
@@ -66,18 +68,14 @@ struct HomeScreen: View {
                     onAttention: onAttention,
                     onSettings: onSettings
                 )
-                Readout(
-                    content: readout(figures, monthsYear: monthsYear),
-                    movingBack: chart == .months ? months.movingBack : rail.movingBack,
-                    reduceMotion: reduceMotion
-                )
-                chartArea(figures, monthsYear: monthsYear, width: proxy.size.width, height: chartHeight)
-                    .padding(.horizontal, -16)
-                ChartSwitch(selection: chart, onSelect: go(to:))
-                    .padding(.top, 6)
-                    .padding(.bottom, 12)
-                MonthCard(figures: MonthCardFigures(figures, locale: locale))
-                    .equatable()
+                if !model.isLoaded {
+                    // Nothing yet, rather than zeros: the first figures shown are real.
+                    Spacer()
+                } else if let error = model.loadError, model.document.subscriptions.isEmpty {
+                    loadFailure(error)
+                } else {
+                    content(figures, monthsYear: monthsYear, width: proxy.size.width, chartHeight: chartHeight)
+                }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
@@ -104,6 +102,35 @@ struct HomeScreen: View {
         #if DEBUG
         .task(id: model.isLoaded) { await applyDebugPreset() }
         #endif
+    }
+
+    @ViewBuilder
+    private func content(_ figures: HomeFigures, monthsYear: MonthsYear, width: CGFloat, chartHeight: CGFloat) -> some View {
+        Readout(
+            content: readout(figures, monthsYear: monthsYear),
+            movingBack: chart == .months ? months.movingBack : rail.movingBack,
+            reduceMotion: reduceMotion
+        )
+        chartArea(figures, monthsYear: monthsYear, width: width, height: chartHeight)
+            .padding(.horizontal, -16)
+        ChartSwitch(selection: chart, onSelect: go(to:))
+            .padding(.top, 6)
+            .padding(.bottom, 12)
+        MonthCard(figures: MonthCardFigures(figures, locale: locale), settles: settles)
+            .equatable()
+    }
+
+    private func loadFailure(_ error: String) -> some View {
+        ContentUnavailableView {
+            Label("Couldn’t open your library", systemImage: "exclamationmark.circle")
+        } description: {
+            Text(error)
+        } actions: {
+            Button("Try Again") { Task { await model.load() } }
+                .buttonStyle(.borderedProminent)
+                .tint(PhonePalette.actionFill)
+                .disabled(model.isBusy)
+        }
     }
 
     #if DEBUG
@@ -186,20 +213,27 @@ struct HomeScreen: View {
             if figures.breakdown.slices.isEmpty {
                 emptyChart("Add a subscription to see where the money goes.")
             } else {
-                CubeChart(
-                    slabs: memo.slabs(figures.breakdown),
-                    hot: hot?.slab,
-                    piece: hot?.piece,
-                    reduceMotion: reduceMotion,
-                    onSelect: { slab, piece in
-                        guard let tick = figures.tick(slab: slab, piece: piece) else { return }
-                        selectTick(tick, figures: figures, geometry: geometry)
-                    }
-                )
-                .equatable()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(cubeSummary(figures))
-                railLayer(figures, geometry: geometry, shareOfTotal: false)
+                let count = figures.breakdown.slices.count
+                BuildStage(chart: .category, total: HomeBuild.categoryTotal(slabs: count), settles: settles) { build in
+                    CubeChart(
+                        slabs: memo.slabs(figures.breakdown),
+                        hot: hot?.slab,
+                        piece: hot?.piece,
+                        reduceMotion: reduceMotion,
+                        build: build,
+                        onSelect: { slab, piece in
+                            guard let tick = figures.tick(slab: slab, piece: piece) else { return }
+                            selectTick(tick, figures: figures, geometry: geometry)
+                        }
+                    )
+                    .equatable()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(cubeSummary(figures))
+                    railLayer(figures, geometry: geometry, shareOfTotal: false, fade: (0..<count).map {
+                        // Each cluster of ticks comes in with its slab.
+                        build.progress(delay: HomeBuild.slabDelay($0), duration: HomeBuild.slabDuration)
+                    })
+                }
             }
         }
     }
@@ -213,19 +247,22 @@ struct HomeScreen: View {
             if items.isEmpty {
                 emptyChart("Add a subscription to see what each one costs.")
             } else {
-                RingChart(
-                    items: ring.items,
-                    categories: ring.categories,
-                    selected: rail.active,
-                    activeCount: figures.activeCount,
-                    pickedName: picked?.name ?? "",
-                    pickedAmount: picked.map { HomeText.amount($0.monthly, currency: figures.currency, locale: locale) } ?? "",
-                    pickedShare: picked.map { SharePercent.text($0.share, locale: locale) } ?? "",
-                    onSelect: { selectTick($0, figures: figures, geometry: geometry) }
-                )
-                .equatable()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(figures.activeCount) active subscriptions")
+                BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, settles: settles) { build in
+                    RingChart(
+                        items: ring.items,
+                        categories: ring.categories,
+                        selected: rail.active,
+                        activeCount: figures.activeCount,
+                        pickedName: picked?.name ?? "",
+                        pickedAmount: picked.map { HomeText.amount($0.monthly, currency: figures.currency, locale: locale) } ?? "",
+                        pickedShare: picked.map { SharePercent.text($0.share, locale: locale) } ?? "",
+                        sweep: build.progress(duration: HomeBuild.sweepDuration),
+                        onSelect: { selectTick($0, figures: figures, geometry: geometry) }
+                    )
+                    .equatable()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(figures.activeCount) active subscriptions")
+                }
                 railLayer(figures, geometry: geometry, shareOfTotal: true)
             }
         }
@@ -242,11 +279,11 @@ struct HomeScreen: View {
 
     // MARK: Rail
 
-    private func railLayer(_ figures: HomeFigures, geometry: RailGeometry, shareOfTotal: Bool) -> some View {
+    private func railLayer(_ figures: HomeFigures, geometry: RailGeometry, shareOfTotal: Bool, fade: [Double] = []) -> some View {
         let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
         let strip = RailGeometry.touchRect
         return ZStack {
-            RailTicks(geometry: geometry, colors: colors, scrub: rail)
+            RailTicks(geometry: geometry, colors: colors, scrub: rail, fade: fade)
                 .equatable()
                 .accessibilityHidden(true)
             // Not `Color.clear`, which VoiceOver skips: the strip is the rail's element.
@@ -283,6 +320,7 @@ struct HomeScreen: View {
     /// move calls for.
     private func railMoved(to y: CGFloat, figures: HomeFigures, geometry: RailGeometry) {
         guard let lock = geometry.nearest(to: y) else { return }
+        if rail.finger == nil { settles += 1 }
         var next = locking(lock, in: rail, figures: figures, geometry: geometry)
         next.finger = y
         let overshooting = geometry.isOvershooting(y)
@@ -294,6 +332,7 @@ struct HomeScreen: View {
     /// A tap (or a VoiceOver step) picked `tick`: the same lock, with no thumb.
     private func selectTick(_ tick: Int, figures: HomeFigures, geometry: RailGeometry) {
         guard geometry.rest.indices.contains(tick) else { return }
+        settles += 1
         var next = locking(tick, in: rail, figures: figures, geometry: geometry)
         next.finger = nil
         next.overshooting = false
@@ -335,6 +374,7 @@ struct HomeScreen: View {
     /// A tap outside the chart's marks: back to the average, as a release used to be.
     /// On Months it also returns the shared month to today.
     private func dismissSelection() {
+        settles += 1
         let monthPicked = chart == .months && pickedMonth != nil
         guard rail.isActive || months.isActive || monthPicked else { return }
         rail = ScrubState()
@@ -348,20 +388,31 @@ struct HomeScreen: View {
         let active = months.active.flatMap { monthsYear.columns.indices.contains($0) ? monthsYear.columns[$0] : nil }
         let years = MonthsYear.years(ledger: model.ledger)
         let tops = monthTops(figures, monthsYear: monthsYear)
+        // Counted from the shown year's January.
+        let currentIndex = (calendar.component(.year, from: figures.today) - monthsYear.year) * 12
+            + SharedMonth.index(of: figures.today, calendar: calendar)
         return ZStack {
-            MonthsChart(
-                columns: memo.columns(monthsYear, calendar: calendar),
-                year: monthsYear.year,
-                average: NSDecimalNumber(decimal: figures.average).doubleValue,
-                averageText: figures.average.formatted(.number.locale(locale).precision(.fractionLength(2))),
-                activeText: active.map { $0.charged.formatted(.number.locale(locale).precision(.fractionLength(2))) } ?? "",
-                scrub: months,
-                reduceMotion: reduceMotion
-            )
-            .equatable()
-            .id(monthsYear.year)
-            .transition(.opacity)
-            .accessibilityHidden(true)
+            BuildStage(
+                chart: .months,
+                total: HomeBuild.monthsTotal(columns: monthsYear.columns.count, currentIndex: currentIndex),
+                settles: settles
+            ) { build in
+                MonthsChart(
+                    columns: memo.columns(monthsYear, calendar: calendar),
+                    year: monthsYear.year,
+                    average: NSDecimalNumber(decimal: figures.average).doubleValue,
+                    averageText: figures.average.formatted(.number.locale(locale).precision(.fractionLength(2))),
+                    activeText: active.map { $0.charged.formatted(.number.locale(locale).precision(.fractionLength(2))) } ?? "",
+                    scrub: months,
+                    reduceMotion: reduceMotion,
+                    build: build,
+                    currentIndex: currentIndex
+                )
+                .equatable()
+                .id(monthsYear.year)
+                .transition(.opacity)
+                .accessibilityHidden(true)
+            }
 
             Rectangle()
                 .fill(Color.black.opacity(0.001))
@@ -404,6 +455,7 @@ struct HomeScreen: View {
         // A new touch starts at zero; a cancelled one never reached `onEnded`, so its
         // state must not leak into the next.
         if monthsTouch == nil || value.translation == .zero {
+            settles += 1
             monthsTouch = MonthsTouch(startMonth: SharedMonth.index(of: sharedMonth, calendar: calendar), startTime: value.time)
         }
         monthsMoved(to: value.location.x)
@@ -424,6 +476,7 @@ struct HomeScreen: View {
 
     /// A tap or a VoiceOver step picked column `index`.
     private func selectMonth(_ index: Int) {
+        settles += 1
         monthsMoved(to: MonthsGeometry.columnCentre(index))
         months.finger = nil
         months.overshooting = false
@@ -495,6 +548,7 @@ struct HomeScreen: View {
                 if swipeMode == nil {
                     let dx = value.translation.width, dy = value.translation.height
                     swipeMode = abs(dx) > abs(dy) * 1.3 && swipeAllowed(from: value.startLocation)
+                    if swipeMode == true { settles += 1 }
                 }
                 guard swipeMode == true else { return }
                 let charts = HomeChart.allCases
@@ -539,6 +593,7 @@ struct HomeScreen: View {
     /// the outgoing chart leaves the right way.
     private func go(to next: HomeChart) {
         guard next != chart else { return }
+        settles += 1
         let charts = HomeChart.allCases
         pageForward = (charts.firstIndex(of: next) ?? 0) > (charts.firstIndex(of: chart) ?? 0)
         Task { @MainActor in
