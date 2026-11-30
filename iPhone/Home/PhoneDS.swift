@@ -21,6 +21,7 @@ enum PhoneDS {
         static let inkDisabled = Color(hex: 0x5C5C60)
         static let accent = Color(hex: 0xF2703A)
         static let accentInk = Color(hex: 0x150A05)
+        static let accentTint = Color(hex: 0x2B1A11)
         static let positive = Color(hex: 0x4ADE80)
         static let warning = Color(hex: 0xF5C542)
         static let danger = Color(hex: 0xFF6B5E)

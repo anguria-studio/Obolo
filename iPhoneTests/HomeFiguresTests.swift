@@ -107,16 +107,12 @@ struct HomeFiguresTests {
         #expect(january.isOtherYear && !august.isOtherYear)
     }
 
-    @Test("The shared month maps to and from a column, and lists every pageable year")
+    @Test("The shared month maps to and from a column")
     func sharedMonth() {
         let calendar = Self.calendar
         #expect(SharedMonth.index(of: Self.day(2026, 11, 29), calendar: calendar) == 10)
         #expect(SharedMonth.month(year: 2025, index: 10, calendar: calendar) == Self.day(2025, 11, 1))
         #expect(SharedMonth.month(year: 2025, index: 40, calendar: calendar) == Self.day(2025, 12, 1))
-        let choices = SharedMonth.choices(years: 2025...2027, calendar: calendar)
-        #expect(choices.count == 36)
-        #expect(choices.first == Self.day(2025, 1, 1))
-        #expect(choices.last == Self.day(2027, 12, 1))
     }
 
     @Test("A year of columns names each month's biggest charge and marks big renewals")
@@ -129,5 +125,50 @@ struct HomeFiguresTests {
         #expect(year.columns[10].phase == .current)
         #expect(year.columns[11].phase == .future)
         #expect(MonthsYear.years(ledger: Self.ledger) == 2025...2027)
+    }
+
+    // MARK: Month panel
+
+    @Test("The panel offers the years Months reaches, from the record's first month")
+    func panelBounds() {
+        let model = MonthPickerModel(ledger: Self.ledger, picked: nil)
+        #expect(model.years == 2025...2027)
+        #expect(model.openingYear == 2026)
+        #expect(model.hasYear(before: 2026) && model.hasYear(after: 2026))
+        #expect(!model.hasYear(before: 2025) && !model.hasYear(after: 2027))
+        // The record begins on 14 August 2025.
+        let first = model.cells(year: 2025)
+        #expect(first.count == 12)
+        let closed = first.filter { !$0.isAvailable }.map(\.month)
+        #expect(closed == (1...7).map { Self.day(2025, $0, 1) })
+        let allOpen = model.cells(year: 2027).allSatisfy { $0.isAvailable }
+        #expect(allOpen)
+        // With no record there is still this month and what follows.
+        let empty = Ledger(
+            document: StoreDocument(subscriptions: [], categories: Category.seeded, rates: RateTable(base: "EUR"), settings: Settings(baseCurrency: "EUR")),
+            today: Self.today, calendar: Self.calendar
+        )
+        let none = MonthPickerModel(ledger: empty, picked: nil)
+        #expect(none.years == 2026...2027)
+        let start = none.cells(year: 2026).first { $0.isAvailable }
+        #expect(start?.month == Self.day(2026, 11, 1))
+    }
+
+    @Test("The panel marks this month and the picked one, and opens on the picked year")
+    func panelStates() {
+        let here = MonthPickerModel(ledger: Self.ledger, picked: nil)
+        #expect(!here.canReturn)
+        let november = here.cells(year: 2026)[10]
+        #expect(november.isCurrent && november.isPicked && november.isAvailable)
+
+        let away = MonthPickerModel(ledger: Self.ledger, picked: Self.day(2025, 9, 20))
+        #expect(away.canReturn)
+        #expect(away.openingYear == 2025)
+        let picked = away.cells(year: 2025).filter { $0.isPicked }.map(\.month)
+        #expect(picked == [Self.day(2025, 9, 1)])
+        let current = away.cells(year: 2026).filter { $0.isCurrent }.map(\.month)
+        #expect(current == [Self.day(2026, 11, 1)])
+        let pickedElsewhere = away.cells(year: 2026).contains { $0.isPicked }
+        #expect(!pickedElsewhere)
     }
 }

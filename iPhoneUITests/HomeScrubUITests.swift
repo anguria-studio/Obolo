@@ -222,6 +222,78 @@ final class HomeScrubUITests: XCTestCase {
         expectMonth(app, "Nov 2026", card: "November,")
     }
 
+    func testMonthPanel() {
+        let app = launch()
+        let panel = app.descendants(matching: .any)["month-panel"]
+        let year = app.descendants(matching: .any)["month-panel-year"]
+        let pill = app.descendants(matching: .any)["home-month"].firstMatch
+
+        // It opens over a tapped slab, on this month, with room for a finger.
+        point(app, x: 146, chartY: 254).tap()
+        expectReadout(app, startsWith: "AI tools")
+        pill.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 3))
+        XCTAssertEqual(year.label, "2026")
+        XCTAssertTrue(app.buttons["November 2026"].isSelected)
+        XCTAssertFalse(app.buttons["This month"].isEnabled)
+        // It is modal: nothing behind it can be reached.
+        XCTAssertFalse(app.descendants(matching: .any)["home-readout"].isHittable)
+        XCTAssertFalse(app.tabBars.buttons["Calendar"].isHittable)
+        for name in ["Previous year", "Next year", "This month", "March 2026"] {
+            let frame = app.buttons[name].frame
+            XCTAssertGreaterThanOrEqual(frame.height, 43.9, name)
+            XCTAssertGreaterThanOrEqual(frame.width, 43.9, name)
+        }
+
+        // A tap outside only closes it: the slab stays picked.
+        tapOutside(app)
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 3))
+        expectReadout(app, startsWith: "AI tools")
+
+        // Over the tab bar too: it closes, and Home stays.
+        pill.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 3))
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 165, dy: 822)).tap()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.tabBars.buttons["Home"].firstMatch.isSelected)
+        expectReadout(app, startsWith: "AI tools")
+
+        // Its years end where Months does, and its months where the record begins.
+        pill.tap()
+        app.buttons["Next year"].tap()
+        XCTAssertEqual(year.label, "2027")
+        XCTAssertFalse(app.buttons["Next year"].isEnabled)
+        app.buttons["Previous year"].tap()
+        app.buttons["Previous year"].tap()
+        XCTAssertEqual(year.label, "2025")
+        XCTAssertFalse(app.buttons["Previous year"].isEnabled)
+        XCTAssertFalse(app.buttons["July 2025"].isEnabled)
+        XCTAssertTrue(app.buttons["August 2025"].isEnabled)
+
+        // On Category, picking moves the card and leaves the slab picked.
+        app.buttons["August 2025"].tap()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 3))
+        expectMonth(app, "Aug 2025", card: "August 2025,")
+        expectReadout(app, startsWith: "AI tools")
+
+        // On Months, it lights the column and turns to its year.
+        app.buttons["Months"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        pill.tap()
+        XCTAssertTrue(app.buttons["August 2025"].isSelected)
+        app.buttons["Next year"].tap()
+        app.buttons["March 2026"].tap()
+        expectReadout(app, startsWith: "March 2026")
+        expectMonth(app, "Mar 2026", card: "March,")
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2026"))
+
+        // And back.
+        pill.tap()
+        app.buttons["This month"].tap()
+        expectReadout(app, startsWith: "November 2026")
+        expectMonth(app, "Nov 2026", card: "November,")
+    }
+
     // MARK: Shared month
 
     /// Waits for the pill to name `month` and the card to start with `card`.
@@ -237,7 +309,7 @@ final class HomeScrubUITests: XCTestCase {
     private func pickFromPill(_ app: XCUIApplication, _ item: String) {
         app.descendants(matching: .any)["home-month"].firstMatch.tap()
         let choice = app.buttons[item].firstMatch
-        XCTAssertTrue(choice.waitForExistence(timeout: 3), "No \(item) in the month menu")
+        XCTAssertTrue(choice.waitForExistence(timeout: 3), "No \(item) in the month panel")
         choice.tap()
     }
 

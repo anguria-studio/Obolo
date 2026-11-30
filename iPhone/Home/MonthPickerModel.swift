@@ -1,0 +1,55 @@
+import Foundation
+import OboloCore
+
+/// What the month panel offers: the years the Months chart pages through, and each
+/// month's state, as on the Mac (`MonthGridPicker`).
+struct MonthPickerModel: Equatable {
+    struct Cell: Equatable, Identifiable {
+        /// First day of the month.
+        let month: Date
+        let isCurrent: Bool
+        let isPicked: Bool
+        /// Within the record and the years Months reaches.
+        let isAvailable: Bool
+
+        var id: Date { month }
+    }
+
+    let calendar: Calendar
+    /// The years the Months chart pages through.
+    let years: ClosedRange<Int>
+    /// First day of this month.
+    let current: Date
+    /// First day of the picked month.
+    let picked: Date
+    /// The first month with a record, or this month when it has none before.
+    let earliest: Date
+
+    init(ledger: Ledger, picked: Date?) {
+        calendar = ledger.calendar
+        years = MonthsYear.years(ledger: ledger)
+        current = MonthRange.start(of: ledger.today, calendar: ledger.calendar)
+        self.picked = picked.map { MonthRange.start(of: $0, calendar: ledger.calendar) } ?? current
+        earliest = min(ledger.recordBegins.map { MonthRange.start(of: $0, calendar: ledger.calendar) } ?? current, current)
+    }
+
+    /// The year the panel opens on.
+    var openingYear: Int { calendar.component(.year, from: picked) }
+
+    var canReturn: Bool { picked != current }
+
+    func hasYear(before year: Int) -> Bool { year > years.lowerBound }
+    func hasYear(after year: Int) -> Bool { year < years.upperBound }
+
+    func cells(year: Int) -> [Cell] {
+        (0..<12).map { index in
+            let month = SharedMonth.month(year: year, index: index, calendar: calendar)
+            return Cell(
+                month: month,
+                isCurrent: month == current,
+                isPicked: month == picked,
+                isAvailable: month >= earliest && years.contains(year)
+            )
+        }
+    }
+}

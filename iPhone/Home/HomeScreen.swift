@@ -11,6 +11,8 @@ import SwiftUI
 /// tap anywhere else dismisses it. A sideways swipe pages between the three charts.
 struct HomeScreen: View {
     let model: PhoneLibrary
+    /// The month panel, which the app's shell shows over everything.
+    @Binding var monthPanel: MonthPanelRequest?
     let onAttention: () -> Void
     let onSettings: () -> Void
 
@@ -60,10 +62,8 @@ struct HomeScreen: View {
             VStack(spacing: 0) {
                 HomeTopBar(
                     monthTitle: HomeText.monthAndYear(figures.month, calendar: calendar, abbreviated: true, locale: locale),
-                    years: MonthsYear.years(ledger: model.ledger),
-                    currentMonth: currentMonth,
-                    calendar: calendar,
-                    selectedMonth: Binding(get: { pickedMonth ?? currentMonth }, set: pickFromMenu),
+                    isPanelOpen: monthPanel != nil,
+                    onMonths: openMonths,
                     attentionCount: figures.attentionCount,
                     onAttention: onAttention,
                     onSettings: onSettings
@@ -168,11 +168,23 @@ struct HomeScreen: View {
         pickedMonth = start == currentMonth ? nil : start
     }
 
-    /// The pill picked `month`. On Months its column lights (in its year); on the other
-    /// charts only the card follows.
-    private func pickFromMenu(_ month: Date) {
+    private func openMonths(under pill: CGRect) {
+        guard model.isLoaded else { return }
+        settles += 1
+        MonthPanelRequest.withoutAnimation {
+            monthPanel = MonthPanelRequest(
+                anchor: pill,
+                model: MonthPickerModel(ledger: model.ledger, picked: pickedMonth),
+                onPick: pickFromPanel
+            )
+        }
+    }
+
+    /// The panel picked `month`. On Months its column lights (in its year); on the other
+    /// charts only the card follows. The panel has played the haptic.
+    private func pickFromPanel(_ month: Date) {
         setMonth(month)
-        if chart == .months { selectMonth(SharedMonth.index(of: month, calendar: calendar)) }
+        if chart == .months { selectMonth(SharedMonth.index(of: month, calendar: calendar), plays: false) }
     }
 
     // MARK: Chart area
@@ -475,16 +487,16 @@ struct HomeScreen: View {
     }
 
     /// A tap or a VoiceOver step picked column `index`.
-    private func selectMonth(_ index: Int) {
+    private func selectMonth(_ index: Int, plays: Bool = true) {
         settles += 1
-        monthsMoved(to: MonthsGeometry.columnCentre(index))
+        monthsMoved(to: MonthsGeometry.columnCentre(index), plays: plays)
         months.finger = nil
         months.overshooting = false
     }
 
     /// The thumb moved to `x` along the year: lock its column, which becomes the shared
     /// month.
-    private func monthsMoved(to x: CGFloat) {
+    private func monthsMoved(to x: CGFloat, plays: Bool = true) {
         let column = MonthsGeometry.column(at: x)
         var next = months
         next.finger = x
@@ -492,10 +504,10 @@ struct HomeScreen: View {
         setMonth(SharedMonth.month(year: year, index: column, calendar: calendar))
         if column != months.active {
             if let previous = months.active {
-                haptics.tick()
+                if plays { haptics.tick() }
                 next.movingBack = column < previous
             } else {
-                haptics.lock()
+                if plays { haptics.lock() }
                 next.movingBack = false
             }
             next.crossed = true

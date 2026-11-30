@@ -110,11 +110,6 @@ enum SharedMonth {
     static func month(year: Int, index: Int, calendar: Calendar) -> Date {
         calendar.date(from: DateComponents(year: year, month: min(11, max(0, index)) + 1, day: 1)) ?? .now
     }
-
-    /// The pill's choices: every month of the years the Months chart pages through.
-    static func choices(years: ClosedRange<Int>, calendar: Calendar) -> [Date] {
-        years.flatMap { year in (0..<12).map { month(year: year, index: $0, calendar: calendar) } }
-    }
 }
 
 /// One year of the Months chart: twelve columns of what each month charges.

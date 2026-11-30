@@ -318,55 +318,41 @@ struct MonthCardFigures: Equatable {
 
 // MARK: - Top bar
 
-/// The month pill names Home's one shared month and picks it: the picked month's
-/// year inline, the other years the Months chart reaches as submenus, and a way back
-/// to this month.
+/// The month pill names Home's one shared month and opens the panel that picks it.
 struct HomeTopBar: View {
     let monthTitle: String
-    let years: ClosedRange<Int>
-    let currentMonth: Date
-    let calendar: Calendar
-    @Binding var selectedMonth: Date
+    let isPanelOpen: Bool
+    /// The pill was tapped; its frame, in the screen's coordinates.
+    let onMonths: (CGRect) -> Void
     let attentionCount: Int
     let onAttention: () -> Void
     let onSettings: () -> Void
-    @Environment(\.locale) private var locale
+
+    @State private var pillFrame: CGRect = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 8) {
-            Menu {
-                let pickedYear = calendar.component(.year, from: selectedMonth)
-                if selectedMonth != currentMonth {
-                    Button {
-                        selectedMonth = currentMonth
-                    } label: {
-                        Label("This month", systemImage: "arrow.uturn.backward")
-                    }
-                }
-                Section(String(pickedYear)) {
-                    monthPicker(year: pickedYear)
-                }
-                Section {
-                    ForEach(years.reversed().filter { $0 != pickedYear }, id: \.self) { year in
-                        Menu(String(year)) {
-                            monthPicker(year: year)
-                        }
-                    }
-                }
-            } label: {
+            Button { onMonths(pillFrame) } label: {
                 HStack(spacing: 6) {
                     Text(monthTitle)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .medium))
+                        .rotationEffect(.degrees(isPanelOpen ? -180 : 0))
+                        .animation(reduceMotion ? nil : MonthPanelLayer.animation, value: isPanelOpen)
                 }
                 .phoneLabel(color: PhoneDS.Palette.ink)
                 .padding(.horizontal, 13)
                 .frame(height: 32)
                 .background(Capsule().fill(PhoneDS.Palette.bg200))
                 .overlay(Capsule().stroke(PhoneDS.Palette.line, lineWidth: 1))
-                .contentShape(Capsule())
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pillFrame = $0 }
+                .frame(height: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Month, \(monthTitle)")
+            .accessibilityHint("Choose another month.")
             .accessibilityIdentifier("home-month")
 
             Spacer(minLength: 0)
@@ -402,15 +388,5 @@ struct HomeTopBar: View {
         }
         .frame(height: 44)
         .padding(.horizontal, 2)
-    }
-
-    private func monthPicker(year: Int) -> some View {
-        Picker("Month", selection: $selectedMonth) {
-            ForEach(0..<12, id: \.self) { index in
-                let month = SharedMonth.month(year: year, index: index, calendar: calendar)
-                Text(HomeText.monthAndYear(month, calendar: calendar, locale: locale)).tag(month)
-            }
-        }
-        .pickerStyle(.inline)
     }
 }

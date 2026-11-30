@@ -21,6 +21,7 @@ struct PhoneRootView: View {
     @State private var section: Section = .home
     @State private var newSubscription: NewSubscription?
     @State private var showsSettings = false
+    @State private var monthPanel: MonthPanelRequest?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -28,6 +29,7 @@ struct PhoneRootView: View {
             Tab(value: Section.home) {
                 HomeScreen(
                     model: model,
+                    monthPanel: $monthPanel,
                     onAttention: { section = .all },
                     onSettings: { showsSettings = true }
                 )
@@ -61,6 +63,7 @@ struct PhoneRootView: View {
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(PhoneDS.Palette.accent)
+        .monthPanel($monthPanel)
         .preferredColorScheme(.dark)
         .sheet(item: $newSubscription) { route in
             PhoneSubscriptionEditor(model: model, original: nil, draft: route.draft)
