@@ -33,6 +33,7 @@ struct PhoneRootView: View {
                     onAttention: { section = .all },
                     onSettings: { showsSettings = true }
                 )
+                .lastTabAction(presentAdd)
             } label: {
                 tabLabel("Home", symbol: "house")
             }
@@ -89,8 +90,8 @@ struct PhoneRootView: View {
         }
     }
 
-    /// The bar asked for `next`. The + opens the editor and leaves the bar on the tab
-    /// it was on.
+    /// The bar asked for `next`. The + never gets here while `lastTabAction` answers for
+    /// it; if it does, it opens the editor and leaves the bar on the tab it was on.
     private func select(_ next: Section) {
         guard next == .add else {
             section = next
