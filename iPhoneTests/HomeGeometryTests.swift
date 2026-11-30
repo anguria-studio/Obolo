@@ -110,6 +110,26 @@ struct HomeGeometryTests {
         #expect(crowded <= CubeGeometry.maximumSpread + 0.001)
     }
 
+    @Test("Each chart's rail strip: 84 pt beside the cube, and clear of the ring on Subs")
+    func railStrips() {
+        let cube = RailGeometry.cubeStrip, ring = RailGeometry.ringStrip
+        #expect(cube == CGRect(x: 318, y: 120, width: 84, height: 236))
+        // The same height, to the same screen edge, and still wide enough for a finger.
+        #expect(ring.minY == cube.minY && ring.maxY == cube.maxY && ring.maxX == cube.maxX)
+        #expect(ring.minX == 350)
+        #expect(ring.width >= 44)
+        // The longest tick starts inside it.
+        #expect(RailGeometry.x - RailGeometry.length(tick: 0, around: 0) >= ring.minX)
+        // No point of the ring, grown or not, is in it.
+        for degree in stride(from: 0.0, to: 360, by: 0.5) {
+            let angle = (degree - 90) * .pi / 180
+            for radius in [RingGeometry.inner, RingGeometry.outer, RingGeometry.pickedOuter + 0.5] {
+                let point = CGPoint(x: RingGeometry.centre.x + radius * cos(angle), y: RingGeometry.centre.y + radius * sin(angle))
+                #expect(!ring.contains(point))
+            }
+        }
+    }
+
     @Test("Ring segments are at least 3.2° and close the circle")
     func ring() {
         let sweeps = RingGeometry.sweeps([104.8, 21.96, 1.02, 0.85])
@@ -184,9 +204,9 @@ struct HomeGeometryTests {
         #expect(middle == CGPoint(x: 201, y: 177))
         let rail = ChartSpace.point(at: CGPoint(x: frame.midX + (384 - 201) * scale, y: frame.midY), in: frame)
         #expect(abs(rail.x - 384) < 0.001)
-        #expect(RailGeometry.touchRect.contains(rail))
+        #expect(RailGeometry.cubeStrip.contains(rail))
         // Above the rail's strip the swipe between charts has it.
-        #expect(!RailGeometry.touchRect.contains(CGPoint(x: 384, y: 60)))
+        #expect(!RailGeometry.cubeStrip.contains(CGPoint(x: 384, y: 60)))
     }
 
     @Test("A slab slides then splits, and retraces it closing with no step or overshoot")

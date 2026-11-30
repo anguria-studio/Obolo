@@ -82,7 +82,7 @@ struct CubeHitModel: Equatable {
 
     /// What a tap at `point` (chart space) picks; `nil` is outside the cube.
     func hit(_ point: CGPoint) -> CubeHit? {
-        guard !drawn.isEmpty, !RailGeometry.touchRect.contains(point) else { return nil }
+        guard !drawn.isEmpty, !RailGeometry.cubeStrip.contains(point) else { return nil }
         // The open slab's pieces, wherever nothing closed is drawn in front of them.
         if let open, let piece = piece(at: point),
            !drawn.indices.contains(where: { $0 > open && silhouette($0, contains: point) }) {

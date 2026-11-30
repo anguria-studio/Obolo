@@ -109,7 +109,7 @@ struct CubeHitTests {
             #expect(model.hit(CGPoint(x: edge - 17, y: y)) == nil)
             #expect(model.hit(CGPoint(x: far + 9, y: y)) == CubeHit(slab: slab))
             let past = CGPoint(x: far + 11, y: y)
-            #expect(model.hit(past) == (RailGeometry.touchRect.contains(past) ? nil : CubeHit(slab: slab)))
+            #expect(model.hit(past) == (RailGeometry.cubeStrip.contains(past) ? nil : CubeHit(slab: slab)))
         }
         // Above, below and beside it.
         #expect(model.hit(CGPoint(x: 40, y: 30)) == nil)

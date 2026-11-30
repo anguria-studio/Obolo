@@ -35,13 +35,19 @@ struct RailGeometry: Equatable {
     static let bottom: CGFloat = 332
     /// Where the ticks end, on the right.
     static let x: CGFloat = 384
-    /// The touch strip: 84 pt wide, reaching 24 pt past either end of the rail.
+    /// The touch strip: 84 pt wide beside the cube, reaching 24 pt past either end of the
+    /// rail.
     static let touchWidth: CGFloat = 84
     static let touchOverhang: CGFloat = 24
-    /// The touch strip in chart space: what the rail owns, and swipes between charts
-    /// leave alone.
-    static var touchRect: CGRect {
-        CGRect(x: ChartSpace.width - touchWidth, y: top - touchOverhang, width: touchWidth, height: bottom - top + 2 * touchOverhang)
+    /// The rail's touch strip beside the cube, in chart space: what the rail owns, and
+    /// swipes between charts leave alone.
+    static var cubeStrip: CGRect { strip(from: ChartSpace.width - touchWidth) }
+    /// Beside the ring it starts just past the ring's edge, a grown segment and its
+    /// outline included, so the whole ring can be tapped.
+    static var ringStrip: CGRect { strip(from: RingGeometry.centre.x + RingGeometry.pickedOuter + 1) }
+
+    private static func strip(from x: CGFloat) -> CGRect {
+        CGRect(x: x, y: top - touchOverhang, width: ChartSpace.width - x, height: bottom - top + 2 * touchOverhang)
     }
     /// How far the fisheye follows a thumb past either end (×0.3 of the overshoot).
     static let rubberBand: CGFloat = 0.3

@@ -212,6 +212,52 @@ final class HomeScrubUITests: XCTestCase {
         expectReadout(app, startsWith: "Fitness")
     }
 
+    /// The ring's right side is the ring's, up to its edge; the rail starts past it.
+    func testTheRingsRightEdgeAndTheRailBesideIt() {
+        let app = launch()
+        app.buttons["Subscriptions"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.waitForSelected())
+        sleep(2)
+        let rail = app.descendants(matching: .any)["home-rail"]
+        let none = "14 subscriptions, none selected"
+        func isBasicFit() -> Bool { (rail.value as? String)?.hasPrefix("Basic-Fit") == true }
+
+        // Past x 318 and at its very edge, then on the part that has grown: it stays.
+        for x in [322, 337] as [CGFloat] {
+            point(app, x: x, chartY: 190).tap()
+            XCTAssertTrue(isBasicFit(), "x \(x): \(rail.value ?? "")")
+            sleep(1)
+            XCTAssertTrue(isBasicFit())
+            point(app, x: 201, chartY: 186).tap()
+            XCTAssertTrue(rail.waitForValue(none))
+        }
+        point(app, x: 330, chartY: 190).tap()
+        sleep(1)
+        point(app, x: 347, chartY: 190).tap()
+        sleep(1)
+        XCTAssertTrue(isBasicFit())
+
+        // From just inside the strip it is the rail: the scrub clears on lifting, over the
+        // tap before it.
+        point(app, x: 352, chartY: 160).press(
+            forDuration: 0.1, thenDragTo: point(app, x: 352, chartY: 290), withVelocity: .slow, thenHoldForDuration: 0.5
+        )
+        XCTAssertTrue(rail.waitForValue(none))
+
+        // And it stays the rail's when the finger drifts left over the ring.
+        point(app, x: 330, chartY: 190).tap()
+        XCTAssertTrue(isBasicFit())
+        point(app, x: 356, chartY: 180).press(
+            forDuration: 0.1, thenDragTo: point(app, x: 280, chartY: 290), withVelocity: .slow, thenHoldForDuration: 0.5
+        )
+        XCTAssertTrue(rail.waitForValue(none))
+        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.isSelected)
+
+        // A swipe from the ring's right edge changes chart.
+        swipe(app, fromX: 325, toX: 398, chartY: 190)
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+    }
+
     func testMonthsTapsScrubsAndPaging() {
         let app = launch()
         app.buttons["Months"].firstMatch.tap()

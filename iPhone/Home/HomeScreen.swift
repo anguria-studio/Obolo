@@ -260,7 +260,7 @@ struct HomeScreen: View {
                     .equatable()
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(cubeSummary(figures))
-                    railLayer(figures, geometry: geometry, shareOfTotal: false, fade: (0..<count).map {
+                    railLayer(figures, geometry: geometry, strip: RailGeometry.cubeStrip, shareOfTotal: false, fade: (0..<count).map {
                         // Each cluster of ticks comes in with its slab.
                         build.progress(delay: HomeBuild.slabDelay($0), duration: HomeBuild.slabDuration)
                     })
@@ -294,7 +294,7 @@ struct HomeScreen: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("\(figures.activeCount) active subscriptions")
                 }
-                railLayer(figures, geometry: geometry, shareOfTotal: true)
+                railLayer(figures, geometry: geometry, strip: RailGeometry.ringStrip, shareOfTotal: true)
             }
         }
     }
@@ -310,9 +310,8 @@ struct HomeScreen: View {
 
     // MARK: Rail
 
-    private func railLayer(_ figures: HomeFigures, geometry: RailGeometry, shareOfTotal: Bool, fade: [Double] = []) -> some View {
+    private func railLayer(_ figures: HomeFigures, geometry: RailGeometry, strip: CGRect, shareOfTotal: Bool, fade: [Double] = []) -> some View {
         let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
-        let strip = RailGeometry.touchRect
         return ZStack {
             RailTicks(geometry: geometry, colors: colors, scrub: rail, fade: fade)
                 .equatable()
@@ -619,8 +618,10 @@ struct HomeScreen: View {
             let figures = memo.figures(model.ledger, month: pickedMonth)
             let year = memo.year(model.ledger, year: calendar.component(.year, from: figures.month))
             return MonthsGeometry.columnHit(x: point.x, y: point.y, tops: monthTops(figures, monthsYear: year)) == nil
-        case .category, .subs:
-            return !RailGeometry.touchRect.contains(point)
+        case .category:
+            return !RailGeometry.cubeStrip.contains(point)
+        case .subs:
+            return !RailGeometry.ringStrip.contains(point)
         }
     }
 
