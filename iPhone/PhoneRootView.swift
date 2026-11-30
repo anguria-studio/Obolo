@@ -141,24 +141,6 @@ private struct CalendarPlaceholder: View {
     }
 }
 
-#if DEBUG
-/// TEMPORARY: compares the background blacks (`PhoneBackground`).
-private struct BackgroundSwitch: View {
-    @Bindable private var choice = PhoneBackgroundChoice.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Background").phoneLabel()
-            Picker("Background", selection: $choice.background) {
-                ForEach(PhoneBackground.allCases) { Text($0.name).tag($0) }
-            }
-            .pickerStyle(.segmented)
-        }
-        .padding(.horizontal, 24)
-    }
-}
-#endif
-
 private struct PlaceholderSheet: View {
     let title: LocalizedStringKey
     let text: LocalizedStringKey
@@ -166,14 +148,9 @@ private struct PlaceholderSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
-                Text(text)
-                    .font(PhoneDS.font(.sans, 15))
-                    .foregroundStyle(PhoneDS.Palette.inkMuted)
-                #if DEBUG
-                BackgroundSwitch()
-                #endif
-            }
+            Text(text)
+                .font(PhoneDS.font(.sans, 15))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(PhoneDS.Palette.bg100)
                 .navigationTitle(title)

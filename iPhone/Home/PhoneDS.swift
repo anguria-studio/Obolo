@@ -3,19 +3,22 @@ import SwiftUI
 import UIKit
 
 /// The design system's dark tokens on iPhone, mirrored from the Mac's `DS`
-/// (`App/DesignSystem/Instrument.swift`), which is AppKit-bound. Category colours are
-/// shared outright through `CategoryHue.hex` in OboloCore.
+/// (`App/DesignSystem/Instrument.swift`), which is AppKit-bound, except its darker
+/// backgrounds. Category colours are shared outright through `CategoryHue.hex` in
+/// OboloCore.
 ///
 /// Home is dark-only for now: the light theme is out of scope for this pass.
 enum PhoneDS {
     enum Palette {
-        // TEMPORARY: three sets under comparison (`PhoneBackground`).
-        @MainActor static var bg000: Color { Color(hex: PhoneBackground.tokens.bg000) }
-        @MainActor static var bg100: Color { Color(hex: PhoneBackground.tokens.bg100) }
-        @MainActor static var bg200: Color { Color(hex: PhoneBackground.tokens.bg200) }
-        @MainActor static var bg300: Color { Color(hex: PhoneBackground.tokens.bg300) }
-        @MainActor static var bg400: Color { Color(hex: PhoneBackground.tokens.bg400) }
-        @MainActor static var line: Color { Color(hex: PhoneBackground.tokens.line) }
+        // The backgrounds and `line` are darker than the Mac's on purpose: on the phone's
+        // OLED screen the Mac's values look gray. `PhonePalette` and the launch screen's
+        // colour (`LaunchBackground`) repeat them.
+        static let bg000 = Color(hex: 0x050506)
+        static let bg100 = Color(hex: 0x0A0A0B)
+        static let bg200 = Color(hex: 0x161617)
+        static let bg300 = Color(hex: 0x202022)
+        static let bg400 = Color(hex: 0x2B2B2D)
+        static let line = Color(hex: 0x28282A)
         static let lineStrong = Color(hex: 0x6B6B70)
         static let ink = Color(hex: 0xF2F2F0)
         static let inkMuted = Color(hex: 0x9A9A9F)
