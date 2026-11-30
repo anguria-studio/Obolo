@@ -1,14 +1,15 @@
 import OboloCore
 import SwiftUI
 
-/// The iPhone Home tab, "Home B": the readout, a chart (cube with a scrub rail, month
-/// columns, or the subscriptions ring), the chart switch and this month's card.
+/// The iPhone Home tab: the readout, a chart (the subscriptions ring with its rail, the
+/// category cube with its ruler, or the month columns), the chart switch and this month's
+/// card.
 ///
 /// Charts sit straight on the background; only the month card is a card. Scrubbing
-/// follows each chart's own direction: up and down the rail for Category and Subs,
-/// sideways along the columns for Months. A tap selects too (a slab or one of its
-/// pieces, a column, a segment), and a selection stays after the finger lifts until a
-/// tap anywhere else dismisses it. A sideways swipe pages between the three charts.
+/// follows each chart's own direction: up and down the rail or the ruler, sideways along
+/// the columns. Lifting off the rail or the ruler goes back to rest. A tap selects too (a
+/// segment, a slab or one of its pieces, a column), and that stays until a tap anywhere
+/// else dismisses it. A sideways swipe pages between the three charts.
 struct HomeScreen: View {
     let model: PhoneLibrary
     /// The month panel, which the app's shell shows over everything.
@@ -16,12 +17,14 @@ struct HomeScreen: View {
     let onAttention: () -> Void
     let onSettings: () -> Void
 
-    @State private var chart: HomeChart = .category
+    @State private var chart: HomeChart = .subs
     /// Home's one shared month, first day; `nil` is the current month. The top bar's
     /// pill names it, the Months chart lights its column (and shows its year), and the
     /// month card reads it. The readout's average, the cube and the ring stay today's.
     @State private var pickedMonth: Date?
+    /// What is picked on Subs, on Category and on Months.
     @State private var rail = ScrubState()
+    @State private var cube = CubePick()
     @State private var months = ScrubState()
     @State private var memo = HomeMemo()
     @State private var haptics = RailHaptics()
@@ -35,7 +38,7 @@ struct HomeScreen: View {
     @State private var chartFrame: CGRect = .zero
     /// A touch on the Months chart: when it began and on which shared month.
     @State private var monthsTouch: MonthsTouch?
-    /// A finger is on the rail, or on the Months columns. These reset by themselves when
+    /// A finger is on the rail or the ruler, or on the Months columns. These reset by themselves when
     /// a touch is cancelled as well as when it lifts, which `onEnded` does not.
     @GestureState private var railTouching = false
     @GestureState private var monthsTouching = false
@@ -103,6 +106,7 @@ struct HomeScreen: View {
         // Another chart: no selection, but the picked month stays on the pill and card.
         .onChange(of: chart) { _, _ in
             rail = ScrubState()
+            cube = CubePick()
             months = ScrubState()
         }
         .onAppear { haptics.prepare() }
@@ -118,7 +122,7 @@ struct HomeScreen: View {
     private func content(_ figures: HomeFigures, monthsYear: MonthsYear, width: CGFloat, chartHeight: CGFloat) -> some View {
         Readout(
             content: readout(figures, monthsYear: monthsYear),
-            movingBack: chart == .months ? months.movingBack : rail.movingBack,
+            movingBack: movingBack,
             reduceMotion: reduceMotion
         )
         chartArea(figures, monthsYear: monthsYear, width: width, height: chartHeight)
@@ -136,6 +140,15 @@ struct HomeScreen: View {
         .equatable()
     }
 
+    /// The last move went back: up the rail or the ruler, or towards January.
+    private var movingBack: Bool {
+        switch chart {
+        case .subs: rail.movingBack
+        case .category: cube.movingUp
+        case .months: months.movingBack
+        }
+    }
+
     private func loadFailure(_ error: String) -> some View {
         ContentUnavailableView {
             Label("Couldn’t open your library", systemImage: "exclamationmark.circle")
@@ -151,8 +164,9 @@ struct HomeScreen: View {
 
     #if DEBUG
     /// Launch arguments for checking a scrub state against the boards without a finger:
-    /// `-homeChart months -homeScrub 7` holds August; `-homeChart subs -homeScrub 13`
-    /// holds the bottom tick. Debug builds only.
+    /// `-homeChart months -homeScrub 7` holds August, `-homeChart subs -homeScrub 13` the
+    /// bottom tick, and `-homeChart category -homeScrub 2 -homePiece 0` the third slab up
+    /// with its first piece lit. Debug builds only.
     private func applyDebugPreset() async {
         guard model.isLoaded else { return }
         let defaults = UserDefaults.standard
@@ -163,13 +177,17 @@ struct HomeScreen: View {
         }
         guard defaults.object(forKey: "homeScrub") != nil else { return }
         let index = defaults.integer(forKey: "homeScrub")
-        if chart == .months {
+        let figures = memo.figures(model.ledger, month: pickedMonth)
+        switch chart {
+        case .months:
             selectMonth(min(11, max(0, index)))
-        } else {
-            let figures = memo.figures(model.ledger, month: pickedMonth)
-            let geometry = RailGeometry(clusters: figures.railClusters)
-            guard geometry.rest.indices.contains(index) else { return }
-            selectTick(index, figures: figures, geometry: geometry)
+        case .category:
+            selectCategory(index, piece: nil, figures: figures)
+            if defaults.object(forKey: "homePiece") != nil {
+                selectCategory(index, piece: defaults.integer(forKey: "homePiece"), figures: figures)
+            }
+        case .subs:
+            selectTick(index, figures: figures, geometry: RailGeometry(clusters: figures.railClusters))
         }
     }
     #endif
@@ -237,31 +255,27 @@ struct HomeScreen: View {
     }
 
     private func categoryChart(_ figures: HomeFigures) -> some View {
-        let geometry = RailGeometry(clusters: figures.railClusters)
-        let hot = rail.active.flatMap { figures.slabAndPiece(ofTick: $0) }
-        return ZStack {
+        ZStack {
             if figures.breakdown.slices.isEmpty {
                 emptyChart("Add a subscription to see where the money goes.")
             } else {
-                let count = figures.breakdown.slices.count
+                let slabs = memo.slabs(figures.breakdown)
+                let count = slabs.count
                 BuildStage(chart: .category, total: HomeBuild.categoryTotal(slabs: count), isOnScreen: isOnScreen, settles: settles) { build in
                     CubeChart(
-                        slabs: memo.slabs(figures.breakdown),
-                        hot: hot?.slab,
-                        piece: hot?.piece,
+                        slabs: slabs,
+                        hot: cube.slab,
+                        piece: cube.piece,
                         reduceMotion: reduceMotion,
                         build: build,
-                        onSelect: { slab, piece in
-                            guard let tick = figures.tick(slab: slab, piece: piece) else { return }
-                            selectTick(tick, figures: figures, geometry: geometry)
-                        },
+                        onSelect: { slab, piece in selectCategory(slab, piece: piece, figures: figures) },
                         onMiss: dismissSelection
                     )
                     .equatable()
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(cubeSummary(figures))
-                    railLayer(figures, geometry: geometry, strip: RailGeometry.cubeStrip, shareOfTotal: false, fade: (0..<count).map {
-                        // Each cluster of ticks comes in with its slab.
+                    rulerLayer(figures, fade: (0..<count).map {
+                        // Each slab's ticks come in with it.
                         build.progress(delay: HomeBuild.slabDelay($0), duration: HomeBuild.slabDuration)
                     })
                 }
@@ -294,7 +308,7 @@ struct HomeScreen: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("\(figures.activeCount) active subscriptions")
                 }
-                railLayer(figures, geometry: geometry, strip: RailGeometry.ringStrip, shareOfTotal: true)
+                railLayer(figures, geometry: geometry)
             }
         }
     }
@@ -310,10 +324,11 @@ struct HomeScreen: View {
 
     // MARK: Rail
 
-    private func railLayer(_ figures: HomeFigures, geometry: RailGeometry, strip: CGRect, shareOfTotal: Bool, fade: [Double] = []) -> some View {
+    private func railLayer(_ figures: HomeFigures, geometry: RailGeometry) -> some View {
         let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
+        let strip = RailGeometry.ringStrip
         return ZStack {
-            RailTicks(geometry: geometry, colors: colors, scrub: rail, fade: fade)
+            RailTicks(geometry: geometry, colors: colors, scrub: rail)
                 .equatable()
                 .accessibilityHidden(true)
             // Not `Color.clear`, which VoiceOver skips: the strip is the rail's element.
@@ -330,7 +345,7 @@ struct HomeScreen: View {
                 )
                 .accessibilityElement()
                 .accessibilityLabel("Subscriptions")
-                .accessibilityValue(railSpoken(figures, shareOfTotal: shareOfTotal))
+                .accessibilityValue(railSpoken(figures))
                 .accessibilityHint("Swipe up or down to step through your subscriptions.")
                 .accessibilityAdjustableAction { direction in
                     let step = direction == .increment ? 1 : -1
@@ -394,11 +409,90 @@ struct HomeScreen: View {
         return next
     }
 
-    /// The finger left the rail, lifted or cancelled: back to rest, whatever was picked
-    /// before the scrub. Taps and VoiceOver steps never put a finger down, so theirs stay.
+    /// The finger left the rail or the ruler, lifted or cancelled: back to rest, whatever
+    /// was picked before the scrub. Taps and VoiceOver steps never put a finger down, so
+    /// theirs stay.
     private func railReleased() {
-        guard rail.finger != nil else { return }
-        rail = ScrubState()
+        if rail.finger != nil { rail = ScrubState() }
+        if cube.finger != nil { cube = CubePick() }
+    }
+
+    // MARK: Ruler
+
+    private func rulerLayer(_ figures: HomeFigures, fade: [Double]) -> some View {
+        let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
+        let ruler = memo.ruler(figures.breakdown), strip = RulerGeometry.strip
+        let count = figures.breakdown.slices.count
+        return ZStack {
+            RulerTicks(ruler: ruler, colors: colors, pick: cube, fade: fade)
+                .equatable()
+                .accessibilityHidden(true)
+            // Not `Color.clear`, which VoiceOver skips: the strip is the ruler's element.
+            Rectangle()
+                .fill(Color.black.opacity(0.001))
+                .contentShape(Rectangle())
+                .frame(width: strip.width, height: strip.height)
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .updating($railTouching) { _, touching, _ in touching = true }
+                        .onChanged { value in
+                            rulerMoved(to: strip.minY + value.location.y, figures: figures, ruler: ruler)
+                        }
+                )
+                .accessibilityElement()
+                .accessibilityLabel("Categories")
+                .accessibilityValue(rulerSpoken(figures))
+                .accessibilityHint("Swipe up or down to step through your categories.")
+                .accessibilityAdjustableAction { direction in
+                    // Down the stack, as down the rail.
+                    let next = direction == .increment ? (cube.slab ?? count) - 1 : (cube.slab ?? -1) + 1
+                    selectCategory(min(count - 1, max(0, next)), piece: nil, figures: figures)
+                }
+                .accessibilityIdentifier("home-rail")
+                .position(x: strip.midX, y: strip.midY)
+        }
+        .onChange(of: railTouching) { _, touching in
+            if !touching { railReleased() }
+        }
+    }
+
+    /// The finger moved to `y` on the ruler: pick the category level with it, whole.
+    private func rulerMoved(to y: CGFloat, figures: HomeFigures, ruler: RulerGeometry) {
+        guard let slab = ruler.slab(at: y) else { return }
+        if cube.finger == nil { settles += 1 }
+        var next = picking(slab, in: cube, figures: figures)
+        next.piece = nil
+        next.finger = y
+        next.overshooting = RulerGeometry.overshoot(y) != 0
+        if next.overshooting, !cube.overshooting { haptics.edge() }
+        cube = next
+    }
+
+    /// A tap, or a VoiceOver step: the category, or with `piece` one piece of the open one,
+    /// which a second tap on it gives back to the category.
+    private func selectCategory(_ slab: Int, piece: Int?, figures: HomeFigures) {
+        guard figures.breakdown.slices.indices.contains(slab) else { return }
+        settles += 1
+        var next = picking(slab, in: cube, figures: figures)
+        next.finger = nil
+        next.overshooting = false
+        next.piece = nil
+        if let piece, cube.slab == slab {
+            haptics.tick()
+            next.piece = cube.piece == piece ? nil : piece
+        }
+        cube = next
+    }
+
+    /// `pick` with category `slab` picked, playing the haptic a new one calls for: medium,
+    /// by its share once one was picked before.
+    private func picking(_ slab: Int, in pick: CubePick, figures: HomeFigures) -> CubePick {
+        guard slab != pick.slab else { return pick }
+        if pick.slab == nil { haptics.lock() } else { haptics.cross(share: figures.breakdown.slices[slab].share) }
+        var next = pick
+        next.movingUp = pick.slab.map { slab > $0 } ?? false
+        next.slab = slab
+        return next
     }
 
     /// A tap outside the chart's marks: back to the average, as a release used to be.
@@ -406,8 +500,9 @@ struct HomeScreen: View {
     private func dismissSelection() {
         settles += 1
         let monthPicked = chart == .months && pickedMonth != nil
-        guard rail.isActive || months.isActive || monthPicked else { return }
+        guard rail.isActive || cube.slab != nil || months.isActive || monthPicked else { return }
         rail = ScrubState()
+        cube = CubePick()
         months = ScrubState()
         if chart == .months {
             pickedMonth = nil
@@ -574,8 +669,8 @@ struct HomeScreen: View {
 
     static let space = "home"
 
-    /// A sideways swipe on Home moves between Category, Months and Subs. It leaves
-    /// alone the drags that belong to a chart: the Months columns, and the rail.
+    /// A sideways swipe on Home moves between Subs, Category and Months. It leaves alone
+    /// the drags that belong to a chart: the rail, the ruler, and the Months columns.
     private var chartSwipe: some Gesture {
         DragGesture(minimumDistance: 16, coordinateSpace: .named(Self.space))
             .onChanged { value in
@@ -609,8 +704,8 @@ struct HomeScreen: View {
     }
 
     /// Whether a swipe starting at `point` (screen space) may page charts: not from what
-    /// the chart itself owns, the Months columns down through their footer or the rail's
-    /// strip, by the same hit tests their gestures use.
+    /// the chart itself owns, the Months columns down through their footer or the rail's or
+    /// the ruler's strip, by the same hit tests their gestures use.
     private func swipeAllowed(from point: CGPoint) -> Bool {
         let point = ChartSpace.point(at: point, in: chartFrame)
         switch chart {
@@ -619,7 +714,7 @@ struct HomeScreen: View {
             let year = memo.year(model.ledger, year: calendar.component(.year, from: figures.month))
             return MonthsGeometry.columnHit(x: point.x, y: point.y, tops: monthTops(figures, monthsYear: year)) == nil
         case .category:
-            return !RailGeometry.cubeStrip.contains(point)
+            return !RulerGeometry.strip.contains(point)
         case .subs:
             return !RailGeometry.ringStrip.contains(point)
         }
@@ -644,23 +739,24 @@ struct HomeScreen: View {
 
     private func readout(_ figures: HomeFigures, monthsYear: MonthsYear) -> ReadoutContent {
         let currency = figures.currency
-        if chart == .category, let tick = rail.active, figures.railItems.indices.contains(tick),
-           let place = figures.slabAndPiece(ofTick: tick) {
-            let slice = figures.breakdown.slices[place.slab]
-            let item = figures.railItems[tick]
-            let share = SharePercent.text(slice.share, locale: locale)
-            let month = HomeText.monthAbbreviation(figures.today, calendar: calendar, locale: locale)
+        if chart == .category, let slab = cube.slab, figures.breakdown.slices.indices.contains(slab) {
+            let slice = figures.breakdown.slices[slab]
+            let words = slice.line(piece: cube.piece, currency: currency, locale: locale)
+            var line = [ReadoutContent.Segment(text: words.name, color: PhoneDS.Palette.ink, yields: true)]
+            if !words.rest.isEmpty { line.append(.init(text: words.rest, color: PhoneDS.Palette.ink)) }
             return ReadoutContent(
-                label: .category(color: PhoneDS.category(slice.category.tint), name: slice.category.name, detail: "\(share) of \(month)"),
+                label: .plain(slice.category.name),
                 labelKey: "category-\(slice.id)",
+                category: .init(
+                    color: PhoneDS.category(slice.category.tint),
+                    name: slice.category.name,
+                    share: SharePercent.text(slice.share, locale: locale)
+                ),
                 amount: slice.monthly,
                 currency: currency,
-                line: [
-                    .init(text: "↳ \(item.name)", color: PhoneDS.Palette.ink, yields: true),
-                    .init(text: " · \(HomeText.amount(item.monthly, currency: currency, locale: locale))", color: PhoneDS.Palette.ink),
-                ],
-                lineKey: "item-\(item.id)",
-                accessibilityText: "\(slice.category.name), \(HomeText.spokenAmount(slice.monthly, currency: currency, locale: locale)) a month, \(SharePercent.text(slice.share, spoken: true, locale: locale)) of \(HomeText.monthName(figures.today, calendar: calendar, locale: locale)). \(item.name), \(HomeText.spokenAmount(item.monthly, currency: currency, locale: locale))."
+                line: line,
+                lineKey: "\(slice.id)-\(cube.piece ?? -1)",
+                accessibilityText: categorySpoken(figures) ?? ""
             )
         }
         if chart == .months, let index = months.active, monthsYear.columns.indices.contains(index) {
@@ -716,19 +812,34 @@ struct HomeScreen: View {
 
     // MARK: VoiceOver
 
-    /// "Fitness, Basic-Fit, 14,99 euros, 10% of November".
-    private func railSpoken(_ figures: HomeFigures, shareOfTotal: Bool) -> String {
+    /// "Basic-Fit, Fitness, 14,99 euros, 8% of total".
+    private func railSpoken(_ figures: HomeFigures) -> String {
         guard let tick = rail.active, figures.railItems.indices.contains(tick),
               let place = figures.slabAndPiece(ofTick: tick)
         else { return "\(figures.railItems.count) subscriptions, none selected" }
         let slice = figures.breakdown.slices[place.slab]
         let item = figures.railItems[tick]
         let amount = HomeText.spokenAmount(item.monthly, currency: figures.currency, locale: locale)
-        if shareOfTotal {
-            return "\(item.name), \(slice.category.name), \(amount), \(SharePercent.text(item.share, spoken: true, locale: locale)) of total"
+        return "\(item.name), \(slice.category.name), \(amount), \(SharePercent.text(item.share, spoken: true, locale: locale)) of total"
+    }
+
+    private func rulerSpoken(_ figures: HomeFigures) -> String {
+        let count = figures.breakdown.slices.count
+        return categorySpoken(figures) ?? "\(count) \(count == 1 ? "category" : "categories"), none selected"
+    }
+
+    /// "Utilities, 15,98 euros a month, 9% of total, 2 subscriptions", and the lit piece.
+    private func categorySpoken(_ figures: HomeFigures) -> String? {
+        guard let slab = cube.slab, figures.breakdown.slices.indices.contains(slab) else { return nil }
+        let slice = figures.breakdown.slices[slab], pieces = slice.pieces
+        func words(_ amount: Decimal) -> String { HomeText.spokenAmount(amount, currency: figures.currency, locale: locale) }
+        var text = "\(slice.category.name), \(words(slice.monthly)) a month, "
+            + "\(SharePercent.text(slice.share, spoken: true, locale: locale)) of total, "
+            + (slice.items.count == 1 ? slice.items[0].name : "\(slice.items.count) subscriptions")
+        if slice.items.count > 1, let piece = cube.piece, pieces.indices.contains(piece) {
+            text += ". \(pieces[piece].name ?? "\(pieces[piece].count) others"), \(words(pieces[piece].amount))"
         }
-        let month = HomeText.monthName(figures.today, calendar: calendar, locale: locale)
-        return "\(slice.category.name), \(item.name), \(amount), \(SharePercent.text(slice.share, spoken: true, locale: locale)) of \(month)"
+        return text
     }
 
     private func monthsSpoken(_ year: MonthsYear, figures: HomeFigures) -> String {
@@ -768,6 +879,8 @@ final class HomeMemo {
     private var cachedColumns: [MonthsChart.ColumnModel] = []
     private var slabKey: HomeBreakdown?
     private var cachedSlabs: [SlabModel] = []
+    private var rulerKey: HomeBreakdown?
+    private var cachedRuler: RulerGeometry?
     private var ringKey: HomeBreakdown?
     private var cachedRing: (items: [RingItemModel], categories: [RingCategoryModel]) = ([], [])
 
@@ -801,6 +914,14 @@ final class HomeMemo {
         slabKey = breakdown
         cachedSlabs = SlabModel.build(breakdown)
         return cachedSlabs
+    }
+
+    func ruler(_ breakdown: HomeBreakdown) -> RulerGeometry {
+        if rulerKey == breakdown, let cachedRuler { return cachedRuler }
+        rulerKey = breakdown
+        let ruler = CubeHitModel(drawn: slabs(breakdown).map { ($0.z0, $0.z1) }).ruler
+        cachedRuler = ruler
+        return ruler
     }
 
     func ring(_ figures: HomeFigures) -> (items: [RingItemModel], categories: [RingCategoryModel]) {

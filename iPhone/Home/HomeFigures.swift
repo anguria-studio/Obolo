@@ -73,16 +73,6 @@ struct HomeFigures {
         return (slab, piece)
     }
 
-    /// The rail tick of piece `piece` of slab `slab` (from the bottom); a slab alone
-    /// means its biggest subscription, the first piece.
-    func tick(slab: Int, piece: Int?) -> Int? {
-        guard breakdown.slices.indices.contains(slab) else { return nil }
-        let items = breakdown.slices[slab].items
-        let index = piece ?? 0
-        guard items.indices.contains(index) else { return nil }
-        return railItems.firstIndex { $0.id == items[index].id }
-    }
-
     /// The tick count of the month card's strip.
     static let cardTicks = 48
 
@@ -95,6 +85,42 @@ struct HomeFigures {
             owners += Array(repeating: payment, count: run)
         }
         return owners.isEmpty ? Array(repeating: nil, count: Self.cardTicks) : owners
+    }
+}
+
+/// One piece of an open slab: a subscription, or the rest of a crowded category.
+struct CategoryPiece: Equatable {
+    /// The subscription's name; `nil` for the rest.
+    let name: String?
+    /// How many subscriptions it stands for.
+    let count: Int
+    let amount: Decimal
+
+    /// The most a slab splits into.
+    static let most = 6
+}
+
+extension HomeBreakdown.Slice {
+    /// What the open slab splits into, biggest first: every subscription, or past six the
+    /// five biggest and one piece for the rest. They add up to the category.
+    var pieces: [CategoryPiece] {
+        func one(_ item: HomeBreakdown.Item) -> CategoryPiece { CategoryPiece(name: item.name, count: 1, amount: item.monthly) }
+        guard items.count > CategoryPiece.most else { return items.map(one) }
+        let first = items.prefix(CategoryPiece.most - 1), rest = items.dropFirst(CategoryPiece.most - 1)
+        return first.map(one) + [CategoryPiece(name: nil, count: rest.count, amount: rest.reduce(0) { $0 + $1.monthly })]
+    }
+
+    /// The readout's line for the category, or for the piece that is lit. The name gives
+    /// way when there is no room; what follows it does not.
+    func line(piece: Int?, currency: String, locale: Locale) -> (name: String, rest: String) {
+        let pieces = pieces
+        if let piece, pieces.indices.contains(piece) { return Self.line(pieces[piece], currency: currency, locale: locale) }
+        if let only = pieces.first, pieces.count == 1 { return Self.line(only, currency: currency, locale: locale) }
+        return ("\(items.count) subscriptions", "")
+    }
+
+    private static func line(_ piece: CategoryPiece, currency: String, locale: Locale) -> (name: String, rest: String) {
+        ("↳ \(piece.name ?? "\(piece.count) others")", " · \(HomeText.amount(piece.amount, currency: currency, locale: locale))")
     }
 }
 

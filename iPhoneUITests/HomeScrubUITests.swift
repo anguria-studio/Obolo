@@ -28,9 +28,9 @@ enum TestDay {
     }
 
     @MainActor
-    static func launch() -> XCUIApplication {
+    static func launch(_ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-today", text]
+        app.launchArguments = ["-today", text] + arguments
         app.launch()
         return app
     }
@@ -68,51 +68,95 @@ final class HomeScrubUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 3), .completed, "Readout: \(element.label)", file: file, line: line)
     }
 
+    /// Waits for the readout to have `text`.
+    private func expectReadout(_ app: XCUIApplication, contains text: String, file: StaticString = #filePath, line: UInt = #line) {
+        let element = app.descendants(matching: .any)["home-readout"]
+        let found = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", text), object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 3), .completed, "Readout: \(element.label)", file: file, line: line)
+    }
+
     /// Taps the month card: outside every chart.
     private func tapOutside(_ app: XCUIApplication) {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: 700)).tap()
     }
 
-    private func launch() -> XCUIApplication {
-        let app = TestDay.launch()
+    /// Home opens on Subs; `chart` opens it on another.
+    private func launch(_ chart: String? = nil, fixture: String? = nil) -> XCUIApplication {
+        let app = TestDay.launch((chart.map { ["-homeChart", $0] } ?? []) + (fixture.map { ["-fixture", $0] } ?? []))
         XCTAssertTrue(app.descendants(matching: .any)["home-readout"].waitForExistence(timeout: 10))
         expectReadout(app, startsWith: "Per month")
+        if chart != nil { XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected()) }
         return app
     }
 
-    func testCategoryTapsAndScrubs() {
+    func testSubsComesFirstAndSwipesFollowTheOrder() {
         let app = launch()
+        let names = ["Subscriptions", "Category", "Months"]
+        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.isSelected)
+        let places = names.map { app.buttons[$0].firstMatch.frame.midX }
+        XCTAssertEqual(places, places.sorted())
+        XCTAssertEqual(app.descendants(matching: .any)["home-rail"].value as? String, "14 subscriptions, none selected")
+        let readout = app.descendants(matching: .any)["home-readout"]
+        for name in names.dropFirst() {
+            readout.swipeLeft()
+            XCTAssertTrue(app.buttons[name].firstMatch.waitForSelected())
+        }
+        for name in names.dropLast().reversed() {
+            readout.swipeRight()
+            XCTAssertTrue(app.buttons[name].firstMatch.waitForSelected())
+        }
+    }
 
-        // VoiceOver reads the rail as one adjustable element.
+    func testCategoryTapsAndScrubs() {
+        let app = launch("category")
         let rail = app.descendants(matching: .any)["home-rail"]
-        XCTAssertTrue(rail.exists)
-        XCTAssertEqual(rail.label, "Subscriptions")
-        XCTAssertEqual(rail.value as? String, "14 subscriptions, none selected")
+        let none = "6 categories, none selected"
 
-        // A tap on the bottom slab picks AI tools and its biggest subscription.
+        // VoiceOver reads the ruler as one adjustable element.
+        XCTAssertEqual(rail.label, "Categories")
+        XCTAssertEqual(rail.value as? String, none)
+
+        // A tap on a slab picks the whole category, of the total, and lasts.
         point(app, x: 146, chartY: 254).tap()
         expectReadout(app, startsWith: "AI tools")
-        XCTAssertTrue(readout(app).contains("ChatGPT Plus"))
-
-        // A tap on the split slab's second piece picks Claude Max.
+        XCTAssertTrue(readout(app).contains("69% of total, 2 subscriptions"), readout(app))
         sleep(1)
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("AI tools") == true)
+        XCTAssertFalse(readout(app).contains("Claude Max"))
+
+        // A tap on an open piece lights it; a second gives the category back.
         point(app, x: 216, chartY: 295).tap()
+        expectReadout(app, contains: "Claude Max")
+        point(app, x: 216, chartY: 295).tap()
+        expectReadout(app, contains: "2 subscriptions")
+        XCTAssertFalse(readout(app).contains("Claude Max"))
+
+        // A lit piece goes when the category changes, and does not come back.
+        point(app, x: 216, chartY: 295).tap()
+        expectReadout(app, contains: "Claude Max")
+        point(app, x: 146, chartY: 168).tap()
+        expectReadout(app, startsWith: "Utilities")
+        point(app, x: 146, chartY: 254).tap()
         expectReadout(app, startsWith: "AI tools")
-        XCTAssertTrue(readout(app).contains("Claude Max"), readout(app))
+        XCTAssertFalse(readout(app).contains("Claude Max"))
 
-        // That tap is still there a moment later; taps last.
-        sleep(1)
-        XCTAssertTrue(readout(app).contains("Claude Max"), readout(app))
-
-        // A scrub down the rail, then lifted: back to rest, over the earlier tap.
-        point(app, x: 384, chartY: 144).press(
+        // A scrub on the ruler, from its left edge, then lifted: back to rest, over the tap
+        // and the piece lit before it.
+        point(app, x: 216, chartY: 295).tap()
+        point(app, x: 352, chartY: 230).press(
             forDuration: 0.1,
-            thenDragTo: point(app, x: 384, chartY: 279),
+            thenDragTo: point(app, x: 352, chartY: 100),
             withVelocity: .slow,
             thenHoldForDuration: Self.hold
         )
         expectReadout(app, startsWith: "Per month")
-        XCTAssertEqual(rail.value as? String, "14 subscriptions, none selected")
+        XCTAssertEqual(rail.value as? String, none)
+
+        // One past both ends is the same.
+        point(app, x: 380, chartY: 200).press(
+            forDuration: 0.1, thenDragTo: point(app, x: 380, chartY: 40), withVelocity: .slow, thenHoldForDuration: 0.5
+        )
+        XCTAssertEqual(rail.value as? String, none)
 
         // A tap outside dismisses a tapped slab.
         point(app, x: 146, chartY: 254).tap()
@@ -127,6 +171,34 @@ final class HomeScrubUITests: XCTestCase {
         expectReadout(app, startsWith: "Per month")
     }
 
+    /// The far end of an open slab's pieces can be tapped, up to the ruler's strip.
+    func testAnOpenSlabsLastPieceAndACrowdedCategory() {
+        let app = launch("category", fixture: "many")
+        // Streaming: eight subscriptions, the second slab up.
+        point(app, x: 146, chartY: 212).tap()
+        expectReadout(app, startsWith: "Streaming")
+        XCTAssertTrue(readout(app).contains("8 subscriptions"), readout(app))
+        sleep(1)
+        point(app, x: 338, chartY: 190).tap()
+        expectReadout(app, contains: "3 others")
+        point(app, x: 338, chartY: 190).tap()
+        expectReadout(app, contains: "8 subscriptions")
+        XCTAssertFalse(readout(app).contains("others"))
+    }
+
+    func testOneSubscriptionAndAnEmptyLibrary() {
+        let alone = launch("category", fixture: "single")
+        let rail = alone.descendants(matching: .any)["home-rail"]
+        XCTAssertEqual(rail.value as? String, "1 category, none selected")
+        point(alone, x: 146, chartY: 250).tap()
+        expectReadout(alone, startsWith: "Music")
+        XCTAssertTrue(readout(alone).contains("100% of total"), readout(alone))
+
+        let empty = launch("category", fixture: "empty")
+        XCTAssertFalse(empty.descendants(matching: .any)["home-rail"].exists)
+        XCTAssertTrue(empty.staticTexts["Add a subscription to see where the money goes."].exists)
+    }
+
     /// The sample's slabs, bottom to top, with the middle of each one's left face at
     /// x 146.
     private static let slabs: [(name: String, y: CGFloat)] = [
@@ -134,7 +206,7 @@ final class HomeScrubUITests: XCTestCase {
     ]
 
     func testEverySlabPicksItself() {
-        let app = launch()
+        let app = launch("category")
         // Nothing open.
         for slab in Self.slabs {
             point(app, x: 146, chartY: slab.y).tap()
@@ -153,7 +225,7 @@ final class HomeScrubUITests: XCTestCase {
     }
 
     func testEveryOtherSlabWithEachOneOpen() {
-        let app = launch()
+        let app = launch("category")
         for open in Self.slabs {
             for other in Self.slabs where other.name != open.name {
                 point(app, x: 146, chartY: open.y).tap()
@@ -168,7 +240,7 @@ final class HomeScrubUITests: XCTestCase {
 
     /// A finger that drifts picks where it went down.
     func testADriftingTapPicksWhereItWentDown() {
-        let app = launch()
+        let app = launch("category")
         for slab in Self.slabs where ["AI tools", "Software", "Cloud storage"].contains(slab.name) {
             for drift in [12, 18] as [CGFloat] {
                 for (dx, dy) in [(drift, 0), (-drift, 0), (0, drift), (0, -drift)] {
@@ -189,7 +261,7 @@ final class HomeScrubUITests: XCTestCase {
     /// A long press is not a tap, and a swipe pages without picking; neither leaves a
     /// start behind for the next tap.
     func testHoldsAndSwipesOnTheCubePickNothing() {
-        let app = launch()
+        let app = launch("category")
         point(app, x: 146, chartY: 148).press(forDuration: 0.5)
         expectReadout(app, startsWith: "Software")
         tapOutside(app)
@@ -254,8 +326,8 @@ final class HomeScrubUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.isSelected)
 
         // A swipe from the ring's right edge changes chart.
-        swipe(app, fromX: 325, toX: 398, chartY: 190)
-        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        swipe(app, fromX: 325, toX: 90, chartY: 190)
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
     }
 
     func testMonthsTapsScrubsAndPaging() {
@@ -324,27 +396,27 @@ final class HomeScrubUITests: XCTestCase {
     func testMonthsEmptySpaceSwipesBetweenCharts() {
         let app = launch()
         let readout = app.descendants(matching: .any)["home-readout"]
-        readout.swipeLeft()
+        app.buttons["Months"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
         sleep(1)
 
-        // From above the bars, a fast swipe moves on to Subs, in the same year.
-        swipe(app, fromX: 300, toX: 80, chartY: 40)
-        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.waitForSelected())
-        readout.swipeRight()
+        // From above the bars, a fast swipe goes back to Category, in the same year.
+        swipe(app, fromX: 80, toX: 300, chartY: 40)
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+        readout.swipeLeft()
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
         sleep(1)
         XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("\(TestDay.year)"))
 
-        // From just above a short bar too: November's, beside August's tall one.
-        swipe(app, fromX: 344, toX: 120, chartY: 150)
-        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.waitForSelected())
-        readout.swipeRight()
+        // From just above a short bar too: January's.
+        swipe(app, fromX: 64, toX: 290, chartY: 150)
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+        readout.swipeLeft()
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
         sleep(1)
 
         // From a column, the same drag scrubs instead and stays on Months.
-        point(app, x: 344, chartY: 250).press(
+        point(app, x: 64, chartY: 250).press(
             forDuration: 0.1,
             thenDragTo: point(app, x: 204, chartY: 250),
             withVelocity: .slow,
@@ -369,7 +441,7 @@ final class HomeScrubUITests: XCTestCase {
     }
 
     func testPillOnCategoryMovesOnlyTheCard() {
-        let app = launch()
+        let app = launch("category")
 
         // On Category the pill moves the card; the readout stays the average.
         pickFromPill(app, TestDay.full(7))
@@ -388,7 +460,7 @@ final class HomeScrubUITests: XCTestCase {
     }
 
     func testMonthPanel() {
-        let app = launch()
+        let app = launch("category")
         let panel = app.descendants(matching: .any)["month-panel"]
         let year = app.descendants(matching: .any)["month-panel-year"]
         let pill = app.descendants(matching: .any)["home-month"].firstMatch
@@ -497,12 +569,6 @@ final class HomeScrubUITests: XCTestCase {
         let app = launch()
         let readout = app.descendants(matching: .any)["home-readout"]
 
-        // A swipe left on the readout moves to Months, then to Subs.
-        readout.swipeLeft()
-        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
-        readout.swipeLeft()
-        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.waitForSelected())
-
         // A tap on the ring's big segment (ChatGPT Plus, at nine o'clock) selects it.
         sleep(1)
         point(app, x: 80, chartY: 186).tap()
@@ -526,23 +592,19 @@ final class HomeScrubUITests: XCTestCase {
         point(app, x: 201, chartY: 186).tap()
         XCTAssertEqual(rail.value as? String, "14 subscriptions, none selected")
 
-        // A swipe right goes back; switching chart clears any selection.
+        // A swipe goes on to Category; switching chart clears any selection.
         point(app, x: 80, chartY: 186).tap()
-        readout.swipeRight()
-        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        readout.swipeLeft()
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
         expectReadout(app, startsWith: "Per month")
 
         // On Category, a swipe across the cube pages too.
-        readout.swipeRight()
-        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
         sleep(1)
-        point(app, x: 260, chartY: 120).press(
-            forDuration: 0.05,
-            thenDragTo: point(app, x: 60, chartY: 130),
-            withVelocity: .fast,
-            thenHoldForDuration: 0
-        )
+        swipe(app, fromX: 260, toX: 60, chartY: 120)
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        app.buttons["Subscriptions"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.waitForSelected())
+        XCTAssertEqual(rail.value as? String, "14 subscriptions, none selected")
     }
 }
 

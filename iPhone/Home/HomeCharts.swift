@@ -109,7 +109,7 @@ struct SlabModel: Equatable {
     static func build(_ breakdown: HomeBreakdown) -> [SlabModel] {
         let amounts = breakdown.slices.map { NSDecimalNumber(decimal: $0.monthly).doubleValue }
         return zip(breakdown.slices, CubeGeometry.slabs(amounts)).map { slice, z in
-            let widths = CubeGeometry.pieces(slice.items.map { NSDecimalNumber(decimal: $0.monthly).doubleValue })
+            let widths = CubeGeometry.pieces(slice.pieces.map { NSDecimalNumber(decimal: $0.amount).doubleValue })
             return SlabModel(
                 color: PhoneDS.category(slice.category.tint),
                 z0: z.z0,
@@ -120,12 +120,12 @@ struct SlabModel: Equatable {
     }
 }
 
-/// The isometric category stack on its floor grid. The touched slab slides out 24 pt
-/// and splits into its subscriptions; the others fade to 28%. Tapping a slab picks
-/// its category; tapping a piece of the split slab picks that subscription.
+/// The isometric category stack on its floor grid. The picked slab slides out 24 pt and
+/// splits into its subscriptions (six pieces at most); the others fade to 28%. Tapping a
+/// slab picks its category; tapping a piece of the split slab lights that piece.
 struct CubeChart: View, Equatable {
     let slabs: [SlabModel]
-    /// The touched slab (from the bottom) and its selected piece.
+    /// The picked slab (from the bottom) and its lit piece; `nil` is the whole category.
     let hot: Int?
     let piece: Int?
     let reduceMotion: Bool
@@ -207,21 +207,26 @@ struct CubeChart: View, Equatable {
 /// turns the number round, from where it is and at the speed it has.
 private struct SlabView: View {
     let model: SlabModel
-    /// The picked piece while open.
+    /// The lit piece while open; `nil` is the whole category.
     let piece: Int?
     let isOpen: Bool
     let reduceMotion: Bool
-    /// The piece last picked, which stays lit while the slab closes: dropping the
-    /// highlight first would dim the slab and then brighten it again.
+    /// How it was lit when it was last open, which it keeps while it closes: changing
+    /// that first would dim the slab and then brighten it again.
     @State private var held: Int?
 
     var body: some View {
-        SlabDrawing(openness: isOpen ? 1 : 0, model: model, piece: piece ?? held, moves: !reduceMotion)
+        SlabDrawing(openness: isOpen ? 1 : 0, model: model, piece: isOpen ? piece : held, moves: !reduceMotion)
             // No bounce: the slab never passes its place in the stack.
             .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: isOpen ? 0.5 : 0.45, bounce: 0), value: isOpen)
-            .onChange(of: piece, initial: true) { _, new in
-                if let new { held = new }
+            .onChange(of: Pick(isOpen: isOpen, piece: piece), initial: true) { _, new in
+                if new.isOpen { held = new.piece }
             }
+    }
+
+    private struct Pick: Equatable {
+        let isOpen: Bool
+        let piece: Int?
     }
 }
 
@@ -252,12 +257,12 @@ private struct SlabDrawing: View, Animatable {
             ZStack {
                 ForEach(0..<count, id: \.self) { k in
                     PieceDrawing(
-                        lit: piece == k ? 1 : 0,
+                        own: .init(CubeGeometry.pieceOpacity(index: k, lit: piece)),
                         model: model,
                         index: k,
                         parts: pose.parts
                     )
-                    .animation(.easeOut(duration: 0.14), value: piece == k)
+                    .animation(.easeOut(duration: 0.14), value: piece)
                     .offset(CubeGeometry.alongU(
                         moves ? CubeGeometry.pull * pose.out + CubeGeometry.spread(index: k, count: count) * pose.split : 0
                     ))
@@ -276,22 +281,30 @@ private struct SlabDrawing: View, Animatable {
 /// One piece of an open slab. At `parts` 0 its faces have the whole slab's opacity and
 /// the walls and edges between pieces are gone; at 1 it is a separate block.
 private struct PieceDrawing: View, Animatable {
-    /// 1 when picked, 0 when not; cross-fades as the pick moves.
-    var lit: Double
+    /// Its faces' own opacities, which cross-fade as pieces are lit.
+    var own: Faces
     let model: SlabModel
     let index: Int
     let parts: Double
 
-    nonisolated var animatableData: Double {
-        get { lit }
-        set { lit = newValue }
+    struct Faces {
+        var right: Double
+        var left: Double
+        var top: Double
+
+        init(_ opacities: CubeGeometry.Opacities) { (right, left, top) = opacities }
+    }
+
+    nonisolated var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
+        get { AnimatablePair(AnimatablePair(own.right, own.left), own.top) }
+        set { own = Faces((newValue.first.first, newValue.first.second, newValue.second)) }
     }
 
     var body: some View {
         let shape = model.pieces[index]
         let faces = CubeGeometry.faces(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1)
         let isFirst = index == 0, isLast = index == model.pieces.count - 1
-        let opacity = CubeGeometry.pieceOpacity(lit: lit, parts: parts)
+        let opacity = CubeGeometry.pieceOpacity((own.right, own.left, own.top), parts: parts)
         let edges = CubeGeometry.pieceEdges(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1, isFirst: isFirst, isLast: isLast)
         ZStack {
             ChartPolygon(points: faces.right).fill(model.color.opacity(isLast ? opacity.right : opacity.right * parts))
@@ -311,8 +324,6 @@ struct RailTicks: View, Equatable {
     /// Each cluster's colour, by cluster index.
     let colors: [Color]
     let scrub: ScrubState
-    /// How far each cluster has faded in during the launch build; empty for all of it.
-    var fade: [Double] = []
 
     var body: some View {
         // Under the thumb while it is down; around the picked tick once it lifts.
@@ -331,12 +342,62 @@ struct RailTicks: View, Equatable {
                     .fill(color.opacity(opacity))
                     .frame(width: length, height: thickness)
                     .position(x: RailGeometry.x - length / 2, y: ys[tick])
-                    .opacity(fade.indices.contains(cluster) ? fade[cluster] : 1)
             }
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         // Following the thumb: a quick spring. Letting go: back to grey together, 0.38 s.
         .animation(scrub.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0), value: scrub)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Ruler
+
+/// What is picked on Category: a whole category, or one piece of it.
+struct CubePick: Equatable {
+    /// The finger on the ruler, in chart space; `nil` at rest, and for a tap.
+    var finger: CGFloat?
+    /// The picked category's slab, counted from the bottom.
+    var slab: Int?
+    /// The lit piece of the open slab; `nil` is the whole category.
+    var piece: Int?
+    /// The last pick moved up the stack.
+    var movingUp = false
+    /// The finger is past either end.
+    var overshooting = false
+}
+
+/// Category's ruler: a run of ticks beside each slab, in its colour. The picked
+/// category's swell; the others go grey.
+struct RulerTicks: View, Equatable {
+    let ruler: RulerGeometry
+    /// Each slab's colour, from the bottom.
+    let colors: [Color]
+    let pick: CubePick
+    /// How far each slab's ticks have faded in during the launch build; empty for all.
+    var fade: [Double] = []
+
+    var body: some View {
+        let lean = pick.finger.map { RulerGeometry.overshoot($0) * RailGeometry.rubberBand } ?? 0
+        ZStack {
+            ForEach(ruler.ticks.indices, id: \.self) { index in
+                let tick = ruler.ticks[index]
+                let isPicked = pick.slab == tick.slab
+                let isGrey = pick.slab != nil && !isPicked
+                let length = isPicked
+                    ? RulerGeometry.pickedLength(tick, spacing: ruler.spacing(slab: tick.slab), lean: lean) : RulerGeometry.length
+                let thickness = isPicked ? RulerGeometry.pickedThickness : RulerGeometry.thickness
+                Capsule()
+                    .fill(isGrey ? PhoneDS.Palette.lineStrong : colors[tick.slab])
+                    .opacity(isGrey ? RulerGeometry.dimOpacity : isPicked ? 1 : RulerGeometry.opacity)
+                    // Round caps, outside the length.
+                    .frame(width: length + thickness, height: thickness)
+                    .position(x: RulerGeometry.x - length / 2, y: tick.y)
+                    .opacity(fade.indices.contains(tick.slab) ? fade[tick.slab] : 1)
+            }
+        }
+        .frame(width: ChartSpace.width, height: ChartSpace.height)
+        .animation(pick.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0), value: pick)
         .allowsHitTesting(false)
     }
 }

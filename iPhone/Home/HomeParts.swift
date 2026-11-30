@@ -8,8 +8,6 @@ struct ReadoutContent: Equatable {
     enum Label: Equatable {
         /// "PER MONTH · AVERAGE".
         case plain(String)
-        /// "● FITNESS · 10% OF NOV": dot and name in ink, the rest muted.
-        case category(color: Color, name: String, detail: String)
         /// "AUGUST 2026 · 7 PAYMENTS": the month in ink, the rest muted.
         case month(name: String, detail: String)
     }
@@ -24,9 +22,18 @@ struct ReadoutContent: Equatable {
         var yields = false
     }
 
+    /// A picked category: its name, its amount beside its share, and one line.
+    struct Category: Equatable {
+        let color: Color
+        let name: String
+        let share: String
+    }
+
     let label: Label
     /// Identifies the label for its cross-fade.
     let labelKey: String
+    /// Set for a picked category, which has a layout of its own.
+    var category: Category?
     let amount: Decimal
     let currency: String
     let line: [Segment]
@@ -37,9 +44,10 @@ struct ReadoutContent: Equatable {
 
 /// The label, the big number with its smaller currency symbol, and the line under it.
 ///
-/// The number rolls digit by digit in the scrub direction (0.22 s); the label and the
-/// line cross-fade on fixed baselines, at a fixed size. With Reduce Motion everything
-/// cross-fades.
+/// The number rolls digit by digit in the scrub direction (0.22 s), a category's share
+/// with it; the label and the line cross-fade on fixed baselines, at a fixed size. A
+/// picked category has its own layout of the same height, and the two cross-fade in
+/// place. With Reduce Motion everything cross-fades.
 struct Readout: View {
     let content: ReadoutContent
     /// The scrub moved up the rail (or back along the months).
@@ -48,6 +56,25 @@ struct Readout: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let category = content.category {
+                categoryRows(category).transition(.opacity)
+            } else {
+                standardRows.transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: content.category != nil)
+        .padding(.top, 18)
+        .padding(.horizontal, 4)
+        .frame(height: 128, alignment: .top)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(content.accessibilityText)
+        .accessibilityAddTraits(.updatesFrequently)
+        .accessibilityIdentifier("home-readout")
+    }
+
+    private var standardRows: some View {
         VStack(alignment: .leading, spacing: 0) {
             baseline(PhoneDS.font(.monoMedium, 12), height: 16) {
                 label
@@ -60,24 +87,107 @@ struct Readout: View {
                 .frame(height: 64, alignment: .leading)
                 .padding(.top, 6)
 
-            // Cross-fades in place: it changes on every tick of a scrub, so it must not
-            // move.
-            baseline(PhoneDS.font(.mono, 13), height: 20) {
-                line
-                    .id(content.lineKey)
-                    .transition(.opacity)
-            }
-            .padding(.top, 2)
-            .animation(.easeOut(duration: 0.12), value: content.lineKey)
+            lineRow()
         }
-        .padding(.top, 18)
-        .padding(.horizontal, 4)
-        .frame(height: 128, alignment: .top)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(content.accessibilityText)
-        .accessibilityAddTraits(.updatesFrequently)
-        .accessibilityIdentifier("home-readout")
+    }
+
+    /// The category's name; its amount, and its share on the same baseline at the right;
+    /// then one line, with what the share is of.
+    private func categoryRows(_ category: ReadoutContent.Category) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            baseline(PhoneDS.font(.sansMedium, 22), height: 28) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(category.color)
+                        .frame(width: 12, height: 12)
+                        // Centred on the capitals.
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                    Text(category.name)
+                        .font(PhoneDS.font(.sansMedium, 22))
+                        .tracking(-0.22)
+                        .foregroundStyle(PhoneDS.Palette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .id(content.labelKey)
+                .transition(.opacity)
+            }
+            .animation(.easeOut(duration: 0.15), value: content.labelKey)
+
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                // It shrinks before it gives way; the share never does either.
+                Text(categoryAmount)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .contentTransition(roll)
+                    .animation(rolling, value: content.amount)
+                Spacer(minLength: 12)
+                Text(category.share)
+                    .font(PhoneDS.font(.sans, 48))
+                    .tracking(-1.2)
+                    .monospacedDigit()
+                    .foregroundStyle(category.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .contentTransition(roll)
+                    .animation(rolling, value: category.share)
+                    .animation(.easeOut(duration: 0.15), value: category.color)
+            }
+            // Its own height, then the row's: proposed 52 pt, the amount would shrink to it.
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(height: 52)
+            .padding(.top, 4)
+
+            lineRow(trailing: "of total")
+        }
+    }
+
+    /// "15,98" with its symbol smaller, as one text so that they shrink together.
+    private var categoryAmount: AttributedString {
+        let parts = HomeText.split(HomeText.amount(content.amount, currency: content.currency, locale: locale))
+        func piece(_ text: String, size: CGFloat, color: Color, gap: CGFloat = 0) -> AttributedString {
+            var result = AttributedString(text)
+            result.font = PhoneDS.font(.sans, size)
+            result.foregroundColor = color
+            result.kern = -0.025 * size
+            if gap > 0, let last = result.characters.indices.last { result[last...].kern = gap }
+            return result
+        }
+        var text = AttributedString()
+        if !parts.prefix.isEmpty { text += piece(parts.prefix, size: 24, color: PhoneDS.Palette.inkMuted, gap: 8) }
+        text += piece(parts.number, size: 48, color: PhoneDS.Palette.ink, gap: parts.suffix.isEmpty ? 0 : 8)
+        if !parts.suffix.isEmpty { text += piece(parts.suffix, size: 24, color: PhoneDS.Palette.inkMuted) }
+        return text
+    }
+
+    private var roll: ContentTransition { reduceMotion ? .opacity : .numericText(countsDown: !movingBack) }
+    private var rolling: Animation { reduceMotion ? .easeOut(duration: 0.15) : .glide(0.22) }
+
+    /// Cross-fades in place: it changes on every step of a scrub, so it must not move. What
+    /// `trailing` says at its far end does not change, so it does not fade.
+    private func lineRow(trailing: String? = nil) -> some View {
+        baseline(PhoneDS.font(.mono, 13), height: 20) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                    line
+                        .id(content.lineKey)
+                        .transition(.opacity)
+                }
+                if let trailing {
+                    Spacer(minLength: 12)
+                    Text(trailing)
+                        .font(PhoneDS.font(.mono, 13))
+                        .tracking(0.26)
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .fixedSize()
+                        .layoutPriority(1)
+                }
+            }
+        }
+        .padding(.top, 2)
+        .animation(.easeOut(duration: 0.12), value: content.lineKey)
     }
 
     /// A row whose text always sits on the same baseline, set by its own font alone: a
@@ -98,13 +208,6 @@ struct Readout: View {
         switch content.label {
         case .plain(let text):
             Text(text).phoneLabel()
-        case .category(let color, let name, let detail):
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 8, height: 8)
-                Text(name).phoneLabel(color: PhoneDS.Palette.ink)
-                Text("· \(detail)").phoneLabel()
-            }
-            .lineLimit(1)
         case .month(let name, let detail):
             HStack(spacing: 8) {
                 Text(name).phoneLabel(color: PhoneDS.Palette.ink)
@@ -125,8 +228,8 @@ struct Readout: View {
                 .foregroundStyle(PhoneDS.Palette.ink)
                 .lineLimit(1)
                 .fixedSize()
-                .contentTransition(reduceMotion ? .opacity : .numericText(countsDown: !movingBack))
-                .animation(reduceMotion ? .easeOut(duration: 0.15) : .glide(0.22), value: content.amount)
+                .contentTransition(roll)
+                .animation(rolling, value: content.amount)
             if !parts.suffix.isEmpty { symbol(parts.suffix) }
         }
     }
@@ -158,7 +261,7 @@ struct Readout: View {
 // MARK: - Segmented control
 
 enum HomeChart: String, CaseIterable, Identifiable {
-    case category, months, subs
+    case subs, category, months
 
     var id: String { rawValue }
 
@@ -179,7 +282,7 @@ enum HomeChart: String, CaseIterable, Identifiable {
     }
 }
 
-/// CATEGORY | MONTHS | SUBS: a pill-shaped switch, mono 11 pt.
+/// SUBS | CATEGORY | MONTHS: a pill-shaped switch, mono 11 pt.
 struct ChartSwitch: View {
     let selection: HomeChart
     let onSelect: (HomeChart) -> Void

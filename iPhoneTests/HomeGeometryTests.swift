@@ -106,17 +106,21 @@ struct HomeGeometryTests {
         #expect(CubeGeometry.spread(index: 0, count: 3) == -9)
         #expect(CubeGeometry.spread(index: 2, count: 3) == 9)
         #expect(CubeGeometry.spread(index: 0, count: 1) == 0)
-        let crowded = CubeGeometry.spread(index: 20, count: 21) - CubeGeometry.spread(index: 0, count: 21)
-        #expect(crowded <= CubeGeometry.maximumSpread + 0.001)
+        // Six pieces: 36 pt in all, 7.2 each. They end clear of the ruler's strip.
+        #expect(abs(CubeGeometry.spread(index: 5, count: 6) - CubeGeometry.spread(index: 0, count: 6) - 36) < 0.001)
+        for count in 1...6 {
+            let gaps = (1..<max(2, count)).map { CubeGeometry.spread(index: $0, count: count) - CubeGeometry.spread(index: $0 - 1, count: count) }
+            if count > 1 { #expect(gaps.allSatisfy { abs($0 - min(9, 36 / CGFloat(count - 1))) < 0.001 }) }
+            let end = CubeGeometry.side + CubeGeometry.pull + CubeGeometry.spread(index: count - 1, count: count)
+            #expect(CubeGeometry.iso(end, 0, 100).x < RulerGeometry.strip.minX)
+        }
     }
 
-    @Test("Each chart's rail strip: 84 pt beside the cube, and clear of the ring on Subs")
+    @Test("Each chart's strip: past the ring on Subs, along the cube's height on Category")
     func railStrips() {
-        let cube = RailGeometry.cubeStrip, ring = RailGeometry.ringStrip
-        #expect(cube == CGRect(x: 318, y: 120, width: 84, height: 236))
-        // The same height, to the same screen edge, and still wide enough for a finger.
-        #expect(ring.minY == cube.minY && ring.maxY == cube.maxY && ring.maxX == cube.maxX)
-        #expect(ring.minX == 350)
+        let cube = RulerGeometry.strip, ring = RailGeometry.ringStrip
+        #expect(cube == CGRect(x: 350, y: 54, width: 52, height: 244))
+        #expect(ring == CGRect(x: 350, y: 120, width: 52, height: 236))
         #expect(ring.width >= 44)
         // The longest tick starts inside it.
         #expect(RailGeometry.x - RailGeometry.length(tick: 0, around: 0) >= ring.minX)
@@ -204,9 +208,10 @@ struct HomeGeometryTests {
         #expect(middle == CGPoint(x: 201, y: 177))
         let rail = ChartSpace.point(at: CGPoint(x: frame.midX + (384 - 201) * scale, y: frame.midY), in: frame)
         #expect(abs(rail.x - 384) < 0.001)
-        #expect(RailGeometry.cubeStrip.contains(rail))
-        // Above the rail's strip the swipe between charts has it.
-        #expect(!RailGeometry.cubeStrip.contains(CGPoint(x: 384, y: 60)))
+        #expect(RulerGeometry.strip.contains(rail))
+        // Above the strips the swipe between charts has it.
+        #expect(!RailGeometry.ringStrip.contains(CGPoint(x: 384, y: 60)))
+        #expect(!RulerGeometry.strip.contains(CGPoint(x: 384, y: 40)))
     }
 
     @Test("A slab slides then splits, and retraces it closing with no step or overshoot")
@@ -231,18 +236,21 @@ struct HomeGeometryTests {
 
     @Test("Closing fades each piece straight to the whole slab: no brightness pulse")
     func pieceOpacity() {
-        for lit in [0.0, 1.0] {
-            let whole = CubeGeometry.pieceOpacity(lit: lit, parts: 0)
+        for own in [CubeGeometry.openOpacity, CubeGeometry.litOpacity, CubeGeometry.dimOpacity] {
+            let whole = CubeGeometry.pieceOpacity(own, parts: 0)
             #expect(abs(whole.right - CubeGeometry.wholeOpacity.right) < 0.000_1)
             #expect(abs(whole.left - CubeGeometry.wholeOpacity.left) < 0.000_1)
             #expect(abs(whole.top - CubeGeometry.wholeOpacity.top) < 0.000_1)
-            let tops = (0...50).map { CubeGeometry.pieceOpacity(lit: lit, parts: 1 - Double($0) / 50).top }
+            let tops = (0...50).map { CubeGeometry.pieceOpacity(own, parts: 1 - Double($0) / 50).top }
             let falling = zip(tops, tops.dropFirst()).allSatisfy { $0 >= $1 }
             let rising = zip(tops, tops.dropFirst()).allSatisfy { $0 <= $1 }
             #expect(falling || rising)
+            #expect(abs(CubeGeometry.pieceOpacity(own, parts: 1).left - own.left) < 0.000_1)
         }
-        #expect(abs(CubeGeometry.pieceOpacity(lit: 1, parts: 1).right - 0.85) < 0.000_1)
-        #expect(abs(CubeGeometry.pieceOpacity(lit: 0, parts: 1).left - 0.16) < 0.000_1)
+        // A whole category is lit the same; one piece stands out from the others.
+        #expect((0..<6).allSatisfy { CubeGeometry.pieceOpacity(index: $0, lit: nil) == (0.52, 0.34, 0.44) })
+        #expect(CubeGeometry.pieceOpacity(index: 2, lit: 2) == (0.85, 0.62, 0.72))
+        #expect(CubeGeometry.pieceOpacity(index: 1, lit: 2) == (0.3, 0.16, 0.24))
     }
 
     @Test("A split slab's outline edges are the whole slab's; the rest fade")

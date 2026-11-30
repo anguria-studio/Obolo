@@ -70,6 +70,9 @@ struct CubeHitModel: Equatable {
         }
     }
 
+    /// The ruler beside the cube, whose finger picks by the same bands.
+    var ruler: RulerGeometry { RulerGeometry(slabs: drawn, bands: bands) }
+
     static func == (lhs: CubeHitModel, rhs: CubeHitModel) -> Bool {
         func same(_ a: [(z0: CGFloat, z1: CGFloat)], _ b: [(z0: CGFloat, z1: CGFloat)]) -> Bool {
             a.count == b.count && zip(a, b).allSatisfy { $0.z0 == $1.z0 && $0.z1 == $1.z1 }
@@ -82,7 +85,7 @@ struct CubeHitModel: Equatable {
 
     /// What a tap at `point` (chart space) picks; `nil` is outside the cube.
     func hit(_ point: CGPoint) -> CubeHit? {
-        guard !drawn.isEmpty, !RailGeometry.cubeStrip.contains(point) else { return nil }
+        guard !drawn.isEmpty, !RulerGeometry.strip.contains(point) else { return nil }
         // The open slab's pieces, wherever nothing closed is drawn in front of them.
         if let open, let piece = piece(at: point),
            !drawn.indices.contains(where: { $0 > open && silhouette($0, contains: point) }) {

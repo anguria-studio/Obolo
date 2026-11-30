@@ -35,19 +35,16 @@ struct RailGeometry: Equatable {
     static let bottom: CGFloat = 332
     /// Where the ticks end, on the right.
     static let x: CGFloat = 384
-    /// The touch strip: 84 pt wide beside the cube, reaching 24 pt past either end of the
-    /// rail.
-    static let touchWidth: CGFloat = 84
+    /// How far the touch strip reaches past either end of the rail.
     static let touchOverhang: CGFloat = 24
-    /// The rail's touch strip beside the cube, in chart space: what the rail owns, and
+    /// Where a rail's touch strip starts: just past the ring's edge, a grown segment and
+    /// its outline included, so the whole ring can be tapped. It clears the cube's open
+    /// pieces as well, so both charts use it.
+    static var touchX: CGFloat { RingGeometry.centre.x + RingGeometry.pickedOuter + 1 }
+    /// The rail's touch strip beside the ring, in chart space: what the rail owns, and
     /// swipes between charts leave alone.
-    static var cubeStrip: CGRect { strip(from: ChartSpace.width - touchWidth) }
-    /// Beside the ring it starts just past the ring's edge, a grown segment and its
-    /// outline included, so the whole ring can be tapped.
-    static var ringStrip: CGRect { strip(from: RingGeometry.centre.x + RingGeometry.pickedOuter + 1) }
-
-    private static func strip(from x: CGFloat) -> CGRect {
-        CGRect(x: x, y: top - touchOverhang, width: ChartSpace.width - x, height: bottom - top + 2 * touchOverhang)
+    static var ringStrip: CGRect {
+        CGRect(x: touchX, y: top - touchOverhang, width: ChartSpace.width - touchX, height: bottom - top + 2 * touchOverhang)
     }
     /// How far the fisheye follows a thumb past either end (×0.3 of the overshoot).
     static let rubberBand: CGFloat = 0.3
@@ -160,8 +157,9 @@ enum CubeGeometry {
     static let pieceGap: CGFloat = 9
     /// The narrowest a piece gets before the pieces are scaled back to the slab's width.
     static let minimumPiece: CGFloat = 22
-    /// The most a split slab may spread, so a crowded category stays on screen.
-    static let maximumSpread: CGFloat = 72
+    /// The most a split slab may spread, so that its pieces stay clear of the ruler's
+    /// touch strip.
+    static let maximumSpread: CGFloat = 36
     /// The floor grid reaches this far past the footprint, with 6 lines a side.
     static let floorOverhang: CGFloat = 18
     static let floorLines = 6
@@ -207,7 +205,7 @@ enum CubeGeometry {
     }
 
     /// How far piece `index` of `count` moves along u when the slab splits: the pieces
-    /// part around the slab's middle, 9 pt apart.
+    /// part around the slab's middle, 9 pt apart at most.
     static func spread(index: Int, count: Int) -> CGFloat {
         guard count > 1 else { return 0 }
         let gap = min(pieceGap, maximumSpread / CGFloat(count - 1))
@@ -229,21 +227,22 @@ enum CubeGeometry {
     typealias Opacities = (right: Double, left: Double, top: Double)
     /// A slab's faces, closed.
     static let wholeOpacity: Opacities = (0.38, 0.2, 0.3)
-    /// A piece's faces when picked, and when not.
+    /// An open slab's pieces, picked as a whole.
+    static let openOpacity: Opacities = (0.52, 0.34, 0.44)
+    /// With one piece lit: that piece, and the others.
     static let litOpacity: Opacities = (0.85, 0.62, 0.72)
     static let dimOpacity: Opacities = (0.3, 0.16, 0.24)
 
-    /// A piece's faces: between dim and picked by `lit`, and from the whole slab's (at
-    /// `parts` 0) to its own (at 1).
-    static func pieceOpacity(lit: Double, parts: Double) -> Opacities {
-        func mix(_ whole: Double, _ dim: Double, _ lit0: Double) -> Double {
-            let own = dim + (lit0 - dim) * lit
-            return whole + (own - whole) * parts
-        }
+    /// The opacity piece `index` of an open slab is given, with piece `lit` lit, if any.
+    static func pieceOpacity(index: Int, lit: Int?) -> Opacities {
+        lit.map { $0 == index ? litOpacity : dimOpacity } ?? openOpacity
+    }
+
+    /// A piece's faces on their way from the whole slab's (at `parts` 0) to its own.
+    static func pieceOpacity(_ own: Opacities, parts: Double) -> Opacities {
+        func mix(_ whole: Double, _ own: Double) -> Double { whole + (own - whole) * parts }
         return (
-            mix(wholeOpacity.right, dimOpacity.right, litOpacity.right),
-            mix(wholeOpacity.left, dimOpacity.left, litOpacity.left),
-            mix(wholeOpacity.top, dimOpacity.top, litOpacity.top)
+            mix(wholeOpacity.right, own.right), mix(wholeOpacity.left, own.left), mix(wholeOpacity.top, own.top)
         )
     }
 
@@ -288,6 +287,85 @@ enum CubeGeometry {
         }
         let outline = [iso(low, low, 0), iso(high, low, 0), iso(high, high, 0), iso(low, high, 0)]
         return (lines, outline)
+    }
+}
+
+// MARK: - Ruler
+
+/// Category's ruler: coloured ticks level with the cube's slabs at its right corner. The
+/// finger on it picks the category level with it.
+struct RulerGeometry: Equatable {
+    struct Tick: Equatable {
+        /// The slab, counted from the bottom, and the tick's place among that slab's own.
+        let slab: Int
+        let place: Int
+        /// How many ticks the slab has.
+        let count: Int
+        let y: CGFloat
+    }
+
+    /// Where the ticks end, and the slabs' floor at the cube's right corner.
+    static let x: CGFloat = 384
+    static let floor: CGFloat = 274
+    static var top: CGFloat { floor - CubeGeometry.height }
+    /// What the ruler owns: what its gesture takes, and swipes between charts leave alone.
+    static var strip: CGRect {
+        CGRect(
+            x: RailGeometry.touchX,
+            y: top - RailGeometry.touchOverhang,
+            width: ChartSpace.width - RailGeometry.touchX,
+            height: CubeGeometry.height + 2 * RailGeometry.touchOverhang
+        )
+    }
+    /// A tick's length and thickness at rest, and its opacity.
+    static let length: CGFloat = 12
+    static let thickness: CGFloat = 1.5
+    static let opacity = 0.8
+    /// The picked category's thickness, and the others' opacity beside it.
+    static let pickedThickness: CGFloat = 2
+    static let dimOpacity = 0.45
+
+    /// Every slab's ticks, from the bottom slab up, each slab's from its floor up.
+    let ticks: [Tick]
+    /// What the finger picks at each height: the cube's own bands.
+    private let bands: [ClosedRange<CGFloat>]
+
+    init(slabs: [(z0: CGFloat, z1: CGFloat)], bands: [(z0: CGFloat, z1: CGFloat)]) {
+        ticks = slabs.enumerated().flatMap { index, slab in
+            let height = slab.z1 - slab.z0
+            let count = max(2, Int((height / 4).rounded()))
+            return (0..<count).map { place in
+                Tick(slab: index, place: place, count: count, y: Self.floor - slab.z0 - height * (CGFloat(place) + 0.5) / CGFloat(count))
+            }
+        }
+        self.bands = bands.map { $0.z0...max($0.z0, $0.z1) }
+    }
+
+    /// The category level with `y`; past either end, the end one.
+    func slab(at y: CGFloat) -> Int? {
+        guard let first = bands.first, let last = bands.last else { return nil }
+        let z = min(last.upperBound, max(first.lowerBound, Self.floor - y))
+        return bands.lastIndex { $0.lowerBound <= z }
+    }
+
+    /// How far `y` is past either end; 0 on the ruler.
+    static func overshoot(_ y: CGFloat) -> CGFloat {
+        y < top ? y - top : y > floor ? y - floor : 0
+    }
+
+    /// The length of a tick of the picked category: longest in the middle. `lean` moves
+    /// the middle, in points down the ruler, as the rubber band past either end does.
+    static func pickedLength(_ tick: Tick, spacing: CGFloat, lean: CGFloat = 0) -> CGFloat {
+        let middle = CGFloat(tick.count - 1) / 2 - (spacing > 0 ? lean / spacing : 0)
+        let distance = abs(CGFloat(tick.place) - middle)
+        return tick.count < 8 ? max(16, 30 - 7 * distance) : 22 + 8 * exp(-distance * distance / 10)
+    }
+
+    /// The distance between a slab's ticks.
+    func spacing(slab: Int) -> CGFloat {
+        let own = ticks.filter { $0.slab == slab }
+        guard own.count > 1 else { return 0 }
+        return own[0].y - own[1].y
     }
 }
 

@@ -65,15 +65,52 @@ struct HomeFiguresTests {
         #expect(figures.slabAndPiece(ofTick: 9) == nil)
     }
 
-    @Test("Tapping a slab picks its biggest subscription; a piece picks itself")
-    func tapToTick() {
-        let figures = HomeFigures(ledger: Self.ledger)
-        // AI tools is the bottom slab: ChatGPT Plus first, Claude Max second.
-        #expect(figures.tick(slab: 0, piece: nil) == 2)
-        #expect(figures.tick(slab: 0, piece: 1) == 3)
-        #expect(figures.tick(slab: 2, piece: nil) == 0)
-        #expect(figures.tick(slab: 0, piece: 5) == nil)
-        #expect(figures.tick(slab: 7, piece: nil) == nil)
+    /// A category with subscriptions at these prices.
+    private static func slice(_ prices: [String]) throws -> HomeBreakdown.Slice {
+        let document = StoreDocument(
+            subscriptions: prices.enumerated().map { subscription("Plan \($0 + 1)", $1, anchor: day(2026, 1, 3), category: "Streaming") },
+            categories: Category.seeded, rates: RateTable(base: "EUR"), settings: Settings(baseCurrency: "EUR")
+        )
+        return try #require(Ledger(document: document, today: today, calendar: calendar).homeBreakdown.slices.first)
+    }
+
+    @Test("An open category shows six pieces at most, biggest first, and they add up", arguments: [1, 2, 6, 7, 8, 20])
+    func pieces(_ count: Int) throws {
+        let slice = try Self.slice((0..<count).map { "\(30 - $0).99" })
+        let pieces = slice.pieces
+        #expect(pieces.count == min(6, count))
+        #expect(pieces.reduce(Decimal.zero) { $0 + $1.amount } == slice.monthly)
+        #expect(pieces.reduce(0) { $0 + $1.count } == count)
+        // Every one is a subscription of its own, but the last of more than six.
+        #expect(pieces.prefix(5).allSatisfy { $0.name != nil && $0.count == 1 })
+        #expect(zip(pieces.prefix(5), pieces.prefix(5).dropFirst()).allSatisfy { $0.amount > $1.amount })
+        if count > 6 {
+            #expect(pieces.last?.name == nil)
+            #expect(pieces.last?.count == count - 5)
+        } else {
+            #expect(pieces.map(\.name) == slice.items.map(\.name))
+        }
+        // Drawn, they fill the slab's side.
+        let widths = CubeGeometry.pieces(pieces.map { NSDecimalNumber(decimal: $0.amount).doubleValue })
+        #expect(abs((widths.last?.u1 ?? 0) - CubeGeometry.side) < 0.001)
+    }
+
+    @Test("The readout's line: how many, the lit piece, the others, or the only one")
+    func lines() throws {
+        let italian = Locale(identifier: "it_IT")
+        func line(_ prices: [String], _ piece: Int?) throws -> String {
+            let words = try Self.slice(prices).line(piece: piece, currency: "EUR", locale: italian)
+            return (words.name + words.rest).replacingOccurrences(of: "\u{00A0}", with: " ")
+        }
+        let eight = ["24.99", "17.99", "13.99", "7.99", "7.49", "6.99", "5.99", "7.12"]
+        #expect(try line(eight, nil) == "8 subscriptions")
+        #expect(try line(eight, 0) == "↳ Plan 1 · 24,99 €")
+        #expect(try line(eight, 5) == "↳ 3 others · 20,10 €")
+        #expect(try line(["7.99", "5.99"], nil) == "2 subscriptions")
+        #expect(try line(["10.99"], nil) == "↳ Plan 1 · 10,99 €")
+        #expect(try line(["10.99"], 0) == "↳ Plan 1 · 10,99 €")
+        // A piece that is not there is the category.
+        #expect(try line(["7.99", "5.99"], 4) == "2 subscriptions")
     }
 
     @Test("The card is this month's charges, split around today, in 48 ticks")

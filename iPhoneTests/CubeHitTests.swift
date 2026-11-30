@@ -107,9 +107,9 @@ struct CubeHitTests {
             let y = Self.left(0, (band.z0 + band.z1) / 2).y
             #expect(model.hit(CGPoint(x: edge - 15, y: y)) == CubeHit(slab: slab))
             #expect(model.hit(CGPoint(x: edge - 17, y: y)) == nil)
-            #expect(model.hit(CGPoint(x: far + 9, y: y)) == CubeHit(slab: slab))
-            let past = CGPoint(x: far + 11, y: y)
-            #expect(model.hit(past) == (RailGeometry.cubeStrip.contains(past) ? nil : CubeHit(slab: slab)))
+            #expect(model.hit(CGPoint(x: far + 15, y: y)) == CubeHit(slab: slab))
+            #expect(model.hit(CGPoint(x: far + 17, y: y)) == nil)
+            #expect(model.hit(CGPoint(x: 384, y: y)) == nil)
         }
         // Above, below and beside it.
         #expect(model.hit(CGPoint(x: 40, y: 30)) == nil)
@@ -203,6 +203,70 @@ struct CubeHitTests {
         // Reduce Motion keeps the pieces in the slab's own place.
         let still = Self.model(Self.sample, open: 1, parted: false)
         #expect(still.pieces.first?.u0 == 0)
+    }
+
+    // MARK: Ruler
+
+    @Test("The ruler's ticks stand level with their slabs, evenly, from 4 pt of height each", arguments: libraries.indices)
+    func rulerTicks(_ index: Int) {
+        let model = Self.model(Self.libraries[index]), ruler = model.ruler
+        for (slab, z) in model.drawn.enumerated() {
+            let ticks = ruler.ticks.filter { $0.slab == slab }, height = z.z1 - z.z0
+            #expect(ticks.count == max(2, Int((height / 4).rounded())))
+            #expect(ticks.allSatisfy { $0.count == ticks.count })
+            // Inside the slab's span at the cube's right corner, in order, evenly spaced.
+            #expect(ticks.allSatisfy { $0.y < 274 - z.z0 && $0.y > 274 - z.z1 })
+            #expect(zip(ticks, ticks.dropFirst()).allSatisfy { abs($0.y - $1.y - height / CGFloat(ticks.count)) < 0.001 })
+            #expect(abs(ruler.spacing(slab: slab) - height / CGFloat(ticks.count)) < 0.001)
+        }
+        #expect(ruler.ticks.allSatisfy { $0.y > RulerGeometry.top && $0.y < RulerGeometry.floor })
+    }
+
+    @Test("The sample's ruler is the board's")
+    func rulerBoard() {
+        let ruler = Self.model(Self.sample).ruler
+        #expect((40...55).contains(ruler.ticks.count))
+        let utilities = ruler.ticks.filter { $0.slab == 2 }
+        #expect(utilities.count == 6)
+        for (y, board) in zip(utilities.map(\.y).reversed(), [128.5, 132.2, 135.9, 139.6, 143.4, 147.1]) {
+            #expect(abs(y - board) < 0.1)
+        }
+        // Fewer than 8 ticks fall off in a line; more, in a swell.
+        for (tick, length) in zip(utilities, [16, 19.5, 26.5, 26.5, 19.5, 16]) {
+            #expect(abs(RulerGeometry.pickedLength(tick, spacing: 3.72) - length) < 0.1)
+        }
+        let many = RulerGeometry.Tick(slab: 0, place: 0, count: 14, y: 0)
+        #expect(abs(RulerGeometry.pickedLength(many, spacing: 4) - 22.1) < 0.1)
+        // Leaning down the ruler moves the middle to lower places.
+        let bottom = RulerGeometry.Tick(slab: 0, place: 0, count: 14, y: 0)
+        #expect(RulerGeometry.pickedLength(bottom, spacing: 4, lean: 20) > RulerGeometry.pickedLength(bottom, spacing: 4))
+    }
+
+    @Test("The finger picks the slab level with it by the cube's own bands; past the ends, the end one", arguments: libraries.indices)
+    func rulerFinger(_ index: Int) {
+        let model = Self.model(Self.libraries[index]), ruler = model.ruler
+        // Every category has its place, at its drawn middle, however thin.
+        for (slab, z) in model.drawn.enumerated() {
+            #expect(ruler.slab(at: 274 - (z.z0 + z.z1) / 2) == slab)
+        }
+        // The same answer as a tap level with it on the cube's side, all the way up.
+        for z in stride(from: 0.25, to: 196, by: 0.5) as StrideTo<CGFloat> {
+            #expect(ruler.slab(at: 274 - z) == model.hit(Self.right(0, z))?.slab)
+        }
+        #expect(ruler.slab(at: 400) == 0 && ruler.slab(at: 274) == 0)
+        #expect(ruler.slab(at: 78) == model.drawn.count - 1 && ruler.slab(at: -50) == model.drawn.count - 1)
+        #expect(RulerGeometry.overshoot(60) == -18 && RulerGeometry.overshoot(280) == 6 && RulerGeometry.overshoot(150) == 0)
+    }
+
+    @Test("Twelve categories each keep a finger's place on the ruler")
+    func twelveOnTheRuler() {
+        for library in [Self.libraries[3], Self.libraries[4]] {
+            let bands = Self.model(library).bands.map { $0.z1 - $0.z0 }
+            #expect(bands.count == 12)
+            #expect(bands.allSatisfy { $0 >= 8 })
+        }
+        #expect(CubeHitModel(drawn: []).ruler.slab(at: 150) == nil)
+        #expect(CubeHitModel(drawn: []).ruler.ticks.isEmpty)
     }
 
     // MARK: Touch
