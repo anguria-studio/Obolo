@@ -1,8 +1,24 @@
-import AppKit
 import Foundation
 import OboloCore
 
-/// What `AppModel` asks of `LogoFetcher`, so a test can answer without a network.
+/// The sizes a logo is judged and kept by, on every device.
+enum LogoRules {
+    /// The largest side a stored logo is kept at, in pixels.
+    static let maximumDimension = 256
+    /// Below this an "icon" is a tracking pixel, a spacer GIF, or a 16-pixel favicon that
+    /// would be a smear.
+    static let minimumDimension = 24
+}
+
+/// How a platform reads an image it was sent: each decodes with its own frameworks.
+struct LogoJudge: Sendable {
+    /// The larger side of the image, in pixels; `nil` when it is not one.
+    let side: @Sendable (Data) -> Int?
+    /// A mark with clear margins that reads on its own: on the dark surface, or on either.
+    let isClearMark: @Sendable (_ data: Data, _ onDark: Bool) -> Bool
+}
+
+/// What the app asks of `LogoFetcher`, so a test can answer without a network.
 protocol LogoFetching: Sendable {
     func fetchWithDarkVariant(domain: String, allowGoogleFallback: Bool) async -> (logo: Data?, dark: Data?)
     func fetchDarkVersion(domain: String) async -> Data?
@@ -38,8 +54,14 @@ actor LogoFetcher: LogoFetching {
     private static let imageAccept = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 
     private let session: URLSession
+    private let judge: LogoJudge
 
-    init(configuration: URLSessionConfiguration = .ephemeral) {
+    init(
+        configuration: URLSessionConfiguration = .ephemeral,
+        judge: LogoJudge = .platform,
+        userAgent: String = LogoJudge.userAgent
+    ) {
+        self.judge = judge
         configuration.timeoutIntervalForRequest = 8
         configuration.timeoutIntervalForResource = 20
         // Nothing is stored between requests: no cookies going out, none kept, no cache
@@ -54,10 +76,7 @@ actor LogoFetcher: LogoFetching {
         // it appears to be, a fetch of one public icon — it is the string those sites
         // are willing to answer.
         configuration.httpAdditionalHeaders = [
-            "User-Agent": """
-            Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 \
-            (KHTML, like Gecko) Version/17.0 Safari/605.1.15
-            """,
+            "User-Agent": userAgent,
             "Accept-Language": "en;q=0.9"
         ]
         session = URLSession(configuration: configuration)
@@ -94,11 +113,10 @@ actor LogoFetcher: LogoFetching {
         var fallback: Data?
         for url in links.prefix(Self.maximumLinkCandidates) {
             guard !Task.isCancelled else { return nil }
-            guard let data = await iconData(from: url), let image = NSImage(data: data) else { continue }
-            let side = LogoImage.largestSide(of: image)
-            guard side >= LogoStore.minimumDimension else { continue }
+            guard let data = await iconData(from: url), let side = judge.side(data) else { continue }
+            guard side >= LogoRules.minimumDimension else { continue }
 
-            if side >= Self.fullSize, CalendarLogo.isClearMark(image, on: CalendarLogo.darkReference) { return data }
+            if side >= Self.fullSize, judge.isClearMark(data, true) { return data }
             if fallback == nil { fallback = data }
         }
         return fallback
@@ -109,11 +127,9 @@ actor LogoFetcher: LogoFetching {
         var tried = Set<URL>()
 
         func consider(_ candidate: Data) -> Bool {
-            guard let image = NSImage(data: candidate) else { return false }
-            let side = LogoImage.largestSide(of: image)
-            guard side >= LogoStore.minimumDimension else { return false }
+            guard let side = judge.side(candidate), side >= LogoRules.minimumDimension else { return false }
 
-            let isClearMark = side >= Self.fullSize && CalendarLogo.isClearMark(image)
+            let isClearMark = side >= Self.fullSize && judge.isClearMark(candidate, false)
             let outranksCurrent = best.map { current in
                 isClearMark == current.isClearMark ? side > current.side : isClearMark
             } ?? true

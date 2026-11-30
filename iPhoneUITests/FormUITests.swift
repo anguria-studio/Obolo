@@ -235,4 +235,58 @@ final class FormUITests: XCTestCase {
         let value = app.buttons["Options"].value as? String ?? ""
         XCTAssertTrue(value.contains("about 3,00"), value)
     }
+
+    // MARK: Logos, from a stub
+
+    func testALogoIsFoundAndKept() {
+        let app = launch(["-logoStub", "found"])
+        new(app)
+        app.typeText("Aardvark")
+        app.textFields["form-amount"].tap()
+        app.textFields["form-amount"].typeText("3")
+        app.buttons["form-icon"].tap()
+        XCTAssertTrue(app.staticTexts["icon-note"].waitForExistence(timeout: 2))
+        XCTAssertEqual(app.staticTexts["icon-note"].label, "Add a website to fetch its logo")
+        XCTAssertFalse(app.buttons["icon-fetch"].exists)
+        closePanel(app)
+        app.textFields["form-website"].tap()
+        app.textFields["form-website"].typeText("aardvark.example\n")
+        sleep(2)
+        app.buttons["form-icon"].tap()
+        XCTAssertTrue(app.buttons["icon-fetch"].waitForExistence(timeout: 2))
+        XCTAssertEqual(app.buttons["icon-fetch"].label, "Fetch again")
+        closePanel(app)
+        app.buttons["form-save"].tap()
+        expectClosed(app)
+        // Kept: the form opens on it again, without asking.
+        edit(app, "Aardvark")
+        app.buttons["form-icon"].tap()
+        XCTAssertTrue(app.buttons["icon-fetch"].waitForExistence(timeout: 2))
+        XCTAssertEqual(app.buttons["icon-fetch"].label, "Fetch")
+        closePanel(app)
+        app.buttons["form-close"].tap()
+        expectClosed(app)
+    }
+
+    func testALogoIsNotFound() {
+        let app = launch(["-logoStub", "missing"])
+        new(app)
+        app.typeText("Aardvark")
+        app.textFields["form-amount"].tap()
+        app.textFields["form-amount"].typeText("3")
+        app.textFields["form-website"].tap()
+        app.textFields["form-website"].typeText("aardvark.example\n")
+        sleep(2)
+        app.buttons["form-icon"].tap()
+        XCTAssertTrue(app.staticTexts["icon-note"].waitForExistence(timeout: 2))
+        XCTAssertEqual(app.staticTexts["icon-note"].label, "Nothing found on this site")
+        XCTAssertEqual(app.buttons["icon-fetch"].label, "Try again")
+        app.buttons["icon-fetch"].tap()
+        sleep(1)
+        XCTAssertEqual(app.buttons["icon-fetch"].label, "Try again")
+        closePanel(app)
+        app.buttons["form-save"].tap()
+        expectClosed(app)
+        XCTAssertTrue(app.buttons["Aardvark"].waitForExistence(timeout: 3))
+    }
 }

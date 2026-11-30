@@ -14,6 +14,7 @@ struct SubscriptionFormSheet: View {
     let copying: Subscription?
 
     @State private var draft: SubscriptionDraft
+    @State private var logo: FormLogo
     @State private var cycle: FormCycle
     @State private var isMoreOpen: Bool
     /// The price the large amount edits, held while it is being typed.
@@ -22,6 +23,7 @@ struct SubscriptionFormSheet: View {
     @State private var frames: [FormPanel.Anchor: CGRect] = [:]
     @State private var confirmsDiscard = false
     @State private var isSaving = false
+    @State private var isSaved = false
     @State private var problem: String?
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
@@ -37,6 +39,7 @@ struct SubscriptionFormSheet: View {
         initialDraft = draft
         initialCycle = FormCycle(draft.cycle)
         _draft = State(initialValue: draft)
+        _logo = State(initialValue: FormLogo(fetcher: model.logoFetcher, original: original ?? copying))
         _cycle = State(initialValue: FormCycle(draft.cycle))
         let isFilled = original != nil || copying != nil
         _isMoreOpen = State(initialValue: isFilled && draft.opensMoreOptions(
@@ -46,7 +49,7 @@ struct SubscriptionFormSheet: View {
 
     private var today: BillingDay { BillingDay(model.ledger.today, calendar: model.calendar) }
     private var target: SubscriptionDraft.PriceTarget { typedTarget ?? draft.priceTarget(today: today) }
-    private var isDirty: Bool { draft != initialDraft || cycle != initialCycle }
+    private var isDirty: Bool { draft != initialDraft || cycle != initialCycle || logo.logo(for: draft) != nil }
 
     /// The draft as it would be saved, or `nil` while something is missing.
     private var prepared: SubscriptionDraft? {
@@ -92,7 +95,9 @@ struct SubscriptionFormSheet: View {
         .onChange(of: cycle) { _, next in
             if let repeats = next.cycle { draft.cycle = repeats }
         }
-        .formPanels($panel, draft: $draft, cycle: $cycle, model: model) {
+        // Closed without saving: nothing is waiting for the logo any more.
+        .onDisappear { if !isSaved { logo.cancel() } }
+        .formPanels($panel, draft: $draft, cycle: $cycle, logo: logo, storedIcon: initialDraft.icon, model: model) {
             Task { focus = .count }
         }
         .alert("Discard changes?", isPresented: $confirmsDiscard) {
@@ -142,7 +147,16 @@ struct SubscriptionFormSheet: View {
         Task {
             defer { isSaving = false }
             do {
-                _ = try await model.save(prepared, replacing: original, copying: copying)
+                logo.websiteSettled(prepared)
+                let saved = try await model.save(prepared, replacing: original, copying: copying, logo: logo.logo(for: prepared))
+                isSaved = true
+                // One still being looked up arrives after the form has closed.
+                if logo.isFetching(prepared) {
+                    Task { [logo, model] in
+                        await logo.lookup?.value
+                        if let found = logo.logo(for: prepared) { await model.applyLogo(found, to: saved.id) }
+                    }
+                }
                 dismiss()
             } catch {
                 problem = error.localizedDescription
@@ -157,6 +171,7 @@ struct SubscriptionFormSheet: View {
             draft.tidyPrice(at: target)
             typedTarget = nil
         case .price(let target): draft.tidyPrice(at: target)
+        case .website: logo.websiteSettled(draft)
         default: break
         }
         if now == .amount { typedTarget = draft.priceTarget(today: today) }
@@ -186,7 +201,7 @@ struct SubscriptionFormSheet: View {
     private var identity: some View {
         HStack(spacing: 16) {
             Button { show(.icon(shown), at: .icon) } label: {
-                PhoneIcon(subscription: shown, size: 56)
+                PhoneIcon(subscription: shown, size: 56, unsaved: logo.logo(for: draft))
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { track(.icon)($0) }
                     .overlay(alignment: .bottomTrailing) {
                         Image(systemName: "pencil")

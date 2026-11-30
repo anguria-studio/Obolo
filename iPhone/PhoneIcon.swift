@@ -7,12 +7,14 @@ import UIKit
 struct PhoneIcon: View {
     let subscription: Subscription
     var size: CGFloat = 38
+    /// A logo that was fetched but is not saved yet.
+    var unsaved: FormLogo.Found?
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: (size / 4).rounded(), style: .continuous) }
 
     var body: some View {
         Group {
-            if case .image(let name) = subscription.icon, let logo = PhoneLogos.shared.logo(named: name) {
+            if let logo {
                 // The site's own dark icon sits on the tile; any other logo on white.
                 Image(uiImage: logo.image)
                     .resizable()
@@ -43,6 +45,12 @@ struct PhoneIcon: View {
         .accessibilityHidden(true)
     }
 
+    private var logo: PhoneLogos.Logo? {
+        if let unsaved, FormLogo.takesLogo(subscription.icon) { return PhoneLogos.logo(unsaved) }
+        guard case .image(let name) = subscription.icon else { return nil }
+        return PhoneLogos.shared.logo(named: name)
+    }
+
     /// The Mac's letter for a name.
     static func letter(of name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
@@ -62,6 +70,7 @@ struct PhoneIcon: View {
 
 /// The logos on this phone, beside the library, under the Mac's names.
 @MainActor
+@Observable
 final class PhoneLogos {
     struct Logo {
         let image: UIImage
@@ -71,10 +80,27 @@ final class PhoneLogos {
 
     static let shared = PhoneLogos()
 
-    private var cache: [String: Logo?] = [:]
-    private let files = PhoneLogoFiles.standard
+    @ObservationIgnored private var cache: [String: Logo?] = [:]
+    @ObservationIgnored private let files = PhoneLogoFiles.standard
+    /// Moves when a file does: a logo fetched again keeps its name.
+    private var revision = 0
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: PhoneLogoFiles.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.cache.removeAll()
+                self?.revision += 1
+            }
+        }
+    }
+
+    static func logo(_ found: FormLogo.Found) -> Logo? {
+        found.dark.flatMap(UIImage.init(data:)).map { Logo(image: $0, isDark: true) }
+            ?? UIImage(data: found.logo).map { Logo(image: $0, isDark: false) }
+    }
 
     func logo(named name: String) -> Logo? {
+        _ = revision
         if let known = cache[name] { return known }
         let logo = read(files.darkURL(besideLogo: name)).map { Logo(image: $0, isDark: true) }
             ?? read(files.url(name)).map { Logo(image: $0, isDark: false) }

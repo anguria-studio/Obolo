@@ -32,6 +32,8 @@ targets:
       - path: Shared/HomeBuildLog.swift
       - path: Shared/IsoScene.swift
       - path: Shared/SubscriptionReminderSwitch.swift
+      - path: Shared/LogoFetcher.swift
+      - path: Shared/LogoRaster.swift
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
       - path: App/Resources/Fonts
@@ -73,7 +75,7 @@ targets:
     platform: macOS
     sources:
       - path: iPhone/PhoneLibrary.swift
-      - path: iPhone/PhoneLogoFiles.swift
+      - path: iPhone/Logos
       - path: iPhone/Home/HomeGeometry.swift
       - path: iPhone/Home/CubeHit.swift
       - path: iPhone/Home/RingHit.swift
@@ -84,6 +86,8 @@ targets:
       - path: iPhone/Detail/DetailFigures.swift
       - path: iPhone/Form/FormRules.swift
       - path: Shared/IsoScene.swift
+      - path: Shared/LogoFetcher.swift
+      - path: Shared/LogoRaster.swift
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift
       - path: Shared/HomeBuildLog.swift

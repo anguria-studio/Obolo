@@ -5,6 +5,7 @@ import SwiftUI
 struct OboloiPhoneApp: App {
     @State private var library = PhoneLibrary(
         store: Self.store,
+        logoFetcher: Self.logoFetcher,
         now: PhoneClock.now
     )
 
@@ -20,6 +21,13 @@ struct OboloiPhoneApp: App {
                 .appending(path: DocumentStore.directoryName, directoryHint: .isDirectory)
                 .appending(path: DocumentStore.fileName, directoryHint: .notDirectory)
         )
+    }
+
+    private static var logoFetcher: any LogoFetching {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "fixture") != nil { return PhoneFixture.LogoStub() }
+        #endif
+        return LogoFetcher()
     }
 
     var body: some Scene {

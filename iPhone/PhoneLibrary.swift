@@ -26,6 +26,8 @@ final class PhoneLibrary {
     let calendar: Calendar
     private let store: DocumentStore
     private let logos: PhoneLogoFiles
+    /// Looks logos up for the form.
+    let logoFetcher: any LogoFetching
     private let now: () -> Date
 
     private(set) var ledger: Ledger
@@ -38,11 +40,13 @@ final class PhoneLibrary {
     init(
         store: DocumentStore,
         logos: PhoneLogoFiles = .standard,
+        logoFetcher: any LogoFetching = LogoFetcher(),
         calendar: Calendar = .autoupdatingCurrent,
         now: @escaping () -> Date = Date.init
     ) {
         self.store = store
         self.logos = logos
+        self.logoFetcher = logoFetcher
         self.calendar = calendar
         self.now = now
         ledger = Ledger(document: .initial(), today: now(), calendar: calendar)
@@ -134,7 +138,8 @@ final class PhoneLibrary {
 
     @discardableResult
     func save(
-        _ draft: SubscriptionDraft, replacing original: Subscription? = nil, copying source: Subscription? = nil
+        _ draft: SubscriptionDraft, replacing original: Subscription? = nil, copying source: Subscription? = nil,
+        logo: FormLogo.Found? = nil
     ) async throws -> Subscription {
         guard var subscription = draft.subscription() else { throw WriteError.invalidDraft }
         if let original, original.id != subscription.id { throw WriteError.invalidDraft }
@@ -145,7 +150,13 @@ final class PhoneLibrary {
         let stored = latest.subscription(id: subscription.id)
         if let original {
             guard let stored else { throw WriteError.missingSubscription }
-            guard stored == original else { throw WriteError.changedSubscription }
+            if stored != original {
+                // A logo that arrived after the form was opened is no one's edit.
+                var arrived = original
+                arrived.icon = stored.icon
+                guard arrived == stored else { throw WriteError.changedSubscription }
+                if subscription.icon == original.icon { subscription.icon = stored.icon }
+            }
         } else if stored != nil {
             throw WriteError.changedSubscription
         }
@@ -171,13 +182,44 @@ final class PhoneLibrary {
            filename != PhoneLogoFiles.filename(for: subscription.id) {
             subscription.icon = logos.copy(filename, to: subscription.id).map(Icon.image) ?? .initial
         }
+        if let logo, let filename = logos.store(logo.logo, dark: logo.dark, for: subscription.id) {
+            subscription.icon = .image(filename)
+        }
         if subscription != stored {
             var next = latest
             next.upsert(subscription)
-            try await store.save(next)
+            do {
+                try await store.save(next)
+            } catch {
+                // A new one that was not written leaves no logo behind.
+                if stored == nil, let filename = subscription.icon.imageFilename { logos.delete(filename) }
+                throw error
+            }
             apply(next)
+            // An edit that dropped the logo leaves a file nothing names. One fetched again
+            // keeps its name, and has already replaced it.
+            if let previous = stored?.icon.imageFilename, previous != subscription.icon.imageFilename {
+                logos.delete(previous)
+            }
         }
         return subscription
+    }
+
+    /// Gives a saved subscription the logo that was still being looked up when it was
+    /// saved, unless it has been given another icon since.
+    func applyLogo(_ logo: FormLogo.Found, to id: Subscription.ID) async {
+        while isBusy { try? await Task.sleep(for: .milliseconds(50)) }
+        guard var next = try? await beginWrite() else { return }
+        defer { isBusy = false }
+        guard var subscription = next.subscription(id: id), FormLogo.takesLogo(subscription.icon),
+              Subscription.normalizedDomain(subscription.website) == logo.domain,
+              let filename = logos.store(logo.logo, dark: logo.dark, for: id)
+        else { return }
+        guard subscription.icon != .image(filename) else { return }
+        subscription.icon = .image(filename)
+        next.upsert(subscription)
+        guard (try? await store.save(next)) != nil else { return }
+        apply(next)
     }
 
     /// Marks a subscription cancelled: it stops charging today, and its access runs to

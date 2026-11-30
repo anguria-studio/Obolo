@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import ImageIO
 import OboloCore
 
 /// Libraries for looking at Home's edge cases: `-fixture twelve`. Debug builds only. A
@@ -25,6 +26,31 @@ enum PhoneFixture: String, CaseIterable {
     case mixed
     /// A hundred subscriptions.
     case hundred
+
+    /// What logo lookups answer in a fixture, so that nothing is ever asked over the
+    /// network: `-logoStub found` draws one, anything else finds none.
+    struct LogoStub: LogoFetching {
+        let isFound = UserDefaults.standard.string(forKey: "logoStub") == "found"
+
+        func fetchWithDarkVariant(domain: String, allowGoogleFallback: Bool) async -> (logo: Data?, dark: Data?) {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard isFound else { return (nil, nil) }
+            let context = CGContext(
+                data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+            context?.setFillColor(red: 0.1, green: 0.6, blue: 0.3, alpha: 1)
+            context?.fillEllipse(in: CGRect(x: 16, y: 16, width: 96, height: 96))
+            let data = NSMutableData()
+            guard let image = context?.makeImage(),
+                  let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
+            else { return (nil, nil) }
+            CGImageDestinationAddImage(destination, image, nil)
+            return CGImageDestinationFinalize(destination) ? (data as Data, nil) : (nil, nil)
+        }
+
+        func fetchDarkVersion(domain: String) async -> Data? { nil }
+    }
 
     /// The store to open for `-fixture`, if one was asked for.
     static func requestedStore() -> DocumentStore? {

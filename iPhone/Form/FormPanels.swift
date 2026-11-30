@@ -28,10 +28,12 @@ struct FormPanel: Identifiable {
 extension View {
     func formPanels(
         _ panel: Binding<FormPanel?>, draft: Binding<SubscriptionDraft>, cycle: Binding<FormCycle>,
-        model: PhoneLibrary, onOther: @escaping () -> Void
+        logo: FormLogo, storedIcon: Icon, model: PhoneLibrary, onOther: @escaping () -> Void
     ) -> some View {
         fullScreenCover(item: panel) { shown in
-            FormPanelLayer(panel: shown, draft: draft, cycle: cycle, model: model, onOther: onOther) {
+            FormPanelLayer(
+                panel: shown, draft: draft, cycle: cycle, logo: logo, storedIcon: storedIcon, model: model, onOther: onOther
+            ) {
                 PhonePanels.withoutAnimation { panel.wrappedValue = nil }
             }
             .presentationBackground(.clear)
@@ -44,6 +46,8 @@ private struct FormPanelLayer: View {
     let panel: FormPanel
     @Binding var draft: SubscriptionDraft
     @Binding var cycle: FormCycle
+    let logo: FormLogo
+    let storedIcon: Icon
     let model: PhoneLibrary
     let onOther: () -> Void
     let onClosed: () -> Void
@@ -55,9 +59,9 @@ private struct FormPanelLayer: View {
         case .icon(let subscription):
             PhonePanelLayer(
                 anchor: panel.anchor.insetBy(dx: -4, dy: 0), gap: 9, onClosed: onClosed,
-                spotlight: { PhoneIcon(subscription: drawn(subscription), size: 56) }
+                spotlight: { PhoneIcon(subscription: drawn(subscription), size: 56, unsaved: logo.logo(for: draft)) }
             ) { close in
-                FormIconPanel(draft: $draft, onClose: close)
+                FormIconPanel(draft: $draft, logo: logo, storedIcon: storedIcon, onClose: close)
             }
         case .currency:
             PhonePanelLayer(anchor: panel.anchor, onClosed: onClosed) { close in
@@ -305,6 +309,9 @@ struct PhoneCalendar: View {
 /// Logo or letter, and the letter's colour. Choosing applies at once.
 private struct FormIconPanel: View {
     @Binding var draft: SubscriptionDraft
+    let logo: FormLogo
+    /// What it opened with: going back to Logo gives a stored one back.
+    let storedIcon: Icon
     let onClose: () -> Void
 
     private var isLetter: Bool { if case .letter = draft.icon { true } else { false } }
@@ -313,9 +320,9 @@ private struct FormIconPanel: View {
         FormPanelBox(title: "Icon", identifier: "icon-panel", onClose: onClose) {
             VStack(alignment: .leading, spacing: 4) {
                 FormSegments(options: [(false, "Logo"), (true, "Letter")], selection: isLetter, label: "Icon", height: 32) { letter in
-                    draft.icon = letter ? .letter(.blue) : .initial
+                    draft.icon = letter ? .letter(.blue) : storedIcon.imageFilename == nil ? .initial : storedIcon
                 }
-                if isLetter { letters } else { logo }
+                if isLetter { letters } else { source }
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -351,10 +358,39 @@ private struct FormIconPanel: View {
         .padding(3)
     }
 
-    private var logo: some View {
-        Text("Without a logo, the letter is used.")
-            .font(PhoneDS.font(.mono, 12))
-            .foregroundStyle(PhoneDS.Palette.inkMuted)
-            .padding(.top, 4)
+    private var source: some View {
+        let domain = FormLogo.domain(draft), note = logo.note(domain)
+        return VStack(alignment: .leading, spacing: 10) {
+            if let domain {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("From").phoneLabel(size: 11)
+                        Text(verbatim: domain)
+                            .font(PhoneDS.font(.mono, 14))
+                            .tracking(0.28)
+                            .foregroundStyle(PhoneDS.Palette.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    let title = logo.title(domain)
+                    Button { logo.fetch(domain) } label: { Text(verbatim: title) }
+                        .buttonStyle(FormPillStyle(height: 30))
+                        .disabled(logo.state == .fetching(domain))
+                        .accessibilityLabel(Text(verbatim: title))
+                        .accessibilityIdentifier("icon-fetch")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(PhoneDS.Palette.bg300))
+            }
+            Text(verbatim: note.text)
+                .font(PhoneDS.font(.mono, 12))
+                .tracking(0.24)
+                .foregroundStyle(note.isProblem ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)
+                .accessibilityIdentifier("icon-note")
+        }
+        .padding(.top, 2)
     }
 }
