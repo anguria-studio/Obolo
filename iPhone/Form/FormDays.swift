@@ -21,14 +21,14 @@ struct PhoneDateWheels: View {
     }
 }
 
-/// The wheels under a row, with what clears the day and what brings it to today.
+/// The wheels under a row, with what clears the day, what brings it to today and what folds
+/// them.
 struct FormDayWheels: View {
     @Binding var day: BillingDay?
     let isOptional: Bool
     let today: BillingDay
     let calendar: Calendar
-    /// Cleared: there is nothing left to show.
-    let onCleared: () -> Void
+    let onFold: () -> Void
 
     @State private var isShown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -36,10 +36,10 @@ struct FormDayWheels: View {
     var body: some View {
         VStack(spacing: 0) {
             PhoneDateWheels(day: Binding { day ?? today } set: { day = $0 }, calendar: calendar)
-            HStack {
+            HStack(spacing: 8) {
                 if isOptional {
                     Button("No date") {
-                        onCleared()
+                        onFold()
                         day = nil
                     }
                     .buttonStyle(FormPillStyle())
@@ -52,6 +52,12 @@ struct FormDayWheels: View {
                     .buttonStyle(FormPillStyle())
                     .accessibilityLabel(Text(verbatim: "Today"))
                     .accessibilityIdentifier("day-today")
+                // The day is stored as a wheel settles: nothing waits for this. The one second
+                // primary button on a screen.
+                Button("Done", action: onFold)
+                    .buttonStyle(FormPillStyle(isPrimary: true))
+                    .accessibilityLabel(Text(verbatim: "Done"))
+                    .accessibilityIdentifier("day-done")
             }
             .padding(.horizontal, 16)
             // The pills' touch reaches past what is drawn.

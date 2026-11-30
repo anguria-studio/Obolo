@@ -177,12 +177,20 @@ final class FormUITests: XCTestCase {
         XCTAssertTrue(app.buttons["day-today"].waitForExistence(timeout: 2))
         sleep(1)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        XCTAssertTrue(app.buttons["day-today"].isHittable && app.buttons["day-none"].isHittable)
+        // On one line: No date, then Today and Done together on the right.
+        let none = app.buttons["day-none"], now = app.buttons["day-today"], done = app.buttons["day-done"]
+        XCTAssertTrue(none.isHittable && now.isHittable && done.isHittable)
+        XCTAssertEqual(done.label, "Done")
+        XCTAssertEqual(none.frame.midY, done.frame.midY, accuracy: 0.5)
+        XCTAssertEqual(now.frame.midY, done.frame.midY, accuracy: 0.5)
+        XCTAssertGreaterThan(now.frame.minX, none.frame.maxX + 8)
+        XCTAssertEqual(done.frame.minX - now.frame.maxX, 8, accuracy: 0.5)
+        XCTAssertLessThan(done.frame.maxX, app.frame.width)
         XCTAssertEqual(app.pickerWheels.count, 3)
         let today = value(app, "First payment")
         XCTAssertTrue(today.hasSuffix("\(TestDay.year)"), today)
 
-        // It is kept as a wheel settles, with no Done.
+        // It is kept as a wheel settles, before any Done.
         wheel(app, "\(TestDay.year)").adjust(toPickerWheelValue: "\(TestDay.year - 2)")
         sleep(1)
         XCTAssertTrue(value(app, "First payment").hasSuffix("\(TestDay.year - 2)"), value(app, "First payment"))
@@ -207,6 +215,48 @@ final class FormUITests: XCTestCase {
         app.buttons["day-none"].tap()
         XCTAssertTrue(app.buttons["day-today"].waitForNonExistence(timeout: 2))
         XCTAssertEqual(value(app, "First payment"), "Optional")
+    }
+
+    func testDoneFoldsTheWheels() {
+        let app = launch()
+        new(app)
+        app.buttons["form-First payment"].tap()
+        XCTAssertTrue(app.buttons["day-done"].waitForExistence(timeout: 2))
+        sleep(1)
+        wheel(app, "\(TestDay.year)").adjust(toPickerWheelValue: "\(TestDay.year - 2)")
+        sleep(1)
+        let picked = value(app, "First payment")
+        XCTAssertTrue(picked.hasSuffix("\(TestDay.year - 2)"), picked)
+        app.buttons["day-done"].tap()
+        XCTAssertTrue(app.pickerWheels.firstMatch.waitForNonExistence(timeout: 2))
+        XCTAssertEqual(value(app, "First payment"), picked)
+        // The row still opens and folds them.
+        app.buttons["form-First payment"].tap()
+        XCTAssertTrue(app.buttons["day-done"].waitForExistence(timeout: 2))
+        sleep(1)
+        app.buttons["form-First payment"].tap()
+        XCTAssertTrue(app.buttons["day-done"].waitForNonExistence(timeout: 2))
+        XCTAssertEqual(value(app, "First payment"), picked)
+    }
+
+    func testAddWithoutDoneKeepsThePickedDay() {
+        let app = launch()
+        new(app)
+        app.typeText("Aardvark")
+        app.textFields["form-amount"].tap()
+        app.textFields["form-amount"].typeText("7,5")
+        app.buttons["form-First payment"].tap()
+        XCTAssertTrue(app.buttons["day-done"].waitForExistence(timeout: 2))
+        sleep(1)
+        wheel(app, "\(TestDay.year)").adjust(toPickerWheelValue: "\(TestDay.year - 2)")
+        sleep(1)
+        let picked = value(app, "First payment")
+        XCTAssertTrue(app.buttons["day-done"].exists)
+        app.buttons["form-save"].tap()
+        expectClosed(app)
+        edit(app, "Aardvark")
+        XCTAssertEqual(value(app, "First payment"), picked)
+        XCTAssertTrue(picked.hasSuffix("\(TestDay.year - 2)"), picked)
     }
 
     func testOneDateIsOpenAtATime() {
@@ -291,7 +341,16 @@ final class FormUITests: XCTestCase {
         XCTAssertTrue(app.buttons["day-today"].waitForExistence(timeout: 2))
         XCTAssertFalse(app.buttons["day-none"].exists)
         app.buttons["day-today"].tap()
-        XCTAssertTrue(app.buttons["form-change-date-0"].label.contains("2026"))
+        sleep(1)
+        let moved = app.buttons["form-change-date-0"].label
+        XCTAssertTrue(moved.contains("\(TestDay.year)"), moved)
+        // Done folds them and keeps the day; opened again, they are still there to fold.
+        app.buttons["day-done"].tap()
+        XCTAssertTrue(app.pickerWheels.firstMatch.waitForNonExistence(timeout: 2))
+        XCTAssertEqual(app.buttons["form-change-date-0"].label, moved)
+        app.buttons["form-change-date-0"].tap()
+        XCTAssertTrue(app.pickerWheels.firstMatch.waitForExistence(timeout: 2))
+        sleep(1)
         // Removed while its wheels are open: they go with it.
         app.buttons["form-remove-change-0"].tap()
         sleep(1)
@@ -315,6 +374,13 @@ final class FormUITests: XCTestCase {
         app.scrollViews["form-scroll"].buttons["Trial"].tap()
         XCTAssertTrue(app.buttons["form-Trial ends"].waitForExistence(timeout: 2))
         XCTAssertNotEqual(value(app, "Trial ends"), "Optional")
+        let trialEnds = value(app, "Trial ends")
+        app.buttons["form-Trial ends"].tap()
+        XCTAssertTrue(app.buttons["day-done"].waitForExistence(timeout: 2))
+        sleep(1)
+        app.buttons["day-done"].tap()
+        XCTAssertTrue(app.pickerWheels.firstMatch.waitForNonExistence(timeout: 2))
+        XCTAssertEqual(value(app, "Trial ends"), trialEnds)
         app.buttons["form-Trial ends"].tap()
         XCTAssertTrue(app.buttons["day-none"].waitForExistence(timeout: 2))
         sleep(1)

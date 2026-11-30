@@ -216,7 +216,7 @@ struct SubscriptionFormSheet: View {
     private func wheels(_ day: FormDay) -> some View {
         if openDay == day {
             FormDayWheels(
-                day: $draft[day: day], isOptional: day.isOptional, today: today, calendar: model.calendar, onCleared: fold
+                day: $draft[day: day], isOptional: day.isOptional, today: today, calendar: model.calendar, onFold: fold
             )
             .id(day)
             .transition(.opacity)
