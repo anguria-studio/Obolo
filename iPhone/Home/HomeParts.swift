@@ -224,7 +224,10 @@ struct ChartSwitch: View {
 /// and paid / to come. Payments own runs of ticks by amount; a run's first tick is taller.
 struct MonthCard: View, Equatable {
     let figures: MonthCardFigures
-    /// Counts the touches on Home, which settle the strip's fill.
+    /// Whether the strip's fill plays for this month, and once it can be seen.
+    var fills = false
+    var isOnScreen = true
+    /// Counts the touches on Home, which settle the fill.
     var settles = 0
 
     var body: some View {
@@ -241,8 +244,10 @@ struct MonthCard: View, Equatable {
             }
             .lineLimit(1)
 
-            TickStrip(month: figures.monthStart, ticks: figures.ticks, settles: settles)
-                // Another month is another strip, which fills again.
+            TickStrip(
+                month: figures.monthStart, ticks: figures.ticks, fills: fills, isOnScreen: isOnScreen, settles: settles
+            )
+                // Another month is another strip, with a fill of its own.
                 .id(figures.monthStart)
             .padding(.top, 14)
             .padding(.bottom, 12)

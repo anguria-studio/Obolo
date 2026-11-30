@@ -41,6 +41,13 @@ struct HomeScreen: View {
     @GestureState private var monthsTouching = false
     /// Counts the touches that act on Home: each settles whatever is still building.
     @State private var settles = 0
+    /// Home has been on screen: the scene turns active as the system's launch fade ends,
+    /// so a build started then is seen from its first frame.
+    @State private var isOnScreen = false
+    /// The month whose tick fill plays because the panel chose it.
+    @State private var filledMonth: Date?
+    @Environment(\.homeBuildLog) private var buildLog
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
 
@@ -99,6 +106,9 @@ struct HomeScreen: View {
             months = ScrubState()
         }
         .onAppear { haptics.prepare() }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { isOnScreen = true }
+        }
         #if DEBUG
         .task(id: model.isLoaded) { await applyDebugPreset() }
         #endif
@@ -116,8 +126,14 @@ struct HomeScreen: View {
         ChartSwitch(selection: chart, onSelect: go(to:))
             .padding(.top, 6)
             .padding(.bottom, 12)
-        MonthCard(figures: MonthCardFigures(figures, locale: locale), settles: settles)
-            .equatable()
+        MonthCard(
+            figures: MonthCardFigures(figures, locale: locale),
+            // At launch, and for the month the panel chose.
+            fills: !buildLog.hasPlayed(.ticks) || filledMonth == figures.month,
+            isOnScreen: isOnScreen,
+            settles: settles
+        )
+        .equatable()
     }
 
     private func loadFailure(_ error: String) -> some View {
@@ -164,6 +180,7 @@ struct HomeScreen: View {
     private var sharedMonth: Date { pickedMonth ?? currentMonth }
 
     private func setMonth(_ month: Date) {
+        filledMonth = nil
         let start = MonthRange.start(of: month, calendar: calendar)
         pickedMonth = start == currentMonth ? nil : start
     }
@@ -185,6 +202,7 @@ struct HomeScreen: View {
     private func pickFromPanel(_ month: Date) {
         setMonth(month)
         if chart == .months { selectMonth(SharedMonth.index(of: month, calendar: calendar), plays: false) }
+        filledMonth = sharedMonth
     }
 
     // MARK: Chart area
@@ -226,7 +244,7 @@ struct HomeScreen: View {
                 emptyChart("Add a subscription to see where the money goes.")
             } else {
                 let count = figures.breakdown.slices.count
-                BuildStage(chart: .category, total: HomeBuild.categoryTotal(slabs: count), settles: settles) { build in
+                BuildStage(chart: .category, total: HomeBuild.categoryTotal(slabs: count), isOnScreen: isOnScreen, settles: settles) { build in
                     CubeChart(
                         slabs: memo.slabs(figures.breakdown),
                         hot: hot?.slab,
@@ -259,7 +277,7 @@ struct HomeScreen: View {
             if items.isEmpty {
                 emptyChart("Add a subscription to see what each one costs.")
             } else {
-                BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, settles: settles) { build in
+                BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, isOnScreen: isOnScreen, settles: settles) { build in
                     RingChart(
                         items: ring.items,
                         categories: ring.categories,
@@ -391,7 +409,10 @@ struct HomeScreen: View {
         guard rail.isActive || months.isActive || monthPicked else { return }
         rail = ScrubState()
         months = ScrubState()
-        if chart == .months { pickedMonth = nil }
+        if chart == .months {
+            pickedMonth = nil
+            filledMonth = nil
+        }
     }
 
     // MARK: Months
@@ -407,6 +428,7 @@ struct HomeScreen: View {
             BuildStage(
                 chart: .months,
                 total: HomeBuild.monthsTotal(columns: monthsYear.columns.count, currentIndex: currentIndex),
+                isOnScreen: isOnScreen,
                 settles: settles
             ) { build in
                 MonthsChart(

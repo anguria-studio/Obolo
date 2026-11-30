@@ -9,11 +9,15 @@ extension EnvironmentValues {
 /// ever after: coming back to it, changing month and returning from the background
 /// included. A touch (`settles` goes up) hurries it to its end.
 ///
+/// It waits for `isOnScreen`, so that none of it is spent under the launch screen. A
+/// touch before then settles it straight away.
+///
 /// The build is drawing only. What it draws is hit, scrubbed and read as if it were
 /// already there.
 struct BuildStage<Content: View>: View {
     let chart: HomeBuildLog.Chart
     let total: Double
+    let isOnScreen: Bool
     /// Counts the touches on Home.
     let settles: Int
     @ViewBuilder let content: (BuildClock) -> Content
@@ -26,19 +30,28 @@ struct BuildStage<Content: View>: View {
     var body: some View {
         let isWhole = reduceMotion || (log.hasPlayed(chart) && !isPlaying)
         BuildDriver(clock: isWhole ? .done : clock, content: content)
-            .onAppear {
-                guard log.claim(chart), !reduceMotion else { return }
-                isPlaying = true
-                withAnimation(.linear(duration: total)) {
-                    clock.elapsed = total
+            .onAppear { if isOnScreen { play() } }
+            .onChange(of: isOnScreen) { if isOnScreen { play() } }
+            .onChange(of: settles) {
+                // Still waiting: the touch has the build, and it is over at once.
+                if !isPlaying, log.claim(chart), !reduceMotion { isPlaying = true }
+                guard isPlaying else { return }
+                withAnimation(.easeOut(duration: HomeBuild.settleDuration)) {
+                    clock.settle = 1
                 } completion: {
                     isPlaying = false
                 }
             }
-            .onChange(of: settles) {
-                guard isPlaying else { return }
-                withAnimation(.easeOut(duration: HomeBuild.settleDuration)) { clock.settle = 1 }
-            }
+    }
+
+    private func play() {
+        guard log.claim(chart), !reduceMotion else { return }
+        isPlaying = true
+        withAnimation(.linear(duration: total)) {
+            clock.elapsed = total
+        } completion: {
+            isPlaying = false
+        }
     }
 }
 
@@ -55,18 +68,32 @@ private struct BuildDriver<Content: View>: View, Animatable {
     var body: some View { content(clock) }
 }
 
-/// The month card's ticks. The paid ones turn orange one after another, with no fade,
-/// the first time a month is shown after another (`HomeBuildLog.claimTicks`).
+/// The month card's ticks. The paid ones turn orange one after another, with no fade, at
+/// launch and when the month was chosen in the panel. Any other way to a month (a scrub,
+/// a tap on a column, a flick, a dismissal) shows it as it is: refilling on every column
+/// would leave the strip grey for as long as the finger moves.
 struct TickStrip: View {
     let month: Date
     let ticks: [MonthCardFigures.Tick]
+    /// Whether this month's fill plays.
+    let fills: Bool
+    let isOnScreen: Bool
     let settles: Int
 
     /// How many paid ticks are orange so far; `nil` once all of them are.
-    @State private var lit: Int? = 0
+    @State private var lit: Int?
     @State private var fill: Task<Void, Never>?
     @Environment(\.homeBuildLog) private var log
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(month: Date, ticks: [MonthCardFigures.Tick], fills: Bool, isOnScreen: Bool, settles: Int) {
+        self.month = month
+        self.ticks = ticks
+        self.fills = fills
+        self.isOnScreen = isOnScreen
+        self.settles = settles
+        _lit = State(initialValue: fills ? 0 : nil)
+    }
 
     var body: some View {
         let shown = reduceMotion ? nil : lit
@@ -81,14 +108,19 @@ struct TickStrip: View {
             }
         }
         .frame(height: 30)
-        .onAppear(perform: start)
+        .onAppear { if isOnScreen { start() } }
+        .onChange(of: isOnScreen) { if isOnScreen { start() } }
         .onDisappear(perform: finish)
-        .onChange(of: settles) { finish() }
+        .onChange(of: settles) {
+            // Before it has started too: the fill is then over for this month.
+            _ = log.claimTicks(for: month)
+            finish()
+        }
     }
 
     private func start() {
         let paid = ticks.compactMap(\.paidOrdinal).count
-        guard log.claimTicks(for: month), !reduceMotion, paid > 0 else {
+        guard log.claimTicks(for: month), fills, !reduceMotion, paid > 0 else {
             finish()
             return
         }

@@ -40,7 +40,8 @@ targets:
         CFBundleDisplayName: Obolo
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         UIAppFonts:
           - Geist-Regular.ttf
           - Geist-Medium.ttf
