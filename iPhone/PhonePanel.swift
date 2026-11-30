@@ -86,6 +86,26 @@ extension View {
     }
 }
 
+extension View {
+    /// Any panel under a button.
+    func phonePanel<Item: Identifiable, Panel: View>(
+        _ item: Binding<Item?>,
+        anchor: @escaping (Item) -> CGRect,
+        edge: HorizontalAlignment = .leading,
+        @ViewBuilder panel: @escaping (Item, _ close: @escaping () -> Void) -> Panel
+    ) -> some View {
+        fullScreenCover(item: item) { shown in
+            PhonePanelLayer(anchor: anchor(shown), edge: edge) {
+                PhonePanels.withoutAnimation { item.wrappedValue = nil }
+            } panel: { close in
+                panel(shown, close)
+            }
+            .presentationBackground(.clear)
+            .preferredColorScheme(.dark)
+        }
+    }
+}
+
 private struct MenuPanelPresenter: ViewModifier {
     @Binding var request: MenuPanelRequest?
     @State private var pending: (() -> Void)?

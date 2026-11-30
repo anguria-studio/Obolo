@@ -25,6 +25,7 @@ final class PhoneLibrary {
 
     let calendar: Calendar
     private let store: DocumentStore
+    private let logos: PhoneLogoFiles
     private let now: () -> Date
 
     private(set) var ledger: Ledger
@@ -36,10 +37,12 @@ final class PhoneLibrary {
 
     init(
         store: DocumentStore,
+        logos: PhoneLogoFiles = .standard,
         calendar: Calendar = .autoupdatingCurrent,
         now: @escaping () -> Date = Date.init
     ) {
         self.store = store
+        self.logos = logos
         self.calendar = calendar
         self.now = now
         ledger = Ledger(document: .initial(), today: now(), calendar: calendar)
@@ -86,6 +89,36 @@ final class PhoneLibrary {
         SubscriptionDraft(subscription, isNew: false, calendar: calendar)
     }
 
+    /// A copy to add, as the Mac makes it: "<name> copy", with its own id, so that it
+    /// claims nothing of the original's. Nothing is written until it is added.
+    func duplicate(_ original: Subscription) -> Subscription {
+        var copy = original
+        copy.id = UUID()
+        copy.name = "\(original.name) copy"
+        copy.createdAt = DocumentStore.storedDate(now())
+        return copy
+    }
+
+    /// A stopped subscription brought back, for the editor to confirm: its old first
+    /// payment has almost always drifted into the past. The end date goes too: one that is
+    /// charging again does not stop on a day in the past.
+    func reactivated(_ subscription: Subscription) -> Subscription {
+        var result = subscription
+        result.status = .active
+        result.billingStoppedOn = nil
+        result.endsOn = nil
+        if result.anchorDate == nil { result.anchorDate = BillingDay(now(), calendar: calendar) }
+        return result
+    }
+
+    /// Where access ends by default: the next payment, which will not be charged, or
+    /// today when there is none.
+    func defaultEnd(for id: Subscription.ID) -> BillingDay {
+        let today = BillingDay(now(), calendar: calendar)
+        guard let next = ledger.summary(id: id)?.nextPayment else { return today }
+        return max(today, BillingDay(next, calendar: calendar))
+    }
+
     var currencyChoices: [String] {
         let storedCurrencies = document.subscriptions.flatMap { [$0.currency] + $0.priceChanges.map(\.currency) }
         let candidates = [document.settings.baseCurrency]
@@ -100,19 +133,14 @@ final class PhoneLibrary {
     }
 
     @discardableResult
-    func save(_ draft: SubscriptionDraft, replacing original: Subscription? = nil) async throws -> Subscription {
+    func save(
+        _ draft: SubscriptionDraft, replacing original: Subscription? = nil, copying source: Subscription? = nil
+    ) async throws -> Subscription {
         guard var subscription = draft.subscription() else { throw WriteError.invalidDraft }
         if let original, original.id != subscription.id { throw WriteError.invalidDraft }
 
-        guard !isBusy else { throw WriteError.busy }
-        guard isLoaded, loadError == nil else { throw WriteError.notLoaded }
-        isBusy = true
+        let latest = try await beginWrite()
         defer { isBusy = false }
-
-        // Re-read before applying a change so a completed write elsewhere is visible
-        // and a file which no longer decodes is left intact.
-        let latest = try await readDocument()
-        if latest != document { apply(latest) }
 
         let stored = latest.subscription(id: subscription.id)
         if let original {
@@ -124,7 +152,7 @@ final class PhoneLibrary {
 
         let today = now()
         let billingDay = BillingDay(today, calendar: calendar)
-        let recordedDays = Set(stored?.priceChanges.map(\.effectiveFrom) ?? [])
+        let recordedDays = Set((stored ?? source)?.priceChanges.map(\.effectiveFrom) ?? [])
         subscription = subscription
             .resolvingLegacyPause(today: today, calendar: calendar)
             .droppingFutureHistory(after: billingDay, keeping: recordedDays)
@@ -137,6 +165,12 @@ final class PhoneLibrary {
         if latest.category(id: subscription.categoryID) == nil {
             subscription.categoryID = latest.fallbackCategoryID
         }
+        // A logo file is named after the row that owns it: a copy gets its own, or shows
+        // its letter.
+        if let filename = subscription.icon.imageFilename, source != nil,
+           filename != PhoneLogoFiles.filename(for: subscription.id) {
+            subscription.icon = logos.copy(filename, to: subscription.id).map(Icon.image) ?? .initial
+        }
         if subscription != stored {
             var next = latest
             next.upsert(subscription)
@@ -144,6 +178,49 @@ final class PhoneLibrary {
             apply(next)
         }
         return subscription
+    }
+
+    /// Marks a subscription cancelled: it stops charging today, and its access runs to
+    /// `endsOn`.
+    func cancel(_ id: Subscription.ID, endsOn: BillingDay) async throws {
+        var next = try await beginWrite()
+        defer { isBusy = false }
+        guard var subscription = next.subscription(id: id) else { throw WriteError.missingSubscription }
+        subscription.status = .cancelled
+        subscription.billingStoppedOn = BillingDay(now(), calendar: calendar)
+        subscription.endsOn = endsOn
+        next.upsert(subscription)
+        try await store.save(next)
+        apply(next)
+    }
+
+    /// Removes a subscription, and its logo after it. Sync needs nothing more: it finds a
+    /// deletion by the row's absence.
+    func delete(_ id: Subscription.ID) async throws {
+        var next = try await beginWrite()
+        defer { isBusy = false }
+        guard let index = next.subscriptions.firstIndex(where: { $0.id == id }) else { throw WriteError.missingSubscription }
+        let removed = next.subscriptions.remove(at: index)
+        try await store.save(next)
+        apply(next)
+        if let filename = removed.icon.imageFilename { logos.delete(filename) }
+    }
+
+    /// Claims the library for one write, and re-reads it first, so that a completed write
+    /// elsewhere is visible and a file which no longer decodes is left intact. The caller
+    /// gives it back (`isBusy`).
+    private func beginWrite() async throws -> StoreDocument {
+        guard !isBusy else { throw WriteError.busy }
+        guard isLoaded, loadError == nil else { throw WriteError.notLoaded }
+        isBusy = true
+        do {
+            let latest = try await readDocument()
+            if latest != document { apply(latest) }
+            return latest
+        } catch {
+            isBusy = false
+            throw error
+        }
     }
 
     private func readDocument() async throws -> StoreDocument {

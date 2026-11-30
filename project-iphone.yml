@@ -72,6 +72,7 @@ targets:
     platform: macOS
     sources:
       - path: iPhone/PhoneLibrary.swift
+      - path: iPhone/PhoneLogoFiles.swift
       - path: iPhone/Home/HomeGeometry.swift
       - path: iPhone/Home/CubeHit.swift
       - path: iPhone/Home/RingHit.swift

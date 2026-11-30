@@ -48,6 +48,95 @@ struct PhoneLibraryTests {
         #expect(model.subscription(added.id)?.price == 20)
     }
 
+    @Test("Cancelling stops billing today and keeps the access date")
+    func cancels() async throws {
+        let (model, store, root) = try await filled()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plan = try #require(model.document.subscriptions.first)
+        // The next payment, which will not be charged; today when there is none.
+        #expect(model.defaultEnd(for: plan.id) == BillingDay(try #require(model.ledger.summary(id: plan.id)?.nextPayment), calendar: model.calendar))
+        #expect(model.defaultEnd(for: UUID()) == day(15))
+        try await model.cancel(plan.id, endsOn: day(27))
+        let stored = try #require(try await store.load().subscription(id: plan.id))
+        #expect(stored.status == .cancelled && stored.billingStoppedOn == day(15) && stored.endsOn == day(27))
+        #expect(stored.price == plan.price && stored.priceChanges == plan.priceChanges && stored.anchorDate == plan.anchorDate)
+        await #expect(throws: PhoneLibrary.WriteError.missingSubscription) { try await model.cancel(UUID(), endsOn: self.day(27)) }
+
+        // Back again: charging, with no end.
+        let back = model.reactivated(stored)
+        #expect(back.status == .active && back.billingStoppedOn == nil && back.endsOn == nil && back.anchorDate == plan.anchorDate)
+        _ = try await model.save(model.editDraft(back), replacing: stored)
+        #expect(model.subscription(plan.id)?.status == .active && model.subscription(plan.id)?.billingStoppedOn == nil)
+        var undated = stored
+        undated.anchorDate = nil
+        #expect(model.reactivated(undated).anchorDate == day(15))
+    }
+
+    @Test("Deleting removes the row and then its logo; sync sees it as deleted")
+    func deletes() async throws {
+        let (model, store, root) = try await filled()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plan = try #require(model.document.subscriptions.first)
+        let before = model.document
+        let logo = root.appending(path: "Icons/\(PhoneLogoFiles.filename(for: plan.id))")
+        #expect(FileManager.default.fileExists(atPath: logo.path(percentEncoded: false)))
+        try await model.delete(plan.id)
+        let stored = try await store.load()
+        #expect(model.subscription(plan.id) == nil && stored.subscription(id: plan.id) == nil)
+        #expect(model.document.subscriptions.count == before.subscriptions.count - 1)
+        #expect(!FileManager.default.fileExists(atPath: logo.path(percentEncoded: false)))
+        // The row's absence is all that a merge needs.
+        let base = SyncedDocument(document: before), local = SyncedDocument(document: model.document)
+        let merged = try SyncMerge.merge(base: base, local: local, remote: base, today: day(15).startOfDay(in: model.calendar), calendar: model.calendar)
+        #expect(merged.conflicts.isEmpty && !merged.changesForRemoteStore.changes.isEmpty)
+        await #expect(throws: PhoneLibrary.WriteError.missingSubscription) { try await model.delete(plan.id) }
+    }
+
+    @Test("A duplicate has its own id and logo, and the original's prices")
+    func duplicates() async throws {
+        let (model, _, root) = try await filled()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plan = try #require(model.document.subscriptions.first)
+        let copy = model.duplicate(plan)
+        #expect(copy.name == "Studio copy" && copy.id != plan.id && model.document.subscriptions.count == 1)
+        let added = try await model.save(model.editDraft(copy), copying: plan)
+        #expect(added.id == copy.id && added.price == plan.price && added.priceChanges == plan.priceChanges)
+        #expect(added.icon == .image(PhoneLogoFiles.filename(for: copy.id)))
+        // Deleting one leaves the other its logo.
+        try await model.delete(plan.id)
+        let logo = root.appending(path: "Icons/\(PhoneLogoFiles.filename(for: copy.id))")
+        #expect(FileManager.default.fileExists(atPath: logo.path(percentEncoded: false)))
+        // Without a file to copy it shows its letter.
+        try await model.delete(copy.id)
+        var missing = plan
+        missing.icon = .image(PhoneLogoFiles.filename(for: UUID()))
+        var draft = model.editDraft(model.duplicate(missing))
+        draft.icon = missing.icon
+        #expect(try await model.save(draft, copying: missing).icon == .initial)
+    }
+
+    /// One monthly subscription with a logo.
+    private func filled() async throws -> (PhoneLibrary, DocumentStore, URL) {
+        let root = temporaryDirectory()
+        let icons = root.appending(path: "Icons", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: icons, withIntermediateDirectories: true)
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let model = makeLibrary(store: store, logos: PhoneLogoFiles(directory: icons))
+        await model.load()
+        var draft = model.newDraft()
+        draft.name = "Studio"
+        draft.priceText = "12.34"
+        draft.hasAnchor = true
+        draft.anchorDate = day(2)
+        draft.priceChanges = [.init(date: day(13), priceText: "20", currency: draft.currency)]
+        var plan = try await model.save(draft)
+        try Data("logo".utf8).write(to: icons.appending(path: PhoneLogoFiles.filename(for: plan.id)))
+        var edit = model.editDraft(plan)
+        edit.icon = .image(PhoneLogoFiles.filename(for: plan.id))
+        plan = try await model.save(edit, replacing: plan)
+        return (model, store, root)
+    }
+
     @Test("An ordinary edit preserves a stored multi-currency price history")
     func keepsHistory() async throws {
         let root = temporaryDirectory()
@@ -183,10 +272,10 @@ struct PhoneLibraryTests {
         #expect(model.ledger.missingRateCount == 1)
     }
 
-    private func makeLibrary(store: DocumentStore) -> PhoneLibrary {
+    private func makeLibrary(store: DocumentStore, logos: PhoneLogoFiles = .standard) -> PhoneLibrary {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        return PhoneLibrary(store: store, calendar: calendar) {
+        return PhoneLibrary(store: store, logos: logos, calendar: calendar) {
             day(15).startOfDay(in: calendar)
         }
     }

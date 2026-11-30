@@ -8,6 +8,11 @@ struct DetailSheet: View {
 
     @State private var picked: Date?
     @State private var editor: EditorRoute?
+    @State private var menu: MenuPanelRequest?
+    @State private var moreFrame: CGRect = .zero
+    @State private var cancelling: CancelRoute?
+    @State private var deleting: Subscription?
+    @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
@@ -23,7 +28,25 @@ struct DetailSheet: View {
         }
         .phoneSheet()
         .sheet(item: $editor) { route in
-            PhoneSubscriptionEditor(model: model, original: route.original, draft: route.draft)
+            PhoneSubscriptionEditor(model: model, original: route.original, draft: route.draft, copying: route.copying)
+        }
+        .menuPanel($menu)
+        .phonePanel($cancelling, anchor: \.anchor, edge: .trailing) { route, close in
+            CancelPanel(name: route.name, end: route.end, today: model.ledger.today, calendar: model.calendar, onKeep: close) { end in
+                close()
+                write { try await model.cancel(id, endsOn: end) }
+            }
+        }
+        .alert("Delete \(deleting?.name ?? "subscription")?", isPresented: isPresented($deleting), presenting: deleting) { subscription in
+            Button("Delete", role: .destructive) { write { try await model.delete(subscription.id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { subscription in
+            Text(verbatim: deleteMessage(subscription))
+        }
+        .alert("Couldn’t save", isPresented: isPresented($problem)) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(problem ?? "")
         }
         // Gone while it was open: deleted here, or on another device.
         .onChange(of: model.subscription(id) == nil) { _, isGone in
@@ -79,10 +102,58 @@ struct DetailSheet: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("detail-name")
             Spacer(minLength: 0)
-            Color.clear.frame(width: 40, height: 40)
+            PhoneCircleButton(symbol: "ellipsis", label: "More", onFrame: { moreFrame = $0 }) {
+                openMenu(subscription)
+            }
+            .accessibilityIdentifier("detail-more")
         }
         .padding(.horizontal, 14)
         .padding(.top, 6)
+    }
+
+    // MARK: More
+
+    private func openMenu(_ subscription: Subscription) {
+        PhonePanels.withoutAnimation {
+            menu = MenuPanelRequest(anchor: moreFrame, title: "More", identifier: "detail-menu", rows: [
+                .init(title: "Duplicate") {
+                    let copy = model.duplicate(subscription)
+                    editor = EditorRoute(original: nil, draft: model.editDraft(copy), copying: subscription)
+                },
+                subscription.status.isBilling
+                    ? .init(title: "Mark as cancelled…") {
+                        PhonePanels.withoutAnimation {
+                            cancelling = CancelRoute(anchor: moreFrame, name: subscription.name, end: model.defaultEnd(for: id))
+                        }
+                    }
+                    : .init(title: "Reactivate") {
+                        editor = EditorRoute(original: subscription, draft: model.editDraft(model.reactivated(subscription)))
+                    },
+                .init(title: "Delete…", isDestructive: true) { deleting = subscription },
+            ])
+        }
+    }
+
+    /// What goes with it, the way to keep it, and that it is for good.
+    private func deleteMessage(_ subscription: Subscription) -> String {
+        var text = "This can’t be undone. "
+        if let paid = model.ledger.summary(id: subscription.id)?.paidSoFar, paid.count > 0 {
+            let total = paid.totalsByCurrency.sorted { $0.key < $1.key }
+                .map { MoneyFormatting.amount($0.value, currency: $0.key, locale: locale) }
+                .joined(separator: " + ")
+            text += "It also removes \(paid.count) \(paid.count == 1 ? "payment" : "payments") of history (\(total)). "
+        }
+        return text + "To keep its history, mark it as cancelled instead."
+    }
+
+    private func write(_ change: @escaping () async throws -> Void) {
+        Task {
+            do { try await change() } catch { problem = error.localizedDescription }
+        }
+    }
+
+    private func isPresented<Value>(_ value: Binding<Value?>) -> Binding<Bool> {
+        Binding { value.wrappedValue != nil } set: { if !$0 { value.wrappedValue = nil } }
     }
 
     // MARK: History
@@ -182,8 +253,16 @@ struct DetailSheet: View {
 
     private struct EditorRoute: Identifiable {
         let id = UUID()
-        let original: Subscription
+        let original: Subscription?
         let draft: SubscriptionDraft
+        var copying: Subscription?
+    }
+
+    private struct CancelRoute: Identifiable {
+        let id = UUID()
+        let anchor: CGRect
+        let name: String
+        let end: BillingDay
     }
 }
 

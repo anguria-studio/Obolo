@@ -4,6 +4,8 @@ import SwiftUI
 struct PhoneSubscriptionEditor: View {
     let model: PhoneLibrary
     let original: Subscription?
+    /// What a new one is a copy of.
+    let copying: Subscription?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
@@ -18,9 +20,10 @@ struct PhoneSubscriptionEditor: View {
     private let initialCycleSelection: CycleSelection
     private let initialCustomMonths: String
 
-    init(model: PhoneLibrary, original: Subscription?, draft: SubscriptionDraft) {
+    init(model: PhoneLibrary, original: Subscription?, draft: SubscriptionDraft, copying: Subscription? = nil) {
         self.model = model
         self.original = original
+        self.copying = copying
         let selection: CycleSelection = BillingCycle.fixedCases.contains(draft.cycle) ? .fixed(draft.cycle) : .custom
         let months = selection == .custom ? (draft.cycle.months ?? 2).formatted(.number.grouping(.never)) : ""
         initialDraft = draft
@@ -252,7 +255,7 @@ struct PhoneSubscriptionEditor: View {
         Task {
             defer { isSaving = false }
             do {
-                _ = try await model.save(prepared, replacing: original)
+                _ = try await model.save(prepared, replacing: original, copying: copying)
                 dismiss()
             } catch {
                 saveError = error.localizedDescription

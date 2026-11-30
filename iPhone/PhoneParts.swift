@@ -44,6 +44,15 @@ struct PhoneCircleButton: View {
     let symbol: String
     let label: LocalizedStringKey
     let action: () -> Void
+    /// Where it is, in the screen's coordinates.
+    var onFrame: (CGRect) -> Void = { _ in }
+
+    init(symbol: String, label: LocalizedStringKey, onFrame: @escaping (CGRect) -> Void = { _ in }, action: @escaping () -> Void) {
+        self.symbol = symbol
+        self.label = label
+        self.onFrame = onFrame
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
@@ -53,6 +62,7 @@ struct PhoneCircleButton: View {
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(PhoneDS.Palette.bg200))
                 .overlay(Circle().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onFrame($0) }
                 .padding(2)
                 .contentShape(Circle())
         }

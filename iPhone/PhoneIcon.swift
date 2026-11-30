@@ -60,21 +60,17 @@ final class PhoneLogos {
     static let shared = PhoneLogos()
 
     private var cache: [String: Logo?] = [:]
-    private let directory = URL.applicationSupportDirectory
-        .appending(path: DocumentStore.directoryName, directoryHint: .isDirectory)
-        .appending(path: "Icons", directoryHint: .isDirectory)
+    private let files = PhoneLogoFiles.standard
 
     func logo(named name: String) -> Logo? {
-        // Only the store's own shape of a name ever reaches a path.
-        guard Icon.isValidImageFilename(name) else { return nil }
         if let known = cache[name] { return known }
-        let dark = (name as NSString).deletingPathExtension + "-dark.png"
-        let logo = read(dark).map { Logo(image: $0, isDark: true) } ?? read(name).map { Logo(image: $0, isDark: false) }
+        let logo = read(files.darkURL(besideLogo: name)).map { Logo(image: $0, isDark: true) }
+            ?? read(files.url(name)).map { Logo(image: $0, isDark: false) }
         cache[name] = .some(logo)
         return logo
     }
 
-    private func read(_ name: String) -> UIImage? {
-        UIImage(contentsOfFile: directory.appending(path: name, directoryHint: .notDirectory).path(percentEncoded: false))
+    private func read(_ url: URL?) -> UIImage? {
+        url.flatMap { UIImage(contentsOfFile: $0.path(percentEncoded: false)) }
     }
 }
