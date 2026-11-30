@@ -1,0 +1,380 @@
+import OboloCore
+import SwiftUI
+
+/// One subscription, over All: what it costs, its facts, its payments and its prices.
+struct DetailSheet: View {
+    let model: PhoneLibrary
+    let id: Subscription.ID
+
+    @State private var picked: Date?
+    @State private var editor: EditorRoute?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Group {
+            if let summary = model.ledger.summary(id: id) {
+                let figures = DetailFigures(summary, ledger: model.ledger, locale: locale)
+                content(figures, subscription: summary.subscription)
+            } else {
+                Color.clear
+            }
+        }
+        .phoneSheet()
+        .sheet(item: $editor) { route in
+            PhoneSubscriptionEditor(model: model, original: route.original, draft: route.draft)
+        }
+        // Gone while it was open: deleted here, or on another device.
+        .onChange(of: model.subscription(id) == nil) { _, isGone in
+            if isGone { dismiss() }
+        }
+    }
+
+    private func content(_ figures: DetailFigures, subscription: Subscription) -> some View {
+        VStack(spacing: 0) {
+            topRow(figures, subscription: subscription)
+            ScrollView {
+                VStack(spacing: 0) {
+                    DetailReadout(figures: figures)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 26)
+                    DetailFacts(figures: figures)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 18)
+                    history(figures, subscription: subscription)
+                        .padding(.top, 20)
+                    DetailPrices(figures: figures)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 16)
+                    if let reminder = figures.reminder {
+                        reminderRow(reminder)
+                            .padding(.horizontal, 22)
+                            .padding(.top, 14)
+                    }
+                }
+                .padding(.bottom, 20)
+                // A tap on anything else puts a lit payment out.
+                .contentShape(Rectangle())
+                .onTapGesture { picked = nil }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .accessibilityIdentifier("detail-scroll")
+            .safeAreaInset(edge: .bottom, spacing: 0) { buttons(figures, subscription: subscription) }
+        }
+    }
+
+    // MARK: Top
+
+    private func topRow(_ figures: DetailFigures, subscription: Subscription) -> some View {
+        HStack(spacing: 10) {
+            PhoneCircleButton(symbol: "xmark", label: "Close") { dismiss() }
+                .accessibilityIdentifier("detail-close")
+            Spacer(minLength: 0)
+            PhoneIcon(subscription: subscription, size: 32)
+            Text(figures.name)
+                .font(PhoneDS.font(.sansMedium, 17))
+                .foregroundStyle(PhoneDS.Palette.ink)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("detail-name")
+            Spacer(minLength: 0)
+            Color.clear.frame(width: 40, height: 40)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+    }
+
+    // MARK: History
+
+    @ViewBuilder
+    private func history(_ figures: DetailFigures, subscription: Subscription) -> some View {
+        let items = figures.history.items
+        if items.isEmpty {
+            Text("Add the first payment to see the price history.")
+                .font(PhoneDS.font(.sans, 15))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 150)
+                .padding(.horizontal, 32)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                DetailHistoryChart(
+                    scene: scene(figures, subscription: subscription),
+                    items: items,
+                    picked: $picked,
+                    label: figures.spokenHistory(calendar: model.calendar, locale: locale),
+                    text: { figures.text($0, calendar: model.calendar, locale: locale) }
+                )
+                .frame(height: 150)
+                .padding(.horizontal, 4)
+                Group {
+                    if let item = figures.history.item(id: picked) {
+                        Text(figures.text(item, calendar: model.calendar, locale: locale))
+                            .phoneLabel(size: 11, color: PhoneDS.Palette.ink)
+                            .monospacedDigit()
+                            .accessibilityIdentifier("detail-payment")
+                    } else {
+                        DetailLegend(
+                            hasNext: items.contains { $0.state == .next }, hasToCome: items.contains { $0.state == .toCome }
+                        )
+                    }
+                }
+                .lineLimit(1)
+                .frame(height: 22)
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private func scene(_ figures: DetailFigures, subscription: Subscription) -> IsoScene {
+        switch figures.kind {
+        case .yearTrays: .yearTrays(figures.history)
+        case .yearStrip: .yearStrip(figures.history)
+        case .coinColumns: .coinColumns(figures.history, subscription: subscription)
+        }
+    }
+
+    // MARK: Bottom
+
+    private func reminderRow(_ reminder: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "bell")
+                .font(.system(size: 15, weight: .light))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .frame(width: 18)
+            (Text("Remind ") + Text(reminder).foregroundStyle(PhoneDS.Palette.ink)).phoneLabel()
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: "Remind \(reminder)"))
+        .accessibilityIdentifier("detail-reminder")
+    }
+
+    private func buttons(_ figures: DetailFigures, subscription: Subscription) -> some View {
+        HStack(spacing: 10) {
+            if let page = figures.accountPage {
+                Button { openURL(page) } label: {
+                    HStack(spacing: 8) {
+                        Text("Account page")
+                        Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .medium))
+                    }
+                }
+                .buttonStyle(PhoneButtonStyle(isPrimary: false))
+                .accessibilityLabel("Account page")
+                .accessibilityHint("Opens in the browser")
+            }
+            Button("Edit") { editor = EditorRoute(original: subscription, draft: model.editDraft(subscription)) }
+                .buttonStyle(PhoneButtonStyle(isPrimary: true))
+                .accessibilityIdentifier("detail-edit")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 24)
+        .background {
+            LinearGradient(
+                stops: [.init(color: PhoneDS.Palette.bg100.opacity(0), location: 0), .init(color: PhoneDS.Palette.bg100, location: 0.3)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private struct EditorRoute: Identifiable {
+        let id = UUID()
+        let original: Subscription
+        let draft: SubscriptionDraft
+    }
+}
+
+// MARK: - Parts
+
+/// The label, the charge with its period, and the other period under it.
+private struct DetailReadout: View {
+    let figures: DetailFigures
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                CategorySquare(category: figures.category)
+                Text(figures.category.name)
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .lineLimit(1)
+                if let status = figures.status {
+                    Text("· \(status)")
+                        .foregroundStyle(figures.statusTone == .trial ? PhoneDS.Palette.accent : PhoneDS.Palette.inkDisabled)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .layoutPriority(1)
+                }
+            }
+            .phoneLabel()
+            .frame(height: 16)
+
+            Text(amount)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.4)
+                // Its own height, then the row's: proposed 64 pt, it would shrink to it.
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(height: 64, alignment: .leading)
+                .padding(.top, 6)
+
+            Text(figures.missingRate ?? figures.other)
+                .font(PhoneDS.font(.mono, 13))
+                .tracking(0.26)
+                .monospacedDigit()
+                .foregroundStyle(figures.missingRate == nil ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.warning)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(height: 20)
+                .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: figures.spoken))
+        .accessibilityIdentifier("detail-readout")
+    }
+
+    /// One text, so that the number, its symbol and its period shrink together.
+    private var amount: AttributedString {
+        let parts = HomeText.split(figures.amount)
+        func piece(_ text: String, _ face: PhoneDS.Face, _ size: CGFloat, _ color: Color, gap: CGFloat = 0) -> AttributedString {
+            var result = AttributedString(text)
+            result.font = PhoneDS.font(face, size)
+            result.foregroundColor = color
+            if face == .sans { result.kern = -0.025 * size }
+            if gap > 0, let last = result.characters.indices.last { result[last...].kern = gap }
+            return result
+        }
+        var text = AttributedString()
+        if figures.isEstimate { text += piece("~", .sans, 60, PhoneDS.Palette.warning) }
+        if !parts.prefix.isEmpty { text += piece(parts.prefix, .sans, 28, PhoneDS.Palette.inkMuted, gap: 8) }
+        text += piece(parts.number, .sans, 60, PhoneDS.Palette.ink, gap: 8)
+        if !parts.suffix.isEmpty { text += piece(parts.suffix, .sans, 28, PhoneDS.Palette.inkMuted, gap: 8) }
+        text += piece(figures.period, .mono, 15, PhoneDS.Palette.inkMuted)
+        return text
+    }
+}
+
+private struct DetailFacts: View {
+    let figures: DetailFigures
+
+    var body: some View {
+        FactsLayout {
+            fact("Next", figures.next, isSoon: figures.isNextSoon)
+            fact("Total spent", figures.spent, isSeparated: true)
+            fact("Since", figures.since, isSeparated: true)
+        }
+        .padding(.horizontal, 19)
+        .padding(.vertical, 15)
+        .phoneCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("detail-facts")
+    }
+
+    private func fact(_ title: String, _ value: String, isSoon: Bool = false, isSeparated: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .phoneLabel(size: 10.5)
+                .frame(height: 16)
+            Text(value)
+                .font(PhoneDS.font(.mono, 15))
+                .tracking(0.3)
+                .monospacedDigit()
+                .foregroundStyle(isSoon ? PhoneDS.Palette.warning : PhoneDS.Palette.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(height: 20)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, isSeparated ? 12 : 0)
+        .padding(.trailing, 6)
+        .overlay(alignment: .leading) {
+            if isSeparated { Rectangle().fill(PhoneDS.Palette.line).frame(width: 1) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(value)
+    }
+
+    /// Three columns, the middle one widest: a long total fits.
+    private struct FactsLayout: Layout {
+        private let weights: [CGFloat] = [0.75, 1.2, 1]
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let width = proposal.width ?? 336
+            let height = subviews.map { $0.sizeThatFits(.init(width: width / 3, height: nil)).height }.max() ?? 0
+            return CGSize(width: width, height: height)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            var x = bounds.minX
+            for (subview, weight) in zip(subviews, weights) {
+                let width = bounds.width * weight / weights.reduce(0, +)
+                subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: .init(width: width, height: bounds.height))
+                x += width
+            }
+        }
+    }
+}
+
+private struct DetailPrices: View {
+    let figures: DetailFigures
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let one = figures.onePrice {
+                HStack(spacing: 8) {
+                    Text(one.text)
+                        .font(PhoneDS.font(.sans, 14))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let payments = one.payments {
+                        Text(payments)
+                            .font(PhoneDS.font(.mono, 13))
+                            .tracking(0.26)
+                            .foregroundStyle(PhoneDS.Palette.ink)
+                            .fixedSize()
+                    }
+                }
+                .frame(height: 42)
+                .accessibilityElement(children: .combine)
+            }
+            ForEach(figures.prices) { price in
+                HStack(spacing: 8) {
+                    Text(price.start)
+                        .font(PhoneDS.font(.sans, 14))
+                        .foregroundStyle(price.isCurrent ? PhoneDS.Palette.ink : PhoneDS.Palette.inkMuted)
+                        .frame(width: 120, alignment: .leading)
+                    Text(price.amount)
+                        .font(PhoneDS.font(.mono, 14))
+                        .tracking(0.28)
+                        .foregroundStyle(PhoneDS.Palette.ink)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(price.note)
+                        .font(PhoneDS.font(.mono, 13))
+                        .tracking(0.26)
+                        .foregroundStyle(
+                            price.direction > 0 ? PhoneDS.Palette.danger
+                                : price.direction < 0 ? PhoneDS.Palette.positive : PhoneDS.Palette.inkMuted
+                        )
+                        .fixedSize()
+                }
+                .monospacedDigit()
+                .lineLimit(1)
+                .frame(height: 42)
+                .overlay(alignment: .top) {
+                    if price.id > 0 { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("detail-price-\(price.id)")
+            }
+        }
+        .padding(.horizontal, 19)
+        .padding(.vertical, 3)
+        .phoneCard()
+    }
+}

@@ -1,0 +1,82 @@
+import SwiftUI
+
+extension View {
+    /// A large sheet in the app's own look: a grab handle, the near-black ground and a
+    /// faint top edge.
+    func phoneSheet() -> some View {
+        VStack(spacing: 0) {
+            Capsule()
+                .fill(PhoneDS.Palette.bg400)
+                .frame(width: 38, height: 5)
+                .padding(.top, 8)
+                .accessibilityHidden(true)
+            frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background {
+            UnevenRoundedRectangle(topLeadingRadius: PhoneSheet.radius, topTrailingRadius: PhoneSheet.radius, style: .continuous)
+                .stroke(PhoneDS.Palette.ink.opacity(0.08), lineWidth: 2)
+                // Only the top edge: it fades before the sides.
+                .mask(alignment: .top) { Rectangle().frame(height: PhoneSheet.radius) }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.hidden)
+        .presentationCornerRadius(PhoneSheet.radius)
+        .presentationBackground(PhoneDS.Palette.bg100)
+        .preferredColorScheme(.dark)
+    }
+
+    /// A small card: a group of facts.
+    func phoneCard() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return background(shape.fill(PhoneDS.Palette.bg200))
+            .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+    }
+}
+
+enum PhoneSheet {
+    static let radius: CGFloat = 38
+}
+
+/// A 40 pt circle on a sheet's top row.
+struct PhoneCircleButton: View {
+    let symbol: String
+    let label: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(PhoneDS.Palette.bg200))
+                .overlay(Circle().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+                .padding(2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .padding(-2)
+        .accessibilityLabel(label)
+    }
+}
+
+/// A sheet's wide button: one orange, the others outlined.
+struct PhoneButtonStyle: ButtonStyle {
+    let isPrimary: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(PhoneDS.font(.sansMedium, 17))
+            .foregroundStyle(isPrimary ? PhoneDS.Palette.accentInk : PhoneDS.Palette.ink)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+            .frame(height: 50)
+            .background(Capsule().fill(isPrimary ? PhoneDS.Palette.accent : .clear))
+            .overlay(Capsule().strokeBorder(isPrimary ? .clear : PhoneDS.Palette.lineStrong, lineWidth: 1))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+            .contentShape(Capsule())
+    }
+}

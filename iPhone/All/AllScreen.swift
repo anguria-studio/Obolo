@@ -12,6 +12,7 @@ struct AllScreen: View {
     @FocusState private var isTyping: Bool
     @State private var position = ScrollPosition(edge: .top)
     @State private var sortPanel: MenuPanelRequest?
+    @State private var detail: DetailRoute?
     @State private var editor: EditorRoute?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -34,8 +35,13 @@ struct AllScreen: View {
         .background(PhoneDS.Palette.bg100)
         .menuPanel($sortPanel)
         #if DEBUG
+        .onChange(of: model.isLoaded, initial: true) { _, isLoaded in
+            guard isLoaded, let name = UserDefaults.standard.string(forKey: "detail") else { return }
+            detail = model.document.subscriptions.first { $0.name == name }.map { DetailRoute(id: $0.id) }
+        }
         .onAppear { if UserDefaults.standard.bool(forKey: "allInactive") { filter = .inactive } }
         #endif
+        .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
         .sheet(item: $editor) { route in
             PhoneSubscriptionEditor(model: model, original: route.original, draft: route.draft)
         }
@@ -131,7 +137,7 @@ struct AllScreen: View {
     }
 
     private func open(_ row: SubscriptionSummary) {
-        editor = EditorRoute(original: row.subscription, draft: model.editDraft(row.subscription))
+        detail = DetailRoute(id: row.id)
     }
 
     // MARK: Header
@@ -319,6 +325,8 @@ struct AllScreen: View {
                 .disabled(model.isBusy)
         }
     }
+
+    private struct DetailRoute: Identifiable { let id: Subscription.ID }
 
     private struct EditorRoute: Identifiable {
         let id = UUID()

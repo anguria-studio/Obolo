@@ -30,6 +30,7 @@ targets:
     sources:
       - path: iPhone
       - path: Shared/HomeBuildLog.swift
+      - path: Shared/IsoScene.swift
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
       - path: App/Resources/Fonts
@@ -78,6 +79,8 @@ targets:
       - path: iPhone/Home/HomePlaces.swift
       - path: iPhone/Home/HomeBuild.swift
       - path: iPhone/All/AllModel.swift
+      - path: iPhone/Detail/DetailFigures.swift
+      - path: Shared/IsoScene.swift
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift
       - path: Shared/HomeBuildLog.swift

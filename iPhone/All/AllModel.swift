@@ -214,7 +214,7 @@ struct AllCardText: Equatable {
         func capitalised(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
         guard row.status.isBilling else {
             // An end that is today or past is just "Cancelled": access has stopped.
-            guard let ends = row.subscription.endsOn, ends > BillingDay(today, calendar: calendar) else {
+            guard let ends = row.subscription.endsOn, row.hasAccessLeft(today: today, calendar: calendar) else {
                 return (Status.cancelled.displayName, .ended)
             }
             let when = DateFormatting.renewal(ends.startOfDay(in: calendar), today: today, calendar: calendar, locale: locale)

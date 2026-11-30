@@ -399,6 +399,8 @@ final class HomeScrubUITests: XCTestCase {
         if !row.exists || !row.isHittable { for _ in 0..<2 { app.swipeDown(velocity: .fast) } }
         for _ in 0..<8 where !row.exists || !row.isHittable { app.swipeUp(velocity: .slow) }
         row.tap()
+        XCTAssertTrue(app.buttons["detail-edit"].waitForExistence(timeout: 3))
+        app.buttons["detail-edit"].tap()
         XCTAssertTrue(app.navigationBars["Edit Subscription"].waitForExistence(timeout: 3))
         let status = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Status'")).firstMatch
         for _ in 0..<4 where !status.exists || !status.isHittable { app.swipeUp(velocity: .slow) }
@@ -409,6 +411,8 @@ final class HomeScrubUITests: XCTestCase {
             predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Edit Subscription"]
         )
         XCTAssertEqual(XCTWaiter().wait(for: [closed], timeout: 5), .completed)
+        app.buttons["detail-close"].tap()
+        sleep(1)
         // Scrolling minimised the bar: its one tab opens it.
         let home = app.tabBars.buttons["Home"].firstMatch
         if !home.exists { app.tabBars.buttons["All"].firstMatch.tap() }
