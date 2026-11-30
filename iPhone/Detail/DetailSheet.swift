@@ -409,11 +409,14 @@ private struct DetailPrices: View {
     var body: some View {
         VStack(spacing: 0) {
             if let one = figures.onePrice {
-                HStack(spacing: 8) {
+                HStack(spacing: 0) {
+                    // On a narrow phone the text shrinks a little, so its date, at the end,
+                    // is never cut off.
                     Text(one.text)
                         .font(PhoneDS.font(.sans, 14))
                         .foregroundStyle(PhoneDS.Palette.inkMuted)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.65)
                     Spacer(minLength: 8)
                     if let payments = one.payments {
                         Text(payments)
