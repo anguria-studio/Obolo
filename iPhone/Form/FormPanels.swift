@@ -4,19 +4,12 @@ import SwiftUI
 /// A panel the form opened.
 struct FormPanel: Identifiable {
     enum Anchor: Hashable {
-        case icon, currency, category, repeats, firstPayment, trialEnds
-        case change(UUID)
-    }
-
-    enum Day: Equatable {
-        case firstPayment, trialEnds
-        case change(UUID)
+        case icon, currency, category, repeats
     }
 
     enum Kind {
         case icon(Subscription)
         case currency, category, repeats
-        case day(Day)
     }
 
     let id = UUID()
@@ -92,13 +85,6 @@ private struct FormPanelLayer: View {
                     }
                 }
             }
-        case .day(let day):
-            PhonePanelLayer(anchor: CGRect(x: 16, y: panel.anchor.minY, width: UIScreen.main.bounds.width - 32, height: panel.anchor.height), edge: .trailing, gap: 6, onClosed: onClosed) { close in
-                FormDayPanel(
-                    day: binding(day), isSet: day == .firstPayment ? $draft.hasAnchor : nil,
-                    today: BillingDay(model.ledger.today, calendar: model.calendar), calendar: model.calendar, onClose: close
-                )
-            }
         }
     }
 
@@ -111,19 +97,6 @@ private struct FormPanelLayer: View {
         var result = subscription
         result.icon = draft.icon
         return result
-    }
-
-    private func binding(_ day: FormPanel.Day) -> Binding<BillingDay> {
-        switch day {
-        case .firstPayment: $draft.anchorDate
-        case .trialEnds: $draft.endDate
-        case .change(let id):
-            Binding {
-                draft.priceChanges.first { $0.id == id }?.date ?? draft.anchorDate
-            } set: { date in
-                if let index = draft.priceChanges.firstIndex(where: { $0.id == id }) { draft.priceChanges[index].date = date }
-            }
-        }
     }
 }
 
@@ -238,71 +211,6 @@ private struct FormCategoryPanel: View {
             }
             .frame(width: width, height: min(400, CGFloat((categories.count + 1) / 2) * 48 + 12))
         }
-    }
-}
-
-/// The system's calendar in the app's panel. A day applies at once; a tap outside closes.
-private struct FormDayPanel: View {
-    @Binding var day: BillingDay
-    /// Set while the day may also be none.
-    let isSet: Binding<Bool>?
-    let today: BillingDay
-    let calendar: Calendar
-    let onClose: () -> Void
-
-    var body: some View {
-        FormPanelBox(title: "Choose a day", identifier: "day-panel", onClose: onClose) {
-            VStack(spacing: 0) {
-                PhoneCalendar(day: Binding {
-                    isSet?.wrappedValue == false ? today : day
-                } set: {
-                    day = $0
-                    isSet?.wrappedValue = true
-                }, calendar: calendar)
-                HStack {
-                    if let isSet {
-                        Button("No date") {
-                            isSet.wrappedValue = false
-                            onClose()
-                        }
-                        .buttonStyle(FormPillStyle())
-                        // Verbatim: a localized key would take the label's capitals.
-                        .accessibilityLabel(Text(verbatim: "No date"))
-                        .accessibilityIdentifier("day-none")
-                    }
-                    Spacer()
-                    Button("Today") {
-                        day = today
-                        isSet?.wrappedValue = true
-                    }
-                    .buttonStyle(FormPillStyle())
-                    .accessibilityLabel(Text(verbatim: "Today"))
-                    .accessibilityIdentifier("day-today")
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .frame(width: 352)
-        }
-    }
-}
-
-struct PhoneCalendar: View {
-    @Binding var day: BillingDay
-    let calendar: Calendar
-
-    var body: some View {
-        DatePicker(
-            "Day",
-            selection: Binding { day.startOfDay(in: calendar) } set: { day = BillingDay($0, calendar: calendar) },
-            displayedComponents: .date
-        )
-        .datePickerStyle(.graphical)
-        .labelsHidden()
-        .tint(PhoneDS.Palette.accent)
-        .environment(\.calendar, calendar)
-        .environment(\.timeZone, calendar.timeZone)
-        .accessibilityIdentifier("phone-calendar")
     }
 }
 

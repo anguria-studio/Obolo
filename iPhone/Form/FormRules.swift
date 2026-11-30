@@ -189,3 +189,45 @@ struct FormCycle: Equatable {
     /// A hundred years, well short of where the calendar stops adding months.
     static let longest = 1200
 }
+
+/// A date of the form, whose wheels open under its row. One is open at a time.
+enum FormDay: Hashable {
+    case firstPayment, trialEnds
+    case change(UUID)
+}
+
+extension SubscriptionDraft {
+    /// The day, or `nil` where it is empty.
+    subscript(day day: FormDay) -> BillingDay? {
+        get {
+            switch day {
+            case .firstPayment: hasAnchor ? anchorDate : nil
+            case .trialEnds: hasEndDate ? endDate : nil
+            case .change(let id): priceChanges.first { $0.id == id }?.date
+            }
+        }
+        set {
+            switch day {
+            case .firstPayment:
+                hasAnchor = newValue != nil
+                if let newValue { anchorDate = newValue }
+            case .trialEnds:
+                hasEndDate = newValue != nil
+                if let newValue { endDate = newValue }
+            case .change(let id):
+                // A price always begins on a day.
+                if let newValue, let index = priceChanges.firstIndex(where: { $0.id == id }) { priceChanges[index].date = newValue }
+            }
+        }
+    }
+}
+
+extension FormDay {
+    /// Whether the draft may go without it.
+    var isOptional: Bool {
+        switch self {
+        case .firstPayment, .trialEnds: true
+        case .change: false
+        }
+    }
+}

@@ -34,7 +34,7 @@ struct CancelPanel: View {
             Text("Access ends")
                 .phoneLabel()
                 .padding(.top, 16)
-            PhoneCalendar(day: $end, calendar: calendar)
+            PhoneDateWheels(day: $end, calendar: calendar)
             HStack(spacing: 8) {
                 Button("Keep", action: onKeep).buttonStyle(PhoneButtonStyle(isPrimary: false))
                 Button("Mark cancelled") { onConfirm(end) }

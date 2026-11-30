@@ -56,18 +56,21 @@ struct FormButtonRow<Leading: View>: View {
     let value: String
     var isMono = false
     var isEmpty = false
+    /// Its wheels are open under it; `nil` where it opens something else.
+    var isOpen: Bool?
     let onFrame: (CGRect) -> Void
     let action: () -> Void
     let trailing: Leading
 
     init(
-        _ label: String, value: String, isMono: Bool = false, isEmpty: Bool = false,
-        onFrame: @escaping (CGRect) -> Void, action: @escaping () -> Void, @ViewBuilder trailing: () -> Leading
+        _ label: String, value: String, isMono: Bool = false, isEmpty: Bool = false, isOpen: Bool? = nil,
+        onFrame: @escaping (CGRect) -> Void = { _ in }, action: @escaping () -> Void, @ViewBuilder trailing: () -> Leading
     ) {
         self.label = label
         self.value = value
         self.isMono = isMono
         self.isEmpty = isEmpty
+        self.isOpen = isOpen
         self.onFrame = onFrame
         self.action = action
         self.trailing = trailing()
@@ -84,11 +87,12 @@ struct FormButtonRow<Leading: View>: View {
                 trailing
                 Text(verbatim: value)
                     .font(PhoneDS.font(isMono ? .mono : .sans, 15))
-                    .foregroundStyle(isEmpty ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink)
+                    .foregroundStyle(isOpen == true ? PhoneDS.Palette.accent : isEmpty ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11))
-                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .foregroundStyle(isOpen == true ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
+                    .rotationEffect(.degrees(isOpen == true ? 180 : 0))
                     .frame(width: 16)
                     .padding(.leading, 4)
             }
@@ -99,16 +103,17 @@ struct FormButtonRow<Leading: View>: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onFrame($0) }
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityValue(value)
+        .accessibilityHint(Text(verbatim: isOpen.map { $0 ? "Collapses" : "Expands" } ?? ""))
         .accessibilityIdentifier("form-\(label)")
     }
 }
 
 extension FormButtonRow where Leading == EmptyView {
     init(
-        _ label: String, value: String, isMono: Bool = false, isEmpty: Bool = false,
-        onFrame: @escaping (CGRect) -> Void, action: @escaping () -> Void
+        _ label: String, value: String, isMono: Bool = false, isEmpty: Bool = false, isOpen: Bool? = nil,
+        onFrame: @escaping (CGRect) -> Void = { _ in }, action: @escaping () -> Void
     ) {
-        self.init(label, value: value, isMono: isMono, isEmpty: isEmpty, onFrame: onFrame, action: action) { EmptyView() }
+        self.init(label, value: value, isMono: isMono, isEmpty: isEmpty, isOpen: isOpen, onFrame: onFrame, action: action) { EmptyView() }
     }
 }
 

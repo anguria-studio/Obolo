@@ -138,6 +138,11 @@ final class DetailUITests: XCTestCase {
         let readout = app.descendants(matching: .any)["detail-readout"]
         XCTAssertFalse(readout.label.contains("Cancelled"))
         more(app, "Mark as cancelled…")
+        // The wheels are always open here.
+        XCTAssertEqual(app.pickerWheels.count, 3)
+        app.pickerWheels.matching(NSPredicate(format: "value BEGINSWITH %@", "\(TestDay.year)")).firstMatch
+            .adjust(toPickerWheelValue: "\(TestDay.year + 1)")
+        sleep(1)
         app.buttons["cancel-confirm"].tap()
         let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Cancelled · ends'"), object: readout)
         XCTAssertEqual(XCTWaiter().wait(for: [cancelled], timeout: 4), .completed, readout.label)

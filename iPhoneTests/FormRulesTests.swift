@@ -205,4 +205,45 @@ struct FormRulesTests {
         #expect(changed { $0.status = .trial } && changed { $0.notes = "x" } && changed { $0.manageURLText = "x" } && changed { $0.isEstimate = true })
         #expect(!changed { $0.notes = "  " })
     }
+
+    // MARK: Dates
+
+    @Test("Each date is read and set by its row; only a price's cannot be empty")
+    func days() {
+        var draft = simple(changes: [("2025-07-01", "11"), ("2026-01-01", "12")])
+        let change = FormDay.change(draft.priceChanges[1].id)
+        #expect(draft[day: .firstPayment] == Self.day("2025-01-10") && draft[day: change] == Self.day("2026-01-01") && draft[day: .trialEnds] == nil)
+        draft[day: change] = Self.day("2026-02-01")
+        #expect(draft.priceChanges.map(\.date) == [Self.day("2025-07-01"), Self.day("2026-02-01")])
+        draft[day: change] = nil
+        #expect(draft[day: change] == Self.day("2026-02-01"))
+        draft[day: .firstPayment] = nil
+        #expect(!draft.hasAnchor && draft.subscription()?.anchorDate == nil)
+        draft[day: .firstPayment] = Self.today
+        #expect(draft.subscription()?.anchorDate == Self.today)
+        // A trial may have no end.
+        draft.select(.trial, today: Self.today.startOfDay(in: Self.calendar), calendar: Self.calendar)
+        draft[day: .trialEnds] = nil
+        #expect(draft.subscription()?.status == .trial && draft.subscription()?.endsOn == nil)
+        draft[day: .trialEnds] = Self.today
+        #expect(draft.subscription()?.endsOn == Self.today)
+        #expect(FormDay.firstPayment.isOptional && FormDay.trialEnds.isOptional && !change.isOptional)
+        // A change that has gone.
+        draft.priceChanges.removeAll()
+        draft[day: change] = Self.today
+        #expect(draft[day: change] == nil && draft.priceChanges.isEmpty)
+    }
+
+    @Test("Writing a date back as it was leaves the draft as it was")
+    func untouchedDay() {
+        for zone in ["Europe/Rome", "America/Los_Angeles", "Pacific/Auckland"] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: zone)!
+            var same = draft()
+            for day in [FormDay.firstPayment, .trialEnds, .change(same.priceChanges[0].id)] {
+                same[day: day] = same[day: day].map { BillingDay($0.startOfDay(in: calendar), calendar: calendar) }
+            }
+            #expect(same == draft() || same.subscription() == Self.full)
+        }
+    }
 }

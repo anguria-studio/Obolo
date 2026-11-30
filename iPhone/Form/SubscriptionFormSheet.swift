@@ -20,6 +20,8 @@ struct SubscriptionFormSheet: View {
     /// The price the large amount edits, held while it is being typed.
     @State private var typedTarget: SubscriptionDraft.PriceTarget?
     @State private var panel: FormPanel?
+    /// The date whose wheels are open.
+    @State private var openDay: FormDay?
     @State private var frames: [FormPanel.Anchor: CGRect] = [:]
     @State private var confirmsDiscard = false
     @State private var isSaving = false
@@ -28,6 +30,7 @@ struct SubscriptionFormSheet: View {
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let initialDraft: SubscriptionDraft
     private let initialCycle: FormCycle
@@ -62,28 +65,7 @@ struct SubscriptionFormSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             topRow
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    identity
-                    price
-                    mainCard
-                    if !draft.priceChanges.isEmpty { pricesCard }
-                    moreOptions
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 20)
-                .padding(.bottom, 32)
-                // A tap between the rows puts the keyboard away.
-                .contentShape(Rectangle())
-                .onTapGesture { focus = nil }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .overlay(alignment: .top) {
-                LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 12)
-                    .allowsHitTesting(false)
-            }
-            .accessibilityIdentifier("form-scroll")
+            ScrollViewReader { fields($0) }
         }
         .phoneSheet()
         .disabled(isSaving)
@@ -108,6 +90,34 @@ struct SubscriptionFormSheet: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(problem ?? "")
+        }
+    }
+
+    private func fields(_ reader: ScrollViewProxy) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                identity
+                price
+                mainCard
+                if !draft.priceChanges.isEmpty { pricesCard }
+                moreOptions
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 20)
+            .padding(.bottom, 32)
+            // A tap between the rows puts the keyboard away.
+            .contentShape(Rectangle())
+            .onTapGesture { focus = nil }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 12)
+                .allowsHitTesting(false)
+        }
+        .accessibilityIdentifier("form-scroll")
+        .onChange(of: openDay) { _, day in
+            if let day { reveal(day, with: reader) }
         }
     }
 
@@ -174,11 +184,50 @@ struct SubscriptionFormSheet: View {
         case .website: logo.websiteSettled(draft)
         default: break
         }
+        if now != nil { fold() }
         if now == .amount { typedTarget = draft.priceTarget(today: today) }
     }
 
+    // MARK: Dates
+
+    /// The row was tapped: its wheels open, or fold.
+    private func toggle(_ day: FormDay) {
+        guard openDay != day else { return fold() }
+        focus = nil
+        if draft[day: day] == nil { draft[day: day] = today }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openDay = day }
+    }
+
+    private func fold() {
+        guard openDay != nil else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openDay = nil }
+    }
+
+    /// Once the keyboard has gone and the card has grown, far enough to see all of it.
+    private func reveal(_ day: FormDay, with reader: ScrollViewProxy) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(280))
+            guard openDay == day else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(day) }
+        }
+    }
+
+    @ViewBuilder
+    private func wheels(_ day: FormDay) -> some View {
+        if openDay == day {
+            FormDayWheels(
+                day: $draft[day: day], isOptional: day.isOptional, today: today, calendar: model.calendar, onCleared: fold
+            )
+            .id(day)
+            .transition(.opacity)
+        }
+    }
+
+    // MARK: Panels
+
     private func show(_ kind: FormPanel.Kind, at anchor: FormPanel.Anchor) {
         focus = nil
+        fold()
         PhonePanels.withoutAnimation { panel = FormPanel(kind: kind, anchor: frames[anchor] ?? .zero) }
     }
 
@@ -312,13 +361,19 @@ struct SubscriptionFormSheet: View {
                     }
                 }
             }
-            FormButtonRow(
-                "First payment",
-                value: draft.hasAnchor ? dayText(draft.anchorDate) : "Optional",
-                isMono: draft.hasAnchor, isEmpty: !draft.hasAnchor,
-                onFrame: track(.firstPayment)
-            ) { show(.day(.firstPayment), at: .firstPayment) }
+            dayRow("First payment", .firstPayment)
             if draft.priceChanges.isEmpty { addChangeRow }
+        }
+    }
+
+    /// A date's row, with its wheels under it while they are open.
+    private func dayRow(_ label: String, _ day: FormDay) -> some View {
+        let value = draft[day: day]
+        return VStack(spacing: 0) {
+            FormButtonRow(
+                label, value: value.map(dayText) ?? "Optional", isMono: value != nil, isEmpty: value == nil, isOpen: openDay == day
+            ) { toggle(day) }
+            wheels(day)
         }
     }
 
@@ -353,47 +408,61 @@ struct SubscriptionFormSheet: View {
                     .padding(.trailing, 26)
             }
             ForEach(Array(draft.priceChanges.enumerated()), id: \.element.id) { index, change in
-                HStack(spacing: 10) {
-                    Text("From")
-                        .font(PhoneDS.font(.sans, 15))
-                        .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    Button { show(.day(.change(change.id)), at: .change(change.id)) } label: {
-                        HStack(spacing: 5) {
-                            Text(dayText(change.date))
-                            Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(PhoneDS.Palette.inkMuted)
-                        }
-                        .font(PhoneDS.font(.mono, 13))
-                        .foregroundStyle(PhoneDS.Palette.ink)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 10)
-                        .frame(height: 30)
-                        .background(Capsule().fill(PhoneDS.Palette.bg300))
-                        .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { track(.change(change.id))($0) }
-                        .frame(height: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: "From \(dayText(change.date))"))
-                    .accessibilityIdentifier("form-change-date-\(index)")
-                    priceField(.change(change.id), label: "New price", identifier: "form-change-\(index)")
-                    Button { draft.priceChanges.removeAll { $0.id == change.id } } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13))
-                            .foregroundStyle(PhoneDS.Palette.inkMuted)
-                            .frame(width: 44, height: 50)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, -14)
-                    .accessibilityLabel("Remove price change")
-                    .accessibilityIdentifier("form-remove-change-\(index)")
+                VStack(spacing: 0) {
+                    changeRow(index, change)
+                    wheels(.change(change.id))
                 }
-                .formRow()
             }
             addChangeRow
         }
+    }
+
+    private func changeRow(_ index: Int, _ change: SubscriptionDraft.PriceChangeRow) -> some View {
+        let isOpen = openDay == .change(change.id)
+        return HStack(spacing: 10) {
+            Text("From")
+                .font(PhoneDS.font(.sans, 15))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+            Button { toggle(.change(change.id)) } label: {
+                HStack(spacing: 5) {
+                    Text(dayText(change.date))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9))
+                        .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
+                        .rotationEffect(.degrees(isOpen ? 180 : 0))
+                }
+                .font(PhoneDS.font(.mono, 13))
+                .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.ink)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Capsule().fill(PhoneDS.Palette.bg300))
+                .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+                .frame(height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: "From \(dayText(change.date))"))
+            .accessibilityHint(Text(verbatim: isOpen ? "Collapses" : "Expands"))
+            .accessibilityIdentifier("form-change-date-\(index)")
+            priceField(.change(change.id), label: "New price", identifier: "form-change-\(index)")
+            Button {
+                if isOpen { fold() }
+                draft.priceChanges.removeAll { $0.id == change.id }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .frame(width: 44, height: 50)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, -14)
+            .accessibilityLabel("Remove price change")
+            .accessibilityIdentifier("form-remove-change-\(index)")
+        }
+        .formRow()
     }
 
     private func priceField(_ target: SubscriptionDraft.PriceTarget, label: String, identifier: String) -> some View {
@@ -419,6 +488,7 @@ struct SubscriptionFormSheet: View {
     @ViewBuilder
     private var moreOptions: some View {
         Button {
+            if openDay == .trialEnds { fold() }
             withAnimation(.easeOut(duration: 0.2)) { isMoreOpen.toggle() }
         } label: {
             HStack {
@@ -446,6 +516,7 @@ struct SubscriptionFormSheet: View {
                         HStack {
                             Spacer(minLength: 0)
                             FormSegments(options: [(Status.active, "Active"), (.trial, "Trial")], selection: draft.status, label: "Status") {
+                                if openDay == .trialEnds { fold() }
                                 draft.select($0, today: model.ledger.today, calendar: model.calendar)
                             }
                             .frame(width: 160)
@@ -458,9 +529,7 @@ struct SubscriptionFormSheet: View {
                     }
                 }
                 if draft.status == .trial {
-                    FormButtonRow("Trial ends", value: dayText(draft.endDate), isMono: true, onFrame: track(.trialEnds)) {
-                        show(.day(.trialEnds), at: .trialEnds)
-                    }
+                    dayRow("Trial ends", .trialEnds)
                 }
                 FormRow("Remind me") {
                     let reminders = SubscriptionReminderSwitch(
