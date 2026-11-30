@@ -25,6 +25,8 @@ struct HomeScreen: View {
     /// What is picked on Subs, on Category and on Months.
     @State private var rail = ScrubState()
     @State private var cube = CubePick()
+    /// The ruler's light ticks, for the finger on it now.
+    @State private var beats = RulerBeats(crossings: [])
     @State private var months = ScrubState()
     @State private var memo = HomeMemo()
     @State private var haptics = RailHaptics()
@@ -424,7 +426,7 @@ struct HomeScreen: View {
         let ruler = memo.ruler(figures.breakdown), strip = RulerGeometry.strip
         let count = figures.breakdown.slices.count
         return ZStack {
-            RulerTicks(ruler: ruler, colors: colors, pick: cube, fade: fade)
+            RulerTicks(ruler: ruler, colors: colors, pick: cube, reduceMotion: reduceMotion, fade: fade)
                 .equatable()
                 .accessibilityHidden(true)
             // Not `Color.clear`, which VoiceOver skips: the strip is the ruler's element.
@@ -436,7 +438,7 @@ struct HomeScreen: View {
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .updating($railTouching) { _, touching, _ in touching = true }
                         .onChanged { value in
-                            rulerMoved(to: strip.minY + value.location.y, figures: figures, ruler: ruler)
+                            rulerMoved(to: strip.minY + value.location.y, at: value.time, figures: figures, ruler: ruler)
                         }
                 )
                 .accessibilityElement()
@@ -457,9 +459,14 @@ struct HomeScreen: View {
     }
 
     /// The finger moved to `y` on the ruler: pick the category level with it, whole.
-    private func rulerMoved(to y: CGFloat, figures: HomeFigures, ruler: RulerGeometry) {
+    private func rulerMoved(to y: CGFloat, at time: Date, figures: HomeFigures, ruler: RulerGeometry) {
         guard let slab = ruler.slab(at: y) else { return }
-        if cube.finger == nil { settles += 1 }
+        if cube.finger == nil {
+            settles += 1
+            beats = RulerBeats(crossings: ruler.crossings)
+        }
+        // Between the impacts of new categories, light ticks along the way.
+        if beats.moved(to: y, at: time.timeIntervalSinceReferenceDate, crossed: slab != cube.slab) { haptics.tick() }
         var next = picking(slab, in: cube, figures: figures)
         next.piece = nil
         next.finger = y

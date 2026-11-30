@@ -353,19 +353,72 @@ struct RulerGeometry: Equatable {
         y < top ? y - top : y > floor ? y - floor : 0
     }
 
-    /// The length of a tick of the picked category: longest in the middle. `lean` moves
-    /// the middle, in points down the ruler, as the rubber band past either end does.
-    static func pickedLength(_ tick: Tick, spacing: CGFloat, lean: CGFloat = 0) -> CGFloat {
-        let middle = CGFloat(tick.count - 1) / 2 - (spacing > 0 ? lean / spacing : 0)
-        let distance = abs(CGFloat(tick.place) - middle)
+    /// The length of a tick of the picked category: longest at `peak`, a place among its
+    /// ticks.
+    static func pickedLength(_ tick: Tick, peak: CGFloat) -> CGFloat {
+        let distance = abs(CGFloat(tick.place) - peak)
         return tick.count < 8 ? max(16, 30 - 7 * distance) : 22 + 8 * exp(-distance * distance / 10)
     }
 
-    /// The distance between a slab's ticks.
-    func spacing(slab: Int) -> CGFloat {
+    /// Where the picked category's ticks are longest: the one nearest the finger, held to
+    /// its own ticks and leaning past an end as the rubber band does; with no finger, the
+    /// middle.
+    func peak(slab: Int, finger: CGFloat?) -> CGFloat {
         let own = ticks.filter { $0.slab == slab }
-        guard own.count > 1 else { return 0 }
-        return own[0].y - own[1].y
+        guard let finger, let nearest = own.min(by: { abs($0.y - finger) < abs($1.y - finger) }) else {
+            return CGFloat(max(0, own.count - 1)) / 2
+        }
+        let spacing = own.count > 1 ? own[0].y - own[1].y : 0
+        guard spacing > 0 else { return CGFloat(nearest.place) }
+        // Places count upwards.
+        return CGFloat(nearest.place) - Self.overshoot(finger) * RailGeometry.rubberBand / spacing
+    }
+
+    /// The heights at which the finger goes from one category to the next.
+    var crossings: [CGFloat] { bands.dropFirst().map { Self.floor - $0.lowerBound } }
+}
+
+/// The light ticks a finger feels along the ruler, between the stronger ones where it
+/// goes into another category: one at each line of a grid that does not move, so a place
+/// feels the same from above and from below.
+struct RulerBeats: Equatable {
+    /// The grid: how far apart the ticks are. About every second tick of the ruler.
+    static let step: CGFloat = 8
+    /// A line this near a crossing gives way to it.
+    static let quiet: CGFloat = 4
+    /// The least time between two light ticks.
+    static let least: TimeInterval = 1.0 / 30
+    /// How far the finger must leave a line before that line can tick again, so that one
+    /// resting on it is still.
+    static let leave: CGFloat = 2
+
+    /// The lines that tick, top to bottom.
+    let lines: [CGFloat]
+    private var last: CGFloat?
+    private var lastTime: TimeInterval?
+    private var spent: CGFloat?
+
+    init(crossings: [CGFloat]) {
+        lines = stride(from: RulerGeometry.top + Self.step, to: RulerGeometry.floor, by: Self.step)
+            .filter { line in !crossings.contains { abs($0 - line) <= Self.quiet } }
+    }
+
+    /// The finger is at `y`: whether it feels a light tick. `crossed` is a category's own
+    /// impact at the same moment, which is felt instead.
+    mutating func moved(to y: CGFloat, at time: TimeInterval, crossed: Bool) -> Bool {
+        // Past either end there is nothing more to feel.
+        let y = min(RulerGeometry.floor, max(RulerGeometry.top, y))
+        defer {
+            last = y
+            if let line = spent, abs(y - line) >= Self.leave { spent = nil }
+        }
+        guard let last, last != y else { return false }
+        let passed = lines.last { (last < $0 && $0 <= y) || (y <= $0 && $0 < last) }
+        guard let passed, passed != spent, !crossed else { return false }
+        if let lastTime, time - lastTime < Self.least { return false }
+        lastTime = time
+        spent = passed
+        return true
     }
 }
 

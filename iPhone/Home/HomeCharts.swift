@@ -368,24 +368,25 @@ struct CubePick: Equatable {
 }
 
 /// Category's ruler: a run of ticks beside each slab, in its colour. The picked
-/// category's swell; the others go grey.
+/// category's swell, around the finger or in the middle; the others go grey.
 struct RulerTicks: View, Equatable {
     let ruler: RulerGeometry
     /// Each slab's colour, from the bottom.
     let colors: [Color]
     let pick: CubePick
+    let reduceMotion: Bool
     /// How far each slab's ticks have faded in during the launch build; empty for all.
     var fade: [Double] = []
 
     var body: some View {
-        let lean = pick.finger.map { RulerGeometry.overshoot($0) * RailGeometry.rubberBand } ?? 0
+        let peak = pick.slab.map { ruler.peak(slab: $0, finger: pick.finger) } ?? 0
         ZStack {
             ForEach(ruler.ticks.indices, id: \.self) { index in
                 let tick = ruler.ticks[index]
                 let isPicked = pick.slab == tick.slab
                 let isGrey = pick.slab != nil && !isPicked
                 let length = isPicked
-                    ? RulerGeometry.pickedLength(tick, spacing: ruler.spacing(slab: tick.slab), lean: lean) : RulerGeometry.length
+                    ? RulerGeometry.pickedLength(tick, peak: peak) : RulerGeometry.length
                 let thickness = isPicked ? RulerGeometry.pickedThickness : RulerGeometry.thickness
                 Capsule()
                     .fill(isGrey ? PhoneDS.Palette.lineStrong : colors[tick.slab])
@@ -397,8 +398,13 @@ struct RulerTicks: View, Equatable {
             }
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
-        .animation(pick.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0), value: pick)
+        .animation(animation, value: pick)
         .allowsHitTesting(false)
+    }
+
+    private var animation: Animation? {
+        if reduceMotion { return pick.finger == nil ? .easeOut(duration: 0.15) : nil }
+        return pick.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0)
     }
 }
 

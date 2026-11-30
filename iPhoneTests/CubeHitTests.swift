@@ -217,7 +217,6 @@ struct CubeHitTests {
             // Inside the slab's span at the cube's right corner, in order, evenly spaced.
             #expect(ticks.allSatisfy { $0.y < 274 - z.z0 && $0.y > 274 - z.z1 })
             #expect(zip(ticks, ticks.dropFirst()).allSatisfy { abs($0.y - $1.y - height / CGFloat(ticks.count)) < 0.001 })
-            #expect(abs(ruler.spacing(slab: slab) - height / CGFloat(ticks.count)) < 0.001)
         }
         #expect(ruler.ticks.allSatisfy { $0.y > RulerGeometry.top && $0.y < RulerGeometry.floor })
     }
@@ -231,15 +230,40 @@ struct CubeHitTests {
         for (y, board) in zip(utilities.map(\.y).reversed(), [128.5, 132.2, 135.9, 139.6, 143.4, 147.1]) {
             #expect(abs(y - board) < 0.1)
         }
-        // Fewer than 8 ticks fall off in a line; more, in a swell.
-        for (tick, length) in zip(utilities, [16, 19.5, 26.5, 26.5, 19.5, 16]) {
-            #expect(abs(RulerGeometry.pickedLength(tick, spacing: 3.72) - length) < 0.1)
+        // Fewer than 8 ticks fall off in a line; more, in a swell. With no finger, from the
+        // middle.
+        for (tick, length) in zip(utilities, [16, 19.5, 26.5, 26.5, 19.5, 16] as [CGFloat]) {
+            #expect(abs(RulerGeometry.pickedLength(tick, peak: ruler.peak(slab: 2, finger: nil)) - length) < 0.1)
         }
         let many = RulerGeometry.Tick(slab: 0, place: 0, count: 14, y: 0)
-        #expect(abs(RulerGeometry.pickedLength(many, spacing: 4) - 22.1) < 0.1)
-        // Leaning down the ruler moves the middle to lower places.
-        let bottom = RulerGeometry.Tick(slab: 0, place: 0, count: 14, y: 0)
-        #expect(RulerGeometry.pickedLength(bottom, spacing: 4, lean: 20) > RulerGeometry.pickedLength(bottom, spacing: 4))
+        #expect(abs(RulerGeometry.pickedLength(many, peak: 6.5) - 22.1) < 0.1)
+    }
+
+    @Test("The swell follows the finger, held to the picked category's own ticks", arguments: libraries.indices)
+    func swell(_ index: Int) {
+        let model = Self.model(Self.libraries[index]), ruler = model.ruler
+        for slab in model.drawn.indices {
+            let own = ruler.ticks.filter { $0.slab == slab }, last = CGFloat(own.count - 1)
+            // At a tick, that tick is the longest, at 30 pt.
+            for tick in own {
+                let peak = ruler.peak(slab: slab, finger: tick.y)
+                #expect(peak == CGFloat(tick.place))
+                #expect(RulerGeometry.pickedLength(tick, peak: peak) == 30)
+                #expect(own.allSatisfy { RulerGeometry.pickedLength($0, peak: peak) <= 30 })
+            }
+            // Anywhere else on the ruler, it is the end nearest the finger.
+            for y in stride(from: RulerGeometry.top, through: RulerGeometry.floor, by: 1) {
+                let peak = ruler.peak(slab: slab, finger: y)
+                #expect(peak >= 0 && peak <= last)
+                if let top = own.last, y < top.y { #expect(peak == last) }
+                if let bottom = own.first, y > bottom.y { #expect(peak == 0) }
+            }
+            #expect(ruler.peak(slab: slab, finger: nil) == last / 2)
+        }
+        // Past the ends it leans on, as the rubber band does.
+        let top = model.drawn.count - 1, count = CGFloat(ruler.ticks.count { $0.slab == top })
+        #expect(ruler.peak(slab: top, finger: RulerGeometry.top - 20) > count - 1)
+        #expect(ruler.peak(slab: 0, finger: RulerGeometry.floor + 20) < 0)
     }
 
     @Test("The finger picks the slab level with it by the cube's own bands; past the ends, the end one", arguments: libraries.indices)
@@ -267,6 +291,75 @@ struct CubeHitTests {
         }
         #expect(CubeHitModel(drawn: []).ruler.slab(at: 150) == nil)
         #expect(CubeHitModel(drawn: []).ruler.ticks.isEmpty)
+    }
+
+    // MARK: Ruler haptics
+
+    /// Where the light ticks of a finger going from `start` to `end` fall, `pace` points at
+    /// a time with `interval` seconds between.
+    private static func beats(_ ruler: RulerGeometry, from start: CGFloat, to end: CGFloat, pace: CGFloat = 1, interval: Double = 0.05) -> [CGFloat] {
+        var beats = RulerBeats(crossings: ruler.crossings), slab: Int?, y = start, time = 0.0, felt: [CGFloat] = []
+        while true {
+            let next = ruler.slab(at: y)
+            if beats.moved(to: y, at: time, crossed: next != slab) { felt.append(y) }
+            slab = next
+            time += interval
+            if y == end { return felt }
+            y = end > start ? min(end, y + pace) : max(end, y - pace)
+        }
+    }
+
+    @Test("A slow scrub ticks at the same places in both directions, clear of the crossings", arguments: libraries.indices)
+    func haptics(_ index: Int) {
+        let ruler = Self.model(Self.libraries[index]).ruler
+        let lines = RulerBeats(crossings: ruler.crossings).lines
+        // On the grid, inside the ruler, and never within 4 pt of a crossing.
+        #expect(lines.allSatisfy { ($0 - RulerGeometry.top).truncatingRemainder(dividingBy: RulerBeats.step) == 0 })
+        #expect(lines.allSatisfy { $0 > RulerGeometry.top && $0 < RulerGeometry.floor })
+        #expect(lines.allSatisfy { line in ruler.crossings.allSatisfy { abs($0 - line) > RulerBeats.quiet } })
+        let down = Self.beats(ruler, from: RulerGeometry.top, to: RulerGeometry.floor)
+        let up = Self.beats(ruler, from: RulerGeometry.floor, to: RulerGeometry.top)
+        #expect(down == lines)
+        #expect(up == lines.reversed())
+        // From past either end to past the other: the same, with nothing outside.
+        #expect(Self.beats(ruler, from: RulerGeometry.top - 24, to: RulerGeometry.floor + 24) == lines)
+        print("BEATS library", index, lines.count, "light,", ruler.crossings.count, "crossings")
+    }
+
+    @Test("Never more than about 30 light ticks a second, and none lost to a slow finger")
+    func hapticRate() {
+        let ruler = Self.model([[10]]).ruler
+        // 24 lines crossed in a fifth of a second.
+        let fast = Self.beats(ruler, from: RulerGeometry.top, to: RulerGeometry.floor, pace: 8, interval: 0.2 / 25)
+        #expect(fast.count <= 6)
+        #expect(!fast.isEmpty)
+        let slow = Self.beats(ruler, from: RulerGeometry.top, to: RulerGeometry.floor, pace: 8, interval: 0.05)
+        #expect(slow.count == RulerBeats(crossings: []).lines.count)
+    }
+
+    @Test("A resting or trembling finger is still; leaving a line and coming back ticks again")
+    func hapticRest() {
+        var beats = RulerBeats(crossings: [])
+        let line = beats.lines[5]
+        let before = beats.moved(to: line - 5, at: 0, crossed: false)
+        let onIt = beats.moved(to: line, at: 1, crossed: false)
+        #expect(!before && onIt)
+        for step in 0..<20 {
+            let trembled = beats.moved(to: line + (step.isMultiple(of: 2) ? 0.5 : -0.5), at: 2 + Double(step), crossed: false)
+            #expect(!trembled)
+        }
+        let left = beats.moved(to: line + 4, at: 30, crossed: false)
+        let back = beats.moved(to: line - 1, at: 31, crossed: false)
+        #expect(!left && back)
+        // A category's own impact at the same moment is felt instead.
+        let crossing = beats.moved(to: line + 6, at: 32, crossed: true)
+        #expect(!crossing)
+        // Past the end: nothing, however far.
+        _ = beats.moved(to: RulerGeometry.floor, at: 33, crossed: true)
+        for y in stride(from: RulerGeometry.floor + 1, to: RulerGeometry.floor + 60, by: 3) {
+            let past = beats.moved(to: y, at: 34 + Double(y), crossed: false)
+            #expect(!past)
+        }
     }
 
     // MARK: Touch
