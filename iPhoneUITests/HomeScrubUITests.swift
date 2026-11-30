@@ -166,6 +166,52 @@ final class HomeScrubUITests: XCTestCase {
         }
     }
 
+    /// A finger that drifts picks where it went down.
+    func testADriftingTapPicksWhereItWentDown() {
+        let app = launch()
+        for slab in Self.slabs where ["AI tools", "Software", "Cloud storage"].contains(slab.name) {
+            for drift in [12, 18] as [CGFloat] {
+                for (dx, dy) in [(drift, 0), (-drift, 0), (0, drift), (0, -drift)] {
+                    point(app, x: 146, chartY: slab.y).press(
+                        forDuration: 0.05,
+                        thenDragTo: point(app, x: 146 + dx, chartY: slab.y + dy),
+                        withVelocity: .slow,
+                        thenHoldForDuration: 0
+                    )
+                    expectReadout(app, startsWith: slab.name)
+                    tapOutside(app)
+                    expectReadout(app, startsWith: "Per month")
+                }
+            }
+        }
+    }
+
+    /// A long press is not a tap, and a swipe pages without picking; neither leaves a
+    /// start behind for the next tap.
+    func testHoldsAndSwipesOnTheCubePickNothing() {
+        let app = launch()
+        point(app, x: 146, chartY: 148).press(forDuration: 0.5)
+        expectReadout(app, startsWith: "Software")
+        tapOutside(app)
+        expectReadout(app, startsWith: "Per month")
+        point(app, x: 146, chartY: 148).press(forDuration: 0.9)
+        sleep(1)
+        expectReadout(app, startsWith: "Per month")
+        point(app, x: 146, chartY: 254).tap()
+        expectReadout(app, startsWith: "AI tools")
+        tapOutside(app)
+
+        swipe(app, fromX: 260, toX: 60, chartY: 148)
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        expectReadout(app, startsWith: "Per month")
+        app.buttons["Category"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+        sleep(1)
+        expectReadout(app, startsWith: "Per month")
+        point(app, x: 146, chartY: 191).tap()
+        expectReadout(app, startsWith: "Fitness")
+    }
+
     func testMonthsTapsScrubsAndPaging() {
         let app = launch()
         app.buttons["Months"].firstMatch.tap()

@@ -135,6 +135,11 @@ struct CubeChart: View, Equatable {
     var onSelect: (_ slab: Int, _ piece: Int?) -> Void = { _, _ in }
     /// A tap outside the cube.
     var onMiss: () -> Void = {}
+    /// Held by reference: a moving finger has nothing to redraw.
+    @State private var finger = Finger()
+
+    @MainActor
+    private final class Finger { var touch = CubeTouch() }
 
     nonisolated static func == (lhs: CubeChart, rhs: CubeChart) -> Bool {
         lhs.slabs == rhs.slabs && lhs.hot == rhs.hot && lhs.piece == rhs.piece
@@ -158,9 +163,17 @@ struct CubeChart: View, Equatable {
             Rectangle()
                 .fill(Color.black.opacity(0.001))
                 .contentShape(Rectangle())
-                .gesture(SpatialTapGesture().onEnded { value in
-                    if let hit = hits.hit(value.location) { onSelect(hit.slab, hit.piece) } else { onMiss() }
-                })
+                .gesture(
+                    // The tap decides whether it is one (a swipe or a long press is not);
+                    // the drag beside it only notes where the finger went down.
+                    SpatialTapGesture().onEnded { value in
+                        let point = finger.touch.tapped(at: value.location)
+                        if let hit = hits.hit(point) { onSelect(hit.slab, hit.piece) } else { onMiss() }
+                    }
+                    .simultaneously(with: DragGesture(minimumDistance: 0).onChanged { value in
+                        finger.touch.moved(from: value.startLocation, to: value.location)
+                    })
+                )
         }
     }
 
