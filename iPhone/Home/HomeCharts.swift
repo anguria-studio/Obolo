@@ -205,7 +205,7 @@ struct CubeChart: View, Equatable {
         CubeHitModel(
             drawn: slabs.map { ($0.z0, $0.z1) },
             open: hot,
-            pieces: hot.map { slabs[$0].pieces.map { ($0.u0, $0.u1) } } ?? [],
+            pieces: hot.flatMap { slabs[at: $0] }?.pieces.map { ($0.u0, $0.u1) } ?? [],
             parted: !reduceMotion
         )
     }
@@ -344,14 +344,14 @@ struct RailTicks: View, Equatable {
         // Under the thumb while it is down; around the picked tick once it lifts.
         let index = geometry.fisheyeIndex(finger: scrub.finger, active: scrub.active)
         let ys = geometry.positions(around: index)
-        let activeCluster = scrub.active.map { geometry.clusters[$0] }
+        let activeCluster = scrub.active.flatMap { geometry.clusters[at: $0] }
         ZStack {
             ForEach(ys.indices, id: \.self) { tick in
                 let isActive = tick == scrub.active
                 let cluster = geometry.clusters[tick]
                 let isLit = category == cluster
                 let length = isLit ? RailGeometry.categoryLength : RailGeometry.length(tick: tick, around: index)
-                let color: Color = isActive || isLit || cluster == activeCluster ? colors[cluster] : PhoneDS.Palette.lineStrong
+                let color: Color = isActive || isLit || cluster == activeCluster ? colors[at: cluster] ?? PhoneDS.Palette.lineStrong : PhoneDS.Palette.lineStrong
                 let opacity: Double = category != nil ? (isLit ? 1 : 0.5)
                     : index == nil ? 0.9 : isActive ? 1 : cluster == activeCluster ? 0.55 : 0.7
                 let thickness: CGFloat = isActive ? 3 : 2
@@ -407,7 +407,7 @@ struct RulerTicks: View, Equatable {
                     ? RulerGeometry.pickedLength(tick, peak: peak) : RulerGeometry.length
                 let thickness = isPicked ? RulerGeometry.pickedThickness : RulerGeometry.thickness
                 Capsule()
-                    .fill(isGrey ? PhoneDS.Palette.lineStrong : colors[tick.slab])
+                    .fill(isGrey ? PhoneDS.Palette.lineStrong : colors[at: tick.slab] ?? PhoneDS.Palette.lineStrong)
                     .opacity(isGrey ? RulerGeometry.dimOpacity : isPicked ? 1 : RulerGeometry.opacity)
                     // Round caps, outside the length.
                     .frame(width: length + thickness, height: thickness)
@@ -508,7 +508,7 @@ struct RingChart: View, Equatable {
 
     private var rings: some View {
         // A picked segment keeps its category's arc bright too.
-        let bright = category ?? selected.map { ring.items[$0].category }
+        let bright = category ?? selected.flatMap { ring.items[at: $0]?.category }
         return ZStack {
             ForEach(ring.items.indices, id: \.self) { index in
                 let item = ring.items[index]

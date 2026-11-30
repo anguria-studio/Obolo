@@ -114,6 +114,9 @@ struct HomeScreen: View {
             cube = CubePick()
             months = ScrubState()
         }
+        // The library changed: what is picked stays the same thing, wherever it is now.
+        // The picked month is a date, and the months' columns are always the year's twelve.
+        .onChange(of: figures.breakdown) { old, new in follow(from: old, to: new) }
         .onAppear { haptics.prepare() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { isOnScreen = true }
@@ -199,6 +202,20 @@ struct HomeScreen: View {
         }
     }
     #endif
+
+    private func follow(from old: HomeBreakdown, to new: HomeBreakdown) {
+        let places = HomePlaces(tick: rail.active, arc: arc, slab: cube.slab, piece: cube.piece)
+        let next = places.followed(from: old, to: new)
+        guard next != places else { return }
+        if next.tick == nil { rail = ScrubState() } else { rail.active = next.tick }
+        arc = next.arc
+        if next.slab == nil {
+            cube = CubePick()
+        } else {
+            cube.slab = next.slab
+            cube.piece = next.piece
+        }
+    }
 
     // MARK: Shared month
 
@@ -444,12 +461,11 @@ struct HomeScreen: View {
         var next = state
         guard tick != state.active else { return next }
         // From a subscription, or from a category picked whole.
-        if let previous = state.active.map({ geometry.clusters[$0] }) ?? arc {
-            let crossed = previous != geometry.clusters[tick]
+        if let previous = state.active.flatMap({ geometry.clusters[at: $0] }) ?? arc {
+            let cluster = geometry.clusters[at: tick]
+            let crossed = previous != cluster
             if crossed {
-                let share = figures.breakdown.slices.indices.contains(geometry.clusters[tick])
-                    ? figures.breakdown.slices[geometry.clusters[tick]].share : 0.5
-                haptics.cross(share: share)
+                haptics.cross(share: cluster.flatMap { figures.breakdown.slices[at: $0]?.share } ?? 0.5)
             } else {
                 haptics.tick()
             }
@@ -548,7 +564,7 @@ struct HomeScreen: View {
     /// by its share once one was picked before.
     private func picking(_ slab: Int, in pick: CubePick, figures: HomeFigures) -> CubePick {
         guard slab != pick.slab else { return pick }
-        if pick.slab == nil { haptics.lock() } else { haptics.cross(share: figures.breakdown.slices[slab].share) }
+        if pick.slab == nil { haptics.lock() } else { haptics.cross(share: figures.breakdown.slices[at: slab]?.share ?? 0.5) }
         var next = pick
         next.movingUp = pick.slab.map { slab > $0 } ?? false
         next.slab = slab

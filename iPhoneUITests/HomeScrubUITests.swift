@@ -391,6 +391,67 @@ final class HomeScrubUITests: XCTestCase {
         XCTAssertTrue(rail.waitForValue(none))
     }
 
+    /// Cancels a subscription in All, and comes back to Home.
+    private func cancel(_ app: XCUIApplication, _ name: String) {
+        app.tabBars.buttons["All"].firstMatch.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        // From wherever the list was left: the top, then down.
+        if !row.exists || !row.isHittable { for _ in 0..<2 { app.swipeDown(velocity: .fast) } }
+        for _ in 0..<8 where !row.exists || !row.isHittable { app.swipeUp(velocity: .slow) }
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Edit Subscription"].waitForExistence(timeout: 3))
+        let status = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Status'")).firstMatch
+        for _ in 0..<4 where !status.exists || !status.isHittable { app.swipeUp(velocity: .slow) }
+        status.tap()
+        app.buttons["Cancelled"].firstMatch.tap()
+        app.buttons["save-subscription"].firstMatch.tap()
+        let closed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Edit Subscription"]
+        )
+        XCTAssertEqual(XCTWaiter().wait(for: [closed], timeout: 5), .completed)
+        // Scrolling minimised the bar: its one tab opens it.
+        let home = app.tabBars.buttons["Home"].firstMatch
+        if !home.exists { app.tabBars.buttons["All"].firstMatch.tap() }
+        XCTAssertTrue(home.waitForExistence(timeout: 3))
+        home.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["home-readout"].waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    /// A library that shrinks under a pick: it follows its subscription, and clears with it.
+    func testAPickOnSubsFollowsTheLibrary() {
+        let app = launch(nil, fixture: "many")
+        sleep(2)
+        let rail = app.descendants(matching: .any)["home-rail"]
+        // The last tick of all: the segment that ends at twelve o'clock.
+        let angle = 345 * Double.pi / 180
+        point(app, x: 201 + 120 * sin(angle), chartY: 186 - 120 * cos(angle)).tap()
+        sleep(1)
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("AI tools 2, ") == true, rail.value as? String ?? "")
+        // One before it goes: it is still the one picked.
+        cancel(app, "Cloud storage 1")
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("AI tools 2, ") == true, rail.value as? String ?? "")
+        // It goes itself.
+        cancel(app, "AI tools 2")
+        XCTAssertTrue(rail.waitForValue("17 subscriptions, none selected"), rail.value as? String ?? "")
+    }
+
+    func testAPickOnCategoryFollowsTheLibrary() {
+        let app = launch("category", fixture: "twelve")
+        sleep(2)
+        // The top slab, a category with a single subscription.
+        point(app, x: 201, chartY: 60).tap()
+        expectReadout(app, startsWith: "Other")
+        cancel(app, "Cloud storage 1")
+        expectReadout(app, startsWith: "Other")
+        cancel(app, "Other")
+        expectReadout(app, startsWith: "Per month")
+        // Nothing is left lit behind the readout: a tap picks as from rest.
+        point(app, x: 201, chartY: 60).tap()
+        expectReadout(app, startsWith: "Cloud storage")
+    }
+
     func testMonthsTapsScrubsAndPaging() {
         let app = launch()
         app.buttons["Months"].firstMatch.tap()
