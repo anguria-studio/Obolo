@@ -37,6 +37,9 @@ enum PhoneDS {
 
     static func category(_ hue: CategoryHue) -> Color { Color(hex: hue.hex) }
 
+    /// A letter icon's colour, as the Mac maps them.
+    static func letter(_ color: LetterColor) -> Color { color.hue.map(category) ?? Palette.ink }
+
     // MARK: Type
 
     /// Geist and Geist Mono, bundled from `App/Resources/Fonts` and listed in

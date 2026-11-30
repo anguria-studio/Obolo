@@ -1,0 +1,491 @@
+import OboloCore
+import SwiftUI
+
+/// New and Edit: one form over the draft both apps share.
+struct SubscriptionFormSheet: View {
+    enum Field: Hashable {
+        case name, website, amount, count, account, notes
+        case price(SubscriptionDraft.PriceTarget)
+    }
+
+    let model: PhoneLibrary
+    let original: Subscription?
+    /// What a new one is a copy of.
+    let copying: Subscription?
+
+    @State private var draft: SubscriptionDraft
+    @State private var cycle: FormCycle
+    @State private var isMoreOpen: Bool
+    /// The price the large amount edits, held while it is being typed.
+    @State private var typedTarget: SubscriptionDraft.PriceTarget?
+    @State private var panel: FormPanel?
+    @State private var frames: [FormPanel.Anchor: CGRect] = [:]
+    @State private var confirmsDiscard = false
+    @State private var isSaving = false
+    @State private var problem: String?
+    @FocusState private var focus: Field?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+
+    private let initialDraft: SubscriptionDraft
+    private let initialCycle: FormCycle
+
+    init(model: PhoneLibrary, original: Subscription?, draft: SubscriptionDraft, copying: Subscription? = nil) {
+        self.model = model
+        self.original = original
+        self.copying = copying
+        initialDraft = draft
+        initialCycle = FormCycle(draft.cycle)
+        _draft = State(initialValue: draft)
+        _cycle = State(initialValue: FormCycle(draft.cycle))
+        let isFilled = original != nil || copying != nil
+        _isMoreOpen = State(initialValue: isFilled && draft.opensMoreOptions(
+            defaultReminder: model.document.settings.defaultReminderLeadDays
+        ))
+    }
+
+    private var today: BillingDay { BillingDay(model.ledger.today, calendar: model.calendar) }
+    private var target: SubscriptionDraft.PriceTarget { typedTarget ?? draft.priceTarget(today: today) }
+    private var isDirty: Bool { draft != initialDraft || cycle != initialCycle }
+
+    /// The draft as it would be saved, or `nil` while something is missing.
+    private var prepared: SubscriptionDraft? {
+        guard let repeats = cycle.cycle else { return nil }
+        var result = draft
+        result.cycle = repeats
+        return result.subscription() == nil ? nil : result
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topRow
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    identity
+                    price
+                    mainCard
+                    if !draft.priceChanges.isEmpty { pricesCard }
+                    moreOptions
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 20)
+                .padding(.bottom, 32)
+                // A tap between the rows puts the keyboard away.
+                .contentShape(Rectangle())
+                .onTapGesture { focus = nil }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 12)
+                    .allowsHitTesting(false)
+            }
+            .accessibilityIdentifier("form-scroll")
+        }
+        .phoneSheet()
+        .disabled(isSaving)
+        .sheetDismissal(isBlocked: isDirty || isSaving) { askToClose() }
+        .onAppear {
+            if original == nil, copying == nil { focus = .name }
+        }
+        .onChange(of: focus) { left, now in focusMoved(from: left, to: now) }
+        .onChange(of: cycle) { _, next in
+            if let repeats = next.cycle { draft.cycle = repeats }
+        }
+        .formPanels($panel, draft: $draft, cycle: $cycle, model: model) {
+            Task { focus = .count }
+        }
+        .alert("Discard changes?", isPresented: $confirmsDiscard) {
+            Button("Discard", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
+        }
+        .alert("Couldn’t save", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(problem ?? "")
+        }
+    }
+
+    // MARK: Top
+
+    private var topRow: some View {
+        ZStack {
+            Text(original == nil ? "New subscription" : "Edit")
+                .font(PhoneDS.font(.sansMedium, 17))
+                .foregroundStyle(PhoneDS.Palette.ink)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("form-title")
+            HStack {
+                PhoneCircleButton(symbol: "xmark", label: "Close", action: askToClose)
+                    .accessibilityIdentifier("form-close")
+                Spacer()
+                Button(original == nil ? "Add" : "Save", action: save)
+                    .buttonStyle(FormSaveStyle())
+                    .disabled(prepared == nil)
+                    .accessibilityIdentifier("form-save")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+    }
+
+    private func askToClose() {
+        guard !isSaving else { return }
+        focus = nil
+        if isDirty { confirmsDiscard = true } else { dismiss() }
+    }
+
+    private func save() {
+        guard !isSaving, let prepared else { return }
+        focus = nil
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            do {
+                _ = try await model.save(prepared, replacing: original, copying: copying)
+                dismiss()
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    /// A price stays as typed while its field is on, and is written out once it is left.
+    private func focusMoved(from left: Field?, to now: Field?) {
+        switch left {
+        case .amount:
+            draft.tidyPrice(at: target)
+            typedTarget = nil
+        case .price(let target): draft.tidyPrice(at: target)
+        default: break
+        }
+        if now == .amount { typedTarget = draft.priceTarget(today: today) }
+    }
+
+    private func show(_ kind: FormPanel.Kind, at anchor: FormPanel.Anchor) {
+        focus = nil
+        PhonePanels.withoutAnimation { panel = FormPanel(kind: kind, anchor: frames[anchor] ?? .zero) }
+    }
+
+    private func track(_ anchor: FormPanel.Anchor) -> (CGRect) -> Void {
+        { frames[anchor] = $0 }
+    }
+
+    // MARK: Identity
+
+    private var shown: Subscription {
+        var subscription = original ?? copying ?? Subscription(
+            name: "", categoryID: draft.categoryID, price: 0, currency: draft.currency, cycle: .monthly
+        )
+        subscription.name = draft.name
+        subscription.icon = draft.icon
+        subscription.status = .active
+        return subscription
+    }
+
+    private var identity: some View {
+        HStack(spacing: 16) {
+            Button { show(.icon(shown), at: .icon) } label: {
+                PhoneIcon(subscription: shown, size: 56)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { track(.icon)($0) }
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PhoneDS.Palette.ink)
+                            .frame(width: 18, height: 18)
+                            .background(Circle().fill(PhoneDS.Palette.bg300))
+                            .padding(2)
+                            .background(Circle().fill(PhoneDS.Palette.bg100))
+                            .offset(x: 5, y: 5)
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Change icon")
+            .accessibilityIdentifier("form-icon")
+            TextField("", text: $draft.name, prompt: Text("Name").foregroundStyle(PhoneDS.Palette.inkDisabled))
+                .font(PhoneDS.font(.sansMedium, 24))
+                .tracking(-0.24)
+                .foregroundStyle(PhoneDS.Palette.ink)
+                .tint(PhoneDS.Palette.accent)
+                .textContentType(.organizationName)
+                .textInputAutocapitalization(.words)
+                .submitLabel(.done)
+                .focused($focus, equals: .name)
+                .frame(height: 44)
+                .accessibilityLabel("Name")
+                .accessibilityIdentifier("form-name")
+        }
+        .padding(.horizontal, 4)
+    }
+
+    // MARK: Price
+
+    private var price: some View {
+        let target = target, currency = draft.currency(at: target)
+        let line = draft.priceLine(
+            target: target, base: model.document.settings.baseCurrency, rates: model.document.rates,
+            calendar: model.calendar, locale: locale
+        )
+        return VStack(alignment: .leading, spacing: 2) {
+            FormAmount(
+                text: Binding { draft[priceAt: target] } set: { draft[priceAt: target] = $0 },
+                symbol: SubscriptionDraft.symbol(of: currency, locale: locale),
+                placeholder: SubscriptionDraft.format(0, currency: currency, locale: locale),
+                period: draft.cycle.shortPerUnitSuffix,
+                label: draft.priceChanges.isEmpty ? "Price" : "Today’s price",
+                currency: currency,
+                focus: $focus,
+                onCurrency: { show(.currency, at: .currency) },
+                onFrame: track(.currency)
+            )
+            Text(line.text)
+                .font(PhoneDS.font(.mono, 13))
+                .tracking(0.26)
+                .monospacedDigit()
+                .foregroundStyle(
+                    line.tone == .plain ? PhoneDS.Palette.inkMuted
+                        : line.tone == .missing ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.warning
+                )
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(height: 20)
+                .accessibilityIdentifier("form-price-line")
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
+    }
+
+    // MARK: Main card
+
+    private var category: OboloCore.Category { model.document.category(id: draft.categoryID) ?? .unknown }
+
+    private var mainCard: some View {
+        FormCard {
+            FormRow("Website") {
+                FormTextField(text: $draft.websiteText, prompt: "netflix.com", face: .mono)
+                    .textContentType(.URL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .focused($focus, equals: .website)
+                    .accessibilityLabel("Website")
+                    .accessibilityIdentifier("form-website")
+            }
+            FormButtonRow("Category", value: category.name, onFrame: track(.category)) {
+                show(.category, at: .category)
+            } trailing: {
+                CategorySquare(category: category)
+            }
+            FormButtonRow("Repeats", value: cycle.choice.rawValue, onFrame: track(.repeats)) {
+                show(.repeats, at: .repeats)
+            }
+            if cycle.choice == .other {
+                FormRow("Every") {
+                    HStack(spacing: 10) {
+                        FormTextField(text: $cycle.countText, prompt: "2", face: .mono)
+                            .keyboardType(.numberPad)
+                            .focused($focus, equals: .count)
+                            .accessibilityLabel("Every")
+                            .accessibilityIdentifier("form-count")
+                        FormSegments(
+                            options: FormCycle.Unit.allCases.map { ($0, $0.rawValue) }, selection: cycle.unit, label: "Unit"
+                        ) { cycle.unit = $0 }
+                            .frame(width: 160)
+                    }
+                }
+            }
+            FormButtonRow(
+                "First payment",
+                value: draft.hasAnchor ? dayText(draft.anchorDate) : "Optional",
+                isMono: draft.hasAnchor, isEmpty: !draft.hasAnchor,
+                onFrame: track(.firstPayment)
+            ) { show(.day(.firstPayment), at: .firstPayment) }
+            if draft.priceChanges.isEmpty { addChangeRow }
+        }
+    }
+
+    private func dayText(_ day: BillingDay) -> String {
+        DateFormatting.full(day.startOfDay(in: model.calendar), calendar: model.calendar, locale: locale)
+    }
+
+    private var addChangeRow: some View {
+        FormRow("Price changes") {
+            HStack {
+                Spacer(minLength: 0)
+                Button {
+                    let id = draft.addPriceChange(calendar: model.calendar)
+                    Task { focus = .price(.change(id)) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus").font(.system(size: 11, weight: .medium))
+                        Text("Add")
+                    }
+                }
+                .buttonStyle(FormPillStyle(height: 30))
+                .accessibilityLabel("Add price change")
+                .accessibilityIdentifier("form-add-change")
+            }
+        }
+    }
+
+    private var pricesCard: some View {
+        FormCard {
+            FormRow("Starting price") {
+                priceField(.starting, label: "Starting price", identifier: "form-starting")
+                    .padding(.trailing, 26)
+            }
+            ForEach(Array(draft.priceChanges.enumerated()), id: \.element.id) { index, change in
+                HStack(spacing: 10) {
+                    Text("From")
+                        .font(PhoneDS.font(.sans, 15))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    Button { show(.day(.change(change.id)), at: .change(change.id)) } label: {
+                        HStack(spacing: 5) {
+                            Text(dayText(change.date))
+                            Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(PhoneDS.Palette.inkMuted)
+                        }
+                        .font(PhoneDS.font(.mono, 13))
+                        .foregroundStyle(PhoneDS.Palette.ink)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Capsule().fill(PhoneDS.Palette.bg300))
+                        .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { track(.change(change.id))($0) }
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: "From \(dayText(change.date))"))
+                    .accessibilityIdentifier("form-change-date-\(index)")
+                    priceField(.change(change.id), label: "New price", identifier: "form-change-\(index)")
+                    Button { draft.priceChanges.removeAll { $0.id == change.id } } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PhoneDS.Palette.inkMuted)
+                            .frame(width: 44, height: 50)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, -14)
+                    .accessibilityLabel("Remove price change")
+                    .accessibilityIdentifier("form-remove-change-\(index)")
+                }
+                .formRow()
+            }
+            addChangeRow
+        }
+    }
+
+    private func priceField(_ target: SubscriptionDraft.PriceTarget, label: String, identifier: String) -> some View {
+        let currency = draft.currency(at: target)
+        return HStack(spacing: 6) {
+            FormTextField(
+                text: Binding { draft[priceAt: target] } set: { draft[priceAt: target] = $0 },
+                prompt: SubscriptionDraft.format(0, currency: currency, locale: locale), face: .mono
+            )
+            .keyboardType(.decimalPad)
+            .focused($focus, equals: .price(target))
+            .accessibilityLabel(Text(verbatim: label))
+            .accessibilityIdentifier(identifier)
+            Text(SubscriptionDraft.symbol(of: currency, locale: locale))
+                .font(PhoneDS.font(.mono, 15))
+                .foregroundStyle(PhoneDS.Palette.ink)
+                .accessibilityHidden(true)
+        }
+    }
+
+    // MARK: More options
+
+    @ViewBuilder
+    private var moreOptions: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.2)) { isMoreOpen.toggle() }
+        } label: {
+            HStack {
+                Text("More options").phoneLabel()
+                Spacer()
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .rotationEffect(.degrees(isMoreOpen ? 180 : 0))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("More options")
+        .accessibilityValue(isMoreOpen ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("form-more")
+
+        if isMoreOpen {
+            FormCard {
+                FormRow("Status") {
+                    if draft.status.isBilling {
+                        HStack {
+                            Spacer(minLength: 0)
+                            FormSegments(options: [(Status.active, "Active"), (.trial, "Trial")], selection: draft.status, label: "Status") {
+                                draft.select($0, today: model.ledger.today, calendar: model.calendar)
+                            }
+                            .frame(width: 160)
+                        }
+                    } else {
+                        Text(draft.endsText(calendar: model.calendar, locale: locale))
+                            .font(PhoneDS.font(.sans, 15))
+                            .foregroundStyle(PhoneDS.Palette.inkDisabled)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                if draft.status == .trial {
+                    FormButtonRow("Trial ends", value: dayText(draft.endDate), isMono: true, onFrame: track(.trialEnds)) {
+                        show(.day(.trialEnds), at: .trialEnds)
+                    }
+                }
+                FormRow("Remind me") {
+                    let reminders = SubscriptionReminderSwitch(
+                        stored: draft.reminderLeadDays, defaultLead: model.document.settings.defaultReminderLeadDays
+                    )
+                    HStack {
+                        Spacer(minLength: 0)
+                        FormSegments(
+                            options: reminders.segments.map { ($0.days, $0.title) }, selection: reminders.selected, label: "Remind me"
+                        ) { draft.reminderLeadDays = $0 }
+                            .frame(maxWidth: reminders.segments.count > 4 ? .infinity : 232)
+                    }
+                }
+                FormRow("Account page") {
+                    FormTextField(text: $draft.manageURLText, prompt: "Optional", face: .mono)
+                        .textContentType(.URL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .focused($focus, equals: .account)
+                        .accessibilityLabel("Account page")
+                        .accessibilityIdentifier("form-account")
+                }
+                FormRow("Notes") {
+                    FormTextField(text: $draft.notes, prompt: "Optional", face: .sans, axis: .vertical)
+                        .lineLimit(1...4)
+                        .focused($focus, equals: .notes)
+                        .padding(.vertical, 14)
+                        .accessibilityLabel("Notes")
+                        .accessibilityIdentifier("form-notes")
+                }
+                FormRow("Price may vary") {
+                    Toggle("Price may vary", isOn: $draft.isEstimate)
+                        .labelsHidden()
+                        .tint(PhoneDS.Palette.accent)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .accessibilityIdentifier("form-estimate")
+                }
+            }
+        }
+    }
+}

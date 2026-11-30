@@ -28,7 +28,7 @@ struct DetailSheet: View {
         }
         .phoneSheet()
         .sheet(item: $editor) { route in
-            PhoneSubscriptionEditor(model: model, original: route.original, draft: route.draft, copying: route.copying)
+            SubscriptionFormSheet(model: model, original: route.original, draft: route.draft, copying: route.copying)
         }
         .menuPanel($menu)
         .phonePanel($cancelling, anchor: \.anchor, edge: .trailing) { route, close in

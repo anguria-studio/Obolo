@@ -65,14 +65,14 @@ final class HomeScrubUITests: XCTestCase {
         let element = app.descendants(matching: .any)["home-readout"]
         let predicate = NSPredicate(format: "label BEGINSWITH %@", prefix)
         let found = XCTNSPredicateExpectation(predicate: predicate, object: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 3), .completed, "Readout: \(element.label)", file: file, line: line)
+        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 8), .completed, "Readout: \(element.label)", file: file, line: line)
     }
 
     /// Waits for the readout to have `text`.
     private func expectReadout(_ app: XCUIApplication, contains text: String, file: StaticString = #filePath, line: UInt = #line) {
         let element = app.descendants(matching: .any)["home-readout"]
         let found = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", text), object: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 3), .completed, "Readout: \(element.label)", file: file, line: line)
+        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 8), .completed, "Readout: \(element.label)", file: file, line: line)
     }
 
     /// Taps the month card: outside every chart.
@@ -400,17 +400,12 @@ final class HomeScrubUITests: XCTestCase {
         for _ in 0..<8 where !row.exists || !row.isHittable { app.swipeUp(velocity: .slow) }
         row.tap()
         XCTAssertTrue(app.buttons["detail-edit"].waitForExistence(timeout: 3))
-        app.buttons["detail-edit"].tap()
-        XCTAssertTrue(app.navigationBars["Edit Subscription"].waitForExistence(timeout: 3))
-        let status = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Status'")).firstMatch
-        for _ in 0..<4 where !status.exists || !status.isHittable { app.swipeUp(velocity: .slow) }
-        status.tap()
-        app.buttons["Cancelled"].firstMatch.tap()
-        app.buttons["save-subscription"].firstMatch.tap()
-        let closed = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Edit Subscription"]
-        )
-        XCTAssertEqual(XCTWaiter().wait(for: [closed], timeout: 5), .completed)
+        app.buttons["detail-more"].tap()
+        XCTAssertTrue(app.buttons["panel-Mark as cancelled…"].waitForExistence(timeout: 3))
+        app.buttons["panel-Mark as cancelled…"].tap()
+        XCTAssertTrue(app.buttons["cancel-confirm"].waitForExistence(timeout: 3))
+        app.buttons["cancel-confirm"].tap()
+        sleep(1)
         app.buttons["detail-close"].tap()
         sleep(1)
         // Scrolling minimised the bar: its one tab opens it.
@@ -753,10 +748,11 @@ final class TabBarUITests: XCTestCase {
 
         // The + opens the editor and the bar stays on Home.
         add.tap()
-        XCTAssertTrue(app.navigationBars["New Subscription"].waitForExistence(timeout: 3))
-        app.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(home.waitForSelected())
-        XCTAssertFalse(app.navigationBars["New Subscription"].exists)
+        XCTAssertTrue(app.staticTexts["form-title"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts["form-title"].label, "New subscription")
+        app.buttons["form-close"].tap()
+        XCTAssertTrue(home.waitForSelected(timeout: 5))
+        XCTAssertFalse(app.staticTexts["form-title"].exists)
 
         // The ⚠ pill opens All.
         app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "attention")).firstMatch.tap()

@@ -23,6 +23,13 @@ struct PhoneIcon: View {
                     .background(logo.isDark ? PhoneDS.Palette.bg300 : .white)
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: logo.isDark ? 1 : 0))
+            } else if case .letter(let color) = subscription.icon {
+                // Picked on purpose: the colour, as on the Mac.
+                Text(verbatim: Self.letter(of: subscription.name))
+                    .font(PhoneDS.font(.monoMedium, (size * 0.37).rounded()))
+                    .foregroundStyle(PhoneDS.Palette.accentInk)
+                    .frame(width: size, height: size)
+                    .background(shape.fill(PhoneDS.letter(color)))
             } else {
                 mark
                     .foregroundStyle(PhoneDS.Palette.ink)
@@ -36,13 +43,18 @@ struct PhoneIcon: View {
         .accessibilityHidden(true)
     }
 
+    /// The Mac's letter for a name.
+    static func letter(of name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
+    }
+
     @ViewBuilder
     private var mark: some View {
         switch subscription.icon {
         case .emoji(let value): Text(value).font(.system(size: size * 0.47))
         case .symbol(let name): Image(systemName: name).font(.system(size: size * 0.42))
         default:
-            Text(subscription.name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "-")
+            Text(verbatim: Self.letter(of: subscription.name))
                 .font(PhoneDS.font(.monoMedium, (size * 0.37).rounded()))
         }
     }

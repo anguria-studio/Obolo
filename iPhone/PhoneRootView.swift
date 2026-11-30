@@ -66,7 +66,7 @@ struct PhoneRootView: View {
         .monthPanel($monthPanel)
         .preferredColorScheme(.dark)
         .sheet(item: $newSubscription) { route in
-            PhoneSubscriptionEditor(model: model, original: nil, draft: route.draft)
+            SubscriptionFormSheet(model: model, original: nil, draft: route.draft)
         }
         .sheet(isPresented: $showsSettings) {
             PlaceholderSheet(title: "Settings", text: "Settings arrive in a later build.")

@@ -43,7 +43,7 @@ struct AllScreen: View {
         #endif
         .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
         .sheet(item: $editor) { route in
-            PhoneSubscriptionEditor(model: model, original: route.original, draft: route.draft)
+            SubscriptionFormSheet(model: model, original: route.original, draft: route.draft)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refreshLedger() }

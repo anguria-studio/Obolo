@@ -97,17 +97,8 @@ enum DS {
     /// The "Letter" icon's colours: category hues and white. `amber` (stored as such)
     /// now draws magenta, so nothing here sits near the accent.
     static func letterColor(_ color: LetterColor) -> Color {
-        switch color {
-        case .blue: category(CategoryHue.blue)
-        case .green: category(CategoryHue.green)
-        case .teal: category(CategoryHue.teal)
-        case .rose: category(CategoryHue.rose)
-        case .violet: category(CategoryHue.violet)
-        case .amber: category(CategoryHue.magenta)
-        case .gray: category(CategoryHue.gray)
         // White stays white in both themes: letter colours don't follow the theme.
-        case .white: Color(hex: 0xF2F2F0)
-        }
+        color.hue.map { category($0) } ?? Color(hex: 0xF2F2F0)
     }
 
     // MARK: - Radius, size

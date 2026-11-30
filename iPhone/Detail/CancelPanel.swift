@@ -9,7 +9,7 @@ struct CancelPanel: View {
     let onKeep: () -> Void
     let onConfirm: (BillingDay) -> Void
 
-    @State private var end: Date
+    @State private var end: BillingDay
 
     init(name: String, end: BillingDay, today: Date, calendar: Calendar, onKeep: @escaping () -> Void, onConfirm: @escaping (BillingDay) -> Void) {
         self.name = name
@@ -17,7 +17,7 @@ struct CancelPanel: View {
         self.calendar = calendar
         self.onKeep = onKeep
         self.onConfirm = onConfirm
-        _end = State(initialValue: end.startOfDay(in: calendar))
+        _end = State(initialValue: end)
     }
 
     var body: some View {
@@ -34,16 +34,10 @@ struct CancelPanel: View {
             Text("Access ends")
                 .phoneLabel()
                 .padding(.top, 16)
-            DatePicker("Access ends", selection: $end, displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .labelsHidden()
-                .tint(PhoneDS.Palette.accent)
-                .environment(\.calendar, calendar)
-                .environment(\.timeZone, calendar.timeZone)
-                .accessibilityIdentifier("cancel-date")
+            PhoneCalendar(day: $end, calendar: calendar)
             HStack(spacing: 8) {
                 Button("Keep", action: onKeep).buttonStyle(PhoneButtonStyle(isPrimary: false))
-                Button("Mark cancelled") { onConfirm(BillingDay(end, calendar: calendar)) }
+                Button("Mark cancelled") { onConfirm(end) }
                     .buttonStyle(PhoneButtonStyle(isPrimary: true))
                     .accessibilityIdentifier("cancel-confirm")
             }

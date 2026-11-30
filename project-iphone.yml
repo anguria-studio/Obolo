@@ -31,6 +31,7 @@ targets:
       - path: iPhone
       - path: Shared/HomeBuildLog.swift
       - path: Shared/IsoScene.swift
+      - path: Shared/SubscriptionReminderSwitch.swift
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
       - path: App/Resources/Fonts
@@ -81,6 +82,7 @@ targets:
       - path: iPhone/Home/HomeBuild.swift
       - path: iPhone/All/AllModel.swift
       - path: iPhone/Detail/DetailFigures.swift
+      - path: iPhone/Form/FormRules.swift
       - path: Shared/IsoScene.swift
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift

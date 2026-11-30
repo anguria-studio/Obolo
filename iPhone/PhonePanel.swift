@@ -5,16 +5,32 @@ import UIKit
 /// one of its edges. Presented over everything, the tab bar included: it is a presentation
 /// of its own, so that behind it nothing can be touched or read by VoiceOver. The
 /// presentation itself does not move, and the panel plays its own short one.
-struct PhonePanelLayer<Panel: View>: View {
+struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
     /// The button, in the screen's coordinates.
     let anchor: CGRect
-    var edge: HorizontalAlignment = .leading
+    let edge: HorizontalAlignment
+    let gap: CGFloat
     let onClosed: () -> Void
+    let spotlight: Spotlight
     /// The panel, with what closes it.
-    @ViewBuilder let panel: (_ close: @escaping () -> Void) -> Panel
+    let panel: (_ close: @escaping () -> Void) -> Panel
 
     @State private var isShown = false
+    @State private var size: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// `spotlight` is drawn over the scrim where the button is, so that it stays bright.
+    init(
+        anchor: CGRect, edge: HorizontalAlignment = .leading, gap: CGFloat = 8, onClosed: @escaping () -> Void,
+        @ViewBuilder spotlight: () -> Spotlight, @ViewBuilder panel: @escaping (_ close: @escaping () -> Void) -> Panel
+    ) {
+        self.anchor = anchor
+        self.edge = edge
+        self.gap = gap
+        self.onClosed = onClosed
+        self.spotlight = spotlight()
+        self.panel = panel
+    }
 
     var body: some View {
         GeometryReader { screen in
@@ -24,11 +40,18 @@ struct PhonePanelLayer<Panel: View>: View {
                     .onTapGesture(perform: close)
                     .accessibilityHidden(true)
 
+                spotlight
+                    .position(x: anchor.midX, y: anchor.midY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
                 panel(close)
+                    .fixedSize()
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
                     .offset(y: isShown || reduceMotion ? 0 : 6)
-                    .padding(.leading, edge == .leading ? anchor.minX : 0)
+                    .padding(.leading, edge == .leading ? max(0, min(anchor.minX, screen.size.width - 16 - size.width)) : 0)
                     .padding(.trailing, edge == .trailing ? max(0, screen.size.width - anchor.maxX) : 0)
-                    .padding(.top, anchor.maxY + 8)
+                    .padding(.top, top(in: screen.size.height))
             }
             .frame(width: screen.size.width, height: screen.size.height, alignment: Alignment(horizontal: edge, vertical: .top))
         }
@@ -37,9 +60,26 @@ struct PhonePanelLayer<Panel: View>: View {
         .onAppear { withAnimation(PhonePanels.animation) { isShown = true } }
     }
 
+    /// Under its button where it fits, or else over it, or else as near as the screen lets.
+    private func top(in height: CGFloat) -> CGFloat {
+        let under = anchor.maxY + gap, lowest = height - 34 - size.height
+        if under <= lowest { return under }
+        let over = anchor.minY - gap - size.height
+        return over >= 62 ? over : max(62, lowest)
+    }
+
     private func close() {
         guard isShown else { return }
         withAnimation(PhonePanels.animation) { isShown = false } completion: { onClosed() }
+    }
+}
+
+extension PhonePanelLayer where Spotlight == EmptyView {
+    init(
+        anchor: CGRect, edge: HorizontalAlignment = .leading, gap: CGFloat = 8, onClosed: @escaping () -> Void,
+        @ViewBuilder panel: @escaping (_ close: @escaping () -> Void) -> Panel
+    ) {
+        self.init(anchor: anchor, edge: edge, gap: gap, onClosed: onClosed, spotlight: { EmptyView() }, panel: panel)
     }
 }
 
@@ -142,38 +182,10 @@ private struct MenuPanel: View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(spacing: 0) {
             ForEach(request.rows) { row in
-                Button { onPick(row) } label: {
-                    HStack(spacing: 10) {
-                        Text(row.title)
-                            .font(PhoneDS.font(.sans, 16))
-                            .foregroundStyle(row.isDestructive ? PhoneDS.Palette.danger : PhoneDS.Palette.ink)
-                        Spacer(minLength: 8)
-                        if let detail = row.detail {
-                            Text(detail)
-                                .font(PhoneDS.font(.mono, 13))
-                                .foregroundStyle(PhoneDS.Palette.inkMuted)
-                        }
-                        if request.picks {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(PhoneDS.Palette.accent)
-                                .opacity(row.isCurrent ? 1 : 0)
-                                .frame(width: 18)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .frame(height: 48)
-                    .overlay(alignment: .top) {
-                        if row.id != request.rows.first?.id {
-                            Rectangle().fill(PhoneDS.Palette.line).frame(height: 1)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PanelRowStyle())
-                .accessibilityLabel(Text(verbatim: row.detail.map { "\(row.title), \($0)" } ?? row.title))
-                .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
-                .accessibilityIdentifier("panel-\(row.title)")
+                PanelRow(
+                    title: row.title, detail: row.detail, isCurrent: row.isCurrent, isDestructive: row.isDestructive,
+                    hasLine: row.id != request.rows.first?.id, picks: request.picks
+                ) { onPick(row) }
             }
         }
         .frame(width: 264)
@@ -190,6 +202,52 @@ private struct MenuPanel: View {
         .accessibilityIdentifier(request.identifier)
         .accessibilityFocused($isFocused)
         .onAppear { isFocused = true }
+    }
+}
+
+/// A panel's row, 48 pt tall.
+struct PanelRow: View {
+    let title: String
+    var detail: String?
+    var isCurrent = false
+    var isDestructive = false
+    /// A line over it: every row but the first.
+    var hasLine = false
+    /// The list has a current row, so each leaves room for the tick.
+    var picks = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(title)
+                    .font(PhoneDS.font(.sans, 16))
+                    .foregroundStyle(isDestructive ? PhoneDS.Palette.danger : PhoneDS.Palette.ink)
+                Spacer(minLength: 8)
+                if let detail {
+                    Text(detail)
+                        .font(PhoneDS.font(.mono, 13))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                }
+                if picks {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(PhoneDS.Palette.accent)
+                        .opacity(isCurrent ? 1 : 0)
+                        .frame(width: 18)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 48)
+            .overlay(alignment: .top) {
+                if hasLine { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelRowStyle())
+        .accessibilityLabel(Text(verbatim: detail.map { "\(title), \($0)" } ?? title))
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityIdentifier("panel-\(title)")
     }
 }
 
