@@ -1,9 +1,44 @@
 import XCTest
 
+/// The day the tests hold the app on, so that they read the same whenever they run. Every
+/// month they expect is worked out from it. Another day can be given to a run:
+/// `TEST_RUNNER_OBOLO_TODAY=2027-01-01 xcodebuild … test`.
+///
+/// Months are 0 for January, and named as the device names them.
+enum TestDay {
+    static let text = ProcessInfo.processInfo.environment["OBOLO_TODAY"] ?? "2026-11-29"
+    static let year = Int(text.prefix(4))!
+    static let month = Int(text.dropFirst(5).prefix(2))! - 1
+    /// The year the sample library's record begins, in August.
+    static let firstYear = 2025
+
+    private static let calendar = Calendar(identifier: .gregorian)
+
+    private static func date(_ month: Int, _ year: Int) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month + 1, day: 1))!
+    }
+
+    /// "August"
+    static func name(_ month: Int) -> String { date(month, 2000).formatted(.dateTime.month(.wide)) }
+    /// "August 2026"
+    static func full(_ month: Int, _ year: Int = year) -> String { date(month, year).formatted(.dateTime.month(.wide).year()) }
+    /// "Aug 2026"
+    static func short(_ month: Int, _ year: Int = year) -> String {
+        date(month, year).formatted(.dateTime.month(.abbreviated).year()).replacingOccurrences(of: ".", with: "")
+    }
+
+    @MainActor
+    static func launch() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-today", text]
+        app.launch()
+        return app
+    }
+}
+
 /// Drives Home with real touches: taps that select and last, rail scrubs that clear when
 /// the finger lifts, Months scrubs that stay, taps outside that dismiss, and swipes
-/// between the charts. Each
-/// held gesture can be caught from outside with `xcrun simctl io booted screenshot`.
+/// between the charts. Each held gesture can be caught from outside with `xcrun simctl io booted screenshot`.
 ///
 /// Positions are in points on a 402 pt wide iPhone (17 Pro): the chart's top edge sits
 /// at 232 pt and the rail at x 384. The library is the board's sample (14
@@ -39,8 +74,7 @@ final class HomeScrubUITests: XCTestCase {
     }
 
     private func launch() -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launch()
+        let app = TestDay.launch()
         XCTAssertTrue(app.descendants(matching: .any)["home-readout"].waitForExistence(timeout: 10))
         expectReadout(app, startsWith: "Per month")
         return app
@@ -100,15 +134,15 @@ final class HomeScrubUITests: XCTestCase {
 
         // A tap on August's column picks the shared month: pill and card follow.
         point(app, x: 260, chartY: 250).tap()
-        expectReadout(app, startsWith: "August")
-        expectMonth(app, "Aug 2026", card: "August,")
+        expectReadout(app, startsWith: TestDay.full(7))
+        expectMonth(app, 7)
         sleep(1)
-        expectReadout(app, startsWith: "August")
+        expectReadout(app, startsWith: TestDay.full(7))
 
         // Empty space above the columns dismisses, back to this month.
         point(app, x: 148, chartY: 60).tap()
         expectReadout(app, startsWith: "Per month")
-        expectMonth(app, "Nov 2026", card: "November,")
+        expectMonth(app, TestDay.month)
 
         // A scrub from January to June, held, then lifted: June stays, on the pill too.
         point(app, x: 64, chartY: 250).press(
@@ -117,8 +151,8 @@ final class HomeScrubUITests: XCTestCase {
             withVelocity: .slow,
             thenHoldForDuration: Self.hold
         )
-        expectReadout(app, startsWith: "June")
-        expectMonth(app, "Jun 2026", card: "June,")
+        expectReadout(app, startsWith: TestDay.full(5))
+        expectMonth(app, 5)
 
         // A drag along the letters and footer scrubs too.
         point(app, x: 92, chartY: 345).press(
@@ -127,33 +161,33 @@ final class HomeScrubUITests: XCTestCase {
             withVelocity: .slow,
             thenHoldForDuration: 0.5
         )
-        expectReadout(app, startsWith: "April")
+        expectReadout(app, startsWith: TestDay.full(3))
         point(app, x: 204, chartY: 250).tap()
-        expectReadout(app, startsWith: "June")
+        expectReadout(app, startsWith: TestDay.full(5))
 
         // A quick flick to the right pages back a year and keeps June, lit.
         flickBack(app)
-        expectReadout(app, startsWith: "June 2025")
-        expectMonth(app, "Jun 2025", card: "June 2025,")
-        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2025"))
+        expectReadout(app, startsWith: TestDay.full(5, TestDay.year - 1))
+        expectMonth(app, 5, TestDay.year - 1)
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("\(TestDay.year - 1)"))
         XCTAssertTrue(app.buttons["Months"].firstMatch.isSelected)
 
         // A tap on the card returns everything to this month.
         tapOutside(app)
         expectReadout(app, startsWith: "Per month")
-        expectMonth(app, "Nov 2026", card: "November,")
-        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2026"))
+        expectMonth(app, TestDay.month)
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("\(TestDay.year)"))
 
-        // With nothing lit, a flick pages from this month's place: November 2025.
+        // With nothing lit, a flick pages from this month's place, a year back.
         flickBack(app)
-        expectReadout(app, startsWith: "November 2025")
-        expectMonth(app, "Nov 2025", card: "November 2025,")
+        expectReadout(app, startsWith: TestDay.full(TestDay.month, TestDay.year - 1))
+        expectMonth(app, TestDay.month, TestDay.year - 1)
         tapOutside(app)
 
         // The pill picks a month too, and lights its column.
-        pickFromPill(app, "September 2026")
-        expectReadout(app, startsWith: "September 2026")
-        expectMonth(app, "Sep 2026", card: "September,")
+        pickFromPill(app, TestDay.full(8))
+        expectReadout(app, startsWith: TestDay.full(8))
+        expectMonth(app, 8)
     }
 
     func testMonthsEmptySpaceSwipesBetweenCharts() {
@@ -169,7 +203,7 @@ final class HomeScrubUITests: XCTestCase {
         readout.swipeRight()
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
         sleep(1)
-        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2026"))
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("\(TestDay.year)"))
 
         // From just above a short bar too: November's, beside August's tall one.
         swipe(app, fromX: 344, toX: 120, chartY: 150)
@@ -186,7 +220,7 @@ final class HomeScrubUITests: XCTestCase {
             thenHoldForDuration: 0.5
         )
         XCTAssertTrue(app.buttons["Months"].firstMatch.isSelected)
-        expectReadout(app, startsWith: "June")
+        expectReadout(app, startsWith: TestDay.full(5))
 
         // The left gutter swipes back to Category.
         swipe(app, fromX: 30, toX: 260, chartY: 220)
@@ -207,19 +241,19 @@ final class HomeScrubUITests: XCTestCase {
         let app = launch()
 
         // On Category the pill moves the card; the readout stays the average.
-        pickFromPill(app, "August 2026")
-        expectMonth(app, "Aug 2026", card: "August,")
+        pickFromPill(app, TestDay.full(7))
+        expectMonth(app, 7)
         expectReadout(app, startsWith: "Per month")
 
         // On to Months: the month stays on pill and card, with no column lit.
         app.buttons["Months"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
-        expectMonth(app, "Aug 2026", card: "August,")
+        expectMonth(app, 7)
         expectReadout(app, startsWith: "Per month")
 
         // There, a tap outside returns to this month.
         tapOutside(app)
-        expectMonth(app, "Nov 2026", card: "November,")
+        expectMonth(app, TestDay.month)
     }
 
     func testMonthPanel() {
@@ -233,13 +267,13 @@ final class HomeScrubUITests: XCTestCase {
         expectReadout(app, startsWith: "AI tools")
         pill.tap()
         XCTAssertTrue(panel.waitForExistence(timeout: 3))
-        XCTAssertEqual(year.label, "2026")
-        XCTAssertTrue(app.buttons["November 2026"].isSelected)
+        XCTAssertEqual(year.label, "\(TestDay.year)")
+        XCTAssertTrue(app.buttons[TestDay.full(TestDay.month)].isSelected)
         XCTAssertFalse(app.buttons["This month"].isEnabled)
         // It is modal: nothing behind it can be reached.
         XCTAssertFalse(app.descendants(matching: .any)["home-readout"].isHittable)
         XCTAssertFalse(app.tabBars.buttons["Calendar"].isHittable)
-        for name in ["Previous year", "Next year", "This month", "March 2026"] {
+        for name in ["Previous year", "Next year", "This month", TestDay.full(2)] {
             let frame = app.buttons[name].frame
             XCTAssertGreaterThanOrEqual(frame.height, 43.9, name)
             XCTAssertGreaterThanOrEqual(frame.width, 43.9, name)
@@ -261,43 +295,47 @@ final class HomeScrubUITests: XCTestCase {
         // Its years end where Months does, and its months where the record begins.
         pill.tap()
         app.buttons["Next year"].tap()
-        XCTAssertEqual(year.label, "2027")
+        XCTAssertEqual(year.label, "\(TestDay.year + 1)")
         XCTAssertFalse(app.buttons["Next year"].isEnabled)
-        app.buttons["Previous year"].tap()
-        app.buttons["Previous year"].tap()
-        XCTAssertEqual(year.label, "2025")
+        let first = TestDay.firstYear, firstMonth = TestDay.full(7, first)
+        for _ in first...TestDay.year { app.buttons["Previous year"].tap() }
+        XCTAssertEqual(year.label, "\(first)")
         XCTAssertFalse(app.buttons["Previous year"].isEnabled)
-        XCTAssertFalse(app.buttons["July 2025"].isEnabled)
-        XCTAssertTrue(app.buttons["August 2025"].isEnabled)
+        XCTAssertFalse(app.buttons[TestDay.full(6, first)].isEnabled)
+        XCTAssertTrue(app.buttons[firstMonth].isEnabled)
 
         // On Category, picking moves the card and leaves the slab picked.
-        app.buttons["August 2025"].tap()
+        app.buttons[firstMonth].tap()
         XCTAssertTrue(panel.waitForNonExistence(timeout: 3))
-        expectMonth(app, "Aug 2025", card: "August 2025,")
+        expectMonth(app, 7, first)
         expectReadout(app, startsWith: "AI tools")
 
         // On Months, it lights the column and turns to its year.
         app.buttons["Months"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
         pill.tap()
-        XCTAssertTrue(app.buttons["August 2025"].isSelected)
-        app.buttons["Next year"].tap()
-        app.buttons["March 2026"].tap()
-        expectReadout(app, startsWith: "March 2026")
-        expectMonth(app, "Mar 2026", card: "March,")
-        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("2026"))
+        XCTAssertTrue(app.buttons[firstMonth].isSelected)
+        for _ in first..<TestDay.year { app.buttons["Next year"].tap() }
+        let other = TestDay.month == 2 ? 3 : 2
+        app.buttons[TestDay.full(other)].tap()
+        expectReadout(app, startsWith: TestDay.full(other))
+        expectMonth(app, other)
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("\(TestDay.year)"))
 
         // And back.
         pill.tap()
         app.buttons["This month"].tap()
-        expectReadout(app, startsWith: "November 2026")
-        expectMonth(app, "Nov 2026", card: "November,")
+        expectReadout(app, startsWith: TestDay.full(TestDay.month))
+        expectMonth(app, TestDay.month)
     }
 
     // MARK: Shared month
 
-    /// Waits for the pill to name `month` and the card to start with `card`.
-    private func expectMonth(_ app: XCUIApplication, _ month: String, card: String, file: StaticString = #filePath, line: UInt = #line) {
+    /// Waits for the pill and the card to name `month`; the card adds a year that is not
+    /// this one.
+    private func expectMonth(_ app: XCUIApplication, _ index: Int, _ year: Int = TestDay.year, file: StaticString = #filePath, line: UInt = #line) {
+        let month = TestDay.short(index, year)
+        let card = (year == TestDay.year ? TestDay.name(index) : TestDay.full(index, year)) + ","
         let pill = app.descendants(matching: .any)["home-month"]
         let named = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Month, \(month)"), object: pill)
         XCTAssertEqual(XCTWaiter().wait(for: [named], timeout: 3), .completed, "Pill: \(pill.label)", file: file, line: line)
@@ -386,8 +424,7 @@ final class TabBarUITests: XCTestCase {
     }
 
     func testTabBarAddAndAttention() {
-        let app = XCUIApplication()
-        app.launch()
+        let app = TestDay.launch()
         let home = app.tabBars.buttons["Home"].firstMatch
         XCTAssertTrue(home.waitForExistence(timeout: 10))
         XCTAssertTrue(home.isSelected)
@@ -403,7 +440,7 @@ final class TabBarUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["New Subscription"].exists)
 
         // The ⚠ pill opens All.
-        app.buttons["1 subscription needs attention"].firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "attention")).firstMatch.tap()
         let all = app.tabBars.buttons["All"].firstMatch
         XCTAssertTrue(all.waitForSelected())
 

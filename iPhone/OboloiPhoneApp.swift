@@ -8,7 +8,8 @@ struct OboloiPhoneApp: App {
             url: URL.applicationSupportDirectory
                 .appending(path: DocumentStore.directoryName, directoryHint: .isDirectory)
                 .appending(path: DocumentStore.fileName, directoryHint: .notDirectory)
-        )
+        ),
+        now: PhoneClock.now
     )
 
     /// One per launch: each Home chart builds once, however often it is shown.
