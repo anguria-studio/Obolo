@@ -48,18 +48,35 @@ struct DetailFiguresTests {
 
     private func plain(_ text: String?) -> String? { text?.replacingOccurrences(of: "\u{a0}", with: " ") }
 
+    /// The first fact's title and amount.
+    private func other(_ figures: DetailFigures) -> String { "\(figures.otherTitle): \(plain(figures.otherAmount)!)" }
+
     @Test("The charge, its period, and the other period in the base currency")
     func readout() {
         let monthly = figures(Self.plan(Decimal(string: "21.96")!))
-        #expect(plain(monthly.amount) == "21,96 €" && monthly.period == "/ mo" && plain(monthly.other) == "263,52 € / yr")
-        let dollars = figures(Self.plan(200, "USD"))
-        #expect(plain(dollars.amount) == "200,00 $" && plain(dollars.other) == "100,00 € / mo · 1200,00 € / yr")
+        #expect(plain(monthly.amount) == "21,96 €" && monthly.period == "/ mo" && other(monthly) == "A year: 263,52 €")
+        #expect(monthly.baseCharge == nil && monthly.missingRate == nil && !monthly.isOtherMissing)
+        #expect(plain(monthly.spoken)?.hasSuffix(", 263,52 € / yr") == true)
         let yearly = figures(Self.plan(120, cycle: .yearly))
-        #expect(yearly.period == "/ yr" && plain(yearly.other) == "10,00 € / mo")
-        #expect(plain(figures(Self.plan(240, "USD", cycle: .yearly)).other) == "120,00 € / yr · 10,00 € / mo")
-        #expect(figures(Self.plan(1, cycle: .quarterly)).period == "/ 3 mo" && figures(Self.plan(1, cycle: .everyTwoYears)).period == "/ 2 yr")
+        #expect(yearly.period == "/ yr" && other(yearly) == "A month: 10,00 €" && plain(yearly.spoken)?.hasSuffix(", 10,00 € / mo") == true)
+        let quarterly = figures(Self.plan(30, cycle: .quarterly))
+        #expect(quarterly.period == "/ 3 mo" && other(quarterly) == "A month: 10,00 €")
+        #expect(figures(Self.plan(1, cycle: .everyTwoYears)).period == "/ 2 yr")
+    }
+
+    @Test("A foreign currency says its charge in the base one, or that it lacks a rate")
+    func foreign() {
+        let dollars = figures(Self.plan(200, "USD"))
+        #expect(plain(dollars.amount) == "200,00 $" && plain(dollars.baseCharge) == "100,00 € / mo" && other(dollars) == "A year: 1200,00 €")
+        #expect(plain(dollars.spoken)?.hasSuffix(", 100,00 € / mo, 1200,00 € / yr") == true)
+        let yearly = figures(Self.plan(240, "USD", cycle: .yearly))
+        #expect(plain(yearly.baseCharge) == "120,00 € / yr" && other(yearly) == "A month: 10,00 €")
         let francs = figures(Self.plan(9, "CHF"))
-        #expect(francs.other.isEmpty && francs.missingRate == "No CHF exchange rate")
+        #expect(francs.baseCharge == nil && francs.missingRate == "No CHF exchange rate" && other(francs) == "A year: –" && francs.isOtherMissing)
+        #expect(francs.spoken.hasSuffix(", No CHF exchange rate"))
+        // A cancelled one has nothing to add up, so nothing is missing.
+        let ended = figures(Self.plan(9, "CHF", status: .cancelled, stopped: Self.day(2026, 11, 1)))
+        #expect(other(ended) == "A year: –" && !ended.isOtherMissing && ended.missingRate == nil)
     }
 
     @Test("The status shows only when it is not active")
@@ -71,7 +88,26 @@ struct DetailFiguresTests {
         // An end that is today has passed.
         #expect(figures(Self.plan(status: .cancelled, stopped: Self.day(2026, 11, 1), ends: Self.today)).status == "Cancelled")
         // Nothing is added up for a cancelled plan, and nothing is said to be missing.
-        #expect(figures(left).other.isEmpty && figures(left).missingRate == nil && figures(left).reminder == nil)
+        #expect(other(figures(left)) == "A year: –" && !figures(left).isOtherMissing && figures(left).reminder == nil)
+    }
+
+    @Test("Next: the payment, or the end of a cancelled plan's access")
+    func next() {
+        #expect(figures(Self.plan(anchor: Self.day(2026, 12, 3))).spokenNext == "Next payment, 3 dicembre")
+        let later = figures(Self.plan(anchor: Self.day(2026, 3, 1)))
+        #expect(later.next == "1 dic" && later.isNextSoon)
+        let yearly = figures(Self.plan(cycle: .yearly))
+        #expect(yearly.next == "10 feb 2027" && yearly.spokenNext == "Next payment, 10 febbraio 2027" && !yearly.isNextSoon)
+        let left = figures(Self.plan(status: .cancelled, stopped: Self.day(2026, 11, 1), ends: Self.day(2026, 12, 5)))
+        #expect(left.next == "5 dic" && left.spokenNext == "Access ends, 5 dicembre")
+        // No block stands for it.
+        #expect(!left.history.items.contains { $0.state == .next })
+        let nothing = [
+            Self.plan(anchor: nil),
+            Self.plan(status: .cancelled, stopped: Self.day(2026, 11, 1)),
+            Self.plan(status: .cancelled, stopped: Self.day(2026, 9, 1), ends: Self.day(2026, 10, 1)),
+        ]
+        for plan in nothing { #expect(figures(plan).next == nil && figures(plan).spokenNext == nil) }
     }
 
     @Test("Next, total spent and since are the Mac's")
@@ -88,7 +124,7 @@ struct DetailFiguresTests {
         )
         #expect(plain(figures(moved).spent) == "20,00 € + 20,00 $")
         let undated = figures(Self.plan(anchor: nil))
-        #expect([undated.next, undated.spent, undated.since] == ["–", "–", "–"] && undated.history.items.isEmpty)
+        #expect(undated.next == nil && [undated.spent, undated.since] == ["–", "–"] && undated.history.items.isEmpty)
         #expect(figures(Self.plan(anchor: Self.day(2026, 12, 20))).since == "–")
     }
 

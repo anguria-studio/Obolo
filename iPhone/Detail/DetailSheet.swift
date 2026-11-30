@@ -63,15 +63,15 @@ struct DetailSheet: View {
                 VStack(spacing: 0) {
                     DetailReadout(figures: figures)
                         .padding(.horizontal, 20)
-                        .padding(.top, 26)
+                        .padding(.top, 28)
                     DetailFacts(figures: figures)
                         .padding(.horizontal, 16)
-                        .padding(.top, 18)
+                        .padding(.top, figures.underPrice == nil ? 24 : 14)
                     history(figures, subscription: subscription)
                         .padding(.top, 20)
                     DetailPrices(figures: figures)
                         .padding(.horizontal, 16)
-                        .padding(.top, 16)
+                        .padding(.top, 14)
                     if let reminder = figures.reminder {
                         reminderRow(reminder)
                             .padding(.horizontal, 22)
@@ -161,18 +161,17 @@ struct DetailSheet: View {
 
     // MARK: History
 
-    @ViewBuilder
     private func history(_ figures: DetailFigures, subscription: Subscription) -> some View {
         let items = figures.history.items
-        if items.isEmpty {
-            Text("Add the first payment to see the price history.")
-                .font(PhoneDS.font(.sans, 15))
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 150)
-                .padding(.horizontal, 32)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
+        return VStack(spacing: 7) {
+            if items.isEmpty {
+                Text("Add the first payment to see the price history.")
+                    .font(PhoneDS.font(.sans, 15))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 150)
+                    .padding(.horizontal, 32)
+            } else {
                 DetailHistoryChart(
                     scene: scene(figures, subscription: subscription),
                     items: items,
@@ -182,22 +181,33 @@ struct DetailSheet: View {
                 )
                 .frame(height: 150)
                 .padding(.horizontal, 4)
-                Group {
-                    if let item = figures.history.item(id: picked) {
-                        Text(figures.text(item, calendar: model.calendar, locale: locale))
-                            .phoneLabel(size: 11, color: PhoneDS.Palette.ink)
-                            .monospacedDigit()
-                            .accessibilityIdentifier("detail-payment")
-                    } else {
-                        DetailLegend(
-                            hasNext: items.contains { $0.state == .next }, hasToCome: items.contains { $0.state == .toCome }
-                        )
-                    }
-                }
-                .lineLimit(1)
-                .frame(height: 22)
-                .padding(.horizontal, 20)
             }
+            if !items.isEmpty || figures.next != nil {
+                legend(figures)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 16)
+                    .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func legend(_ figures: DetailFigures) -> some View {
+        let items = figures.history.items
+        if let item = figures.history.item(id: picked) {
+            Text(figures.text(item, calendar: model.calendar, locale: locale))
+                .phoneLabel(size: 11, color: PhoneDS.Palette.ink)
+                .monospacedDigit()
+                .accessibilityIdentifier("detail-payment")
+        } else {
+            DetailLegend(
+                hasPayments: !items.isEmpty,
+                hasToCome: items.contains { $0.state == .toCome },
+                next: figures.next.map {
+                    ($0, figures.spokenNext ?? "", figures.isNextSoon, items.contains { $0.state == .next })
+                }
+            )
         }
     }
 
@@ -218,8 +228,8 @@ struct DetailSheet: View {
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
                 .frame(width: 18)
             (Text("Remind ") + Text(reminder).foregroundStyle(PhoneDS.Palette.ink)).phoneLabel()
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(verbatim: "Remind \(reminder)"))
         .accessibilityIdentifier("detail-reminder")
@@ -273,12 +283,13 @@ struct DetailSheet: View {
 
 // MARK: - Parts
 
-/// The label, the charge with its period, and the other period under it.
+/// The label and the charge with its period, and under it only a foreign currency's charge
+/// in the base one, or the rate it lacks.
 private struct DetailReadout: View {
     let figures: DetailFigures
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
             HStack(spacing: 8) {
                 CategorySquare(category: figures.category)
                 Text(figures.category.name)
@@ -295,32 +306,41 @@ private struct DetailReadout: View {
             .phoneLabel()
             .frame(height: 16)
 
-            Text(amount)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.4)
-                // Its own height, then the row's: proposed 64 pt, it would shrink to it.
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(height: 64, alignment: .leading)
-                .padding(.top, 6)
+            HangingLayout(gap: 8) {
+                Text(amount)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.2)
+                    // Its own height, then the row's: proposed 64 pt, it would shrink to it.
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(figures.period)
+                    .font(PhoneDS.font(.mono, 15))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .frame(height: 64)
+            .padding(.top, 6)
 
-            Text(figures.missingRate ?? figures.other)
-                .font(PhoneDS.font(.mono, 13))
-                .tracking(0.26)
-                .monospacedDigit()
-                .foregroundStyle(figures.missingRate == nil ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.warning)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(height: 20)
-                .padding(.top, 2)
+            if let line = figures.underPrice {
+                Text(line)
+                    .font(PhoneDS.font(.mono, 13))
+                    .tracking(0.26)
+                    .monospacedDigit()
+                    .foregroundStyle(figures.missingRate == nil ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.warning)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(height: 20)
+                    .padding(.top, 2)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: figures.spoken))
         .accessibilityIdentifier("detail-readout")
     }
 
-    /// One text, so that the number, its symbol and its period shrink together.
+    /// One text, so that the number and its symbol shrink together.
     private var amount: AttributedString {
         let parts = HomeText.split(figures.amount)
         func piece(_ text: String, _ face: PhoneDS.Face, _ size: CGFloat, _ color: Color, gap: CGFloat = 0) -> AttributedString {
@@ -334,11 +354,41 @@ private struct DetailReadout: View {
         var text = AttributedString()
         if figures.isEstimate { text += piece("~", .sans, 60, PhoneDS.Palette.warning) }
         if !parts.prefix.isEmpty { text += piece(parts.prefix, .sans, 28, PhoneDS.Palette.inkMuted, gap: 8) }
-        text += piece(parts.number, .sans, 60, PhoneDS.Palette.ink, gap: 8)
-        if !parts.suffix.isEmpty { text += piece(parts.suffix, .sans, 28, PhoneDS.Palette.inkMuted, gap: 8) }
-        text += piece(figures.period, .mono, 15, PhoneDS.Palette.inkMuted)
+        text += piece(parts.number, .sans, 60, PhoneDS.Palette.ink, gap: parts.suffix.isEmpty ? 0 : 8)
+        if !parts.suffix.isEmpty { text += piece(parts.suffix, .sans, 28, PhoneDS.Palette.inkMuted) }
         return text
     }
+
+    /// The first view is centred, and the second hangs from its trailing edge on its baseline.
+    /// The first takes no more than leaves the second inside, so that both stay whole.
+    private struct HangingLayout: Layout {
+        let gap: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let hanging = subviews[1].sizeThatFits(.unspecified).width + gap
+            let width = proposal.width ?? subviews[0].sizeThatFits(.unspecified).width + 2 * hanging
+            return CGSize(width: width, height: subviews[0].sizeThatFits(.init(width: max(0, width - 2 * hanging), height: nil)).height)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let hanging = subviews[1].dimensions(in: .unspecified)
+            let room = ProposedViewSize(width: max(0, bounds.width - 2 * (hanging.width + gap)), height: nil)
+            let amount = subviews[0].dimensions(in: room)
+            let top = bounds.midY - amount.height / 2
+            subviews[0].place(at: CGPoint(x: bounds.midX - amount.width / 2, y: top), proposal: room)
+            subviews[1].place(
+                at: CGPoint(
+                    x: bounds.midX + amount.width / 2 + gap,
+                    y: top + amount[.lastTextBaseline] - hanging[.lastTextBaseline]
+                ),
+                proposal: .unspecified
+            )
+        }
+    }
+}
+
+private extension DetailFigures {
+    var underPrice: String? { missingRate ?? baseCharge }
 }
 
 private struct DetailFacts: View {
@@ -346,19 +396,18 @@ private struct DetailFacts: View {
 
     var body: some View {
         FactsLayout {
-            fact("Next", figures.next, isSoon: figures.isNextSoon)
+            fact(figures.otherTitle, figures.otherAmount, isMissing: figures.isOtherMissing)
             fact("Total spent", figures.spent, isSeparated: true)
             fact("Since", figures.since, isSeparated: true)
         }
-        .padding(.horizontal, 19)
         .padding(.vertical, 15)
         .phoneCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("detail-facts")
     }
 
-    private func fact(_ title: String, _ value: String, isSoon: Bool = false, isSeparated: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func fact(_ title: String, _ value: String, isMissing: Bool = false, isSeparated: Bool = false) -> some View {
+        VStack(spacing: 4) {
             Text(title)
                 .phoneLabel(size: 10.5)
                 .frame(height: 16)
@@ -366,14 +415,13 @@ private struct DetailFacts: View {
                 .font(PhoneDS.font(.mono, 15))
                 .tracking(0.3)
                 .monospacedDigit()
-                .foregroundStyle(isSoon ? PhoneDS.Palette.warning : PhoneDS.Palette.ink)
+                .foregroundStyle(isMissing ? PhoneDS.Palette.warning : PhoneDS.Palette.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .frame(height: 20)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, isSeparated ? 12 : 0)
-        .padding(.trailing, 6)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity)
         .overlay(alignment: .leading) {
             if isSeparated { Rectangle().fill(PhoneDS.Palette.line).frame(width: 1) }
         }
@@ -384,7 +432,7 @@ private struct DetailFacts: View {
 
     /// Three columns, the middle one widest: a long total fits.
     private struct FactsLayout: Layout {
-        private let weights: [CGFloat] = [0.75, 1.2, 1]
+        private let weights: [CGFloat] = [1, 1.15, 1]
 
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
             let width = proposal.width ?? 336

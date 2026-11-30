@@ -27,15 +27,23 @@ struct DetailFigures: Equatable {
     let amount: String
     let period: String
     let isEstimate: Bool
-    /// "263,52 € / yr"; for a foreign currency what it is in the base one comes first.
-    let other: String
+    /// "104,80 € / mo": a foreign currency's charge in the base one.
+    let baseCharge: String?
     /// "No CHF exchange rate", in place of it.
     let missingRate: String?
 
-    let next: String
-    let isNextSoon: Bool
+    /// The other period in the base currency: "A year" for a monthly plan, otherwise "A month".
+    let otherTitle: String
+    /// "–" when there is nothing to show.
+    let otherAmount: String
+    let isOtherMissing: Bool
     let spent: String
     let since: String
+
+    /// "3 Dec"; `nil` when nothing comes.
+    let next: String?
+    let isNextSoon: Bool
+    let spokenNext: String?
 
     let prices: [Price]
     /// With a single price ever: "No price changes since Aug 2021" and "63 payments".
@@ -79,25 +87,29 @@ struct DetailFigures: Equatable {
         amount = money(summary.price, summary.currency)
         period = summary.cycle.shortPerUnitSuffix
         isEstimate = summary.isEstimate
-        // The other period in the base currency: the year for a monthly plan, otherwise
-        // the month.
-        var parts: [String] = []
         let isForeign = Subscription.normalizedCurrency(summary.currency) != base
-        if isForeign, let converted = Normalizer.convert(summary.price, from: summary.currency, using: rates) {
-            parts.append("\(money(Normalizer.rounded(converted), base)) \(summary.cycle.shortPerUnitSuffix)")
-        }
-        if summary.cycle == .monthly {
-            if let yearly = summary.yearlyInBase { parts.append("\(money(yearly, base)) / yr") }
-        } else if let monthly = summary.monthlyInBase {
-            parts.append("\(money(monthly, base)) / mo")
-        }
-        other = parts.joined(separator: " · ")
-        missingRate = summary.status.isBilling && parts.isEmpty ? "No \(summary.currency) exchange rate" : nil
+        baseCharge = isForeign
+            ? Normalizer.convert(summary.price, from: summary.currency, using: rates).map {
+                "\(money(Normalizer.rounded($0), base)) \(summary.cycle.shortPerUnitSuffix)"
+            }
+            : nil
+        let isMonthly = summary.cycle == .monthly
+        let other = (isMonthly ? summary.yearlyInBase : summary.monthlyInBase).map { money($0, base) }
+        otherTitle = isMonthly ? "A year" : "A month"
+        otherAmount = other ?? "–"
+        isOtherMissing = other == nil && summary.status.isBilling
+        missingRate = isOtherMissing ? "No \(summary.currency) exchange rate" : nil
 
-        next = summary.nextFact(calendar: calendar).map {
-            DateFormatting.absolute($0, today: today, calendar: calendar, locale: locale)
-        } ?? "–"
+        // A cancelled plan's access that has run out is not to come.
+        let nextDate = summary.status.isBilling || summary.hasAccessLeft(today: today, calendar: calendar)
+            ? summary.nextFact(calendar: calendar) : nil
+        next = nextDate.map { DateFormatting.absolute($0, today: today, calendar: calendar, locale: locale) }
         isNextSoon = summary.isNextFactSoon(today: today, calendar: calendar)
+        spokenNext = nextDate.map {
+            let isThisYear = calendar.component(.year, from: $0) == calendar.component(.year, from: today)
+            let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).day().month(.wide)
+            return "\(summary.status.isBilling ? "Next payment" : "Access ends"), \($0.formatted(isThisYear ? style : style.year()))"
+        }
         spent = summary.paidSoFar.map { paid in
             paid.totalsByCurrency.sorted { $0.key < $1.key }.map { money($0.value, $0.key) }.joined(separator: " + ")
         } ?? "–"
@@ -141,7 +153,7 @@ struct DetailFigures: Equatable {
             summary.category.name, status,
             (isEstimate ? "about " : "") + HomeText.spokenAmount(summary.price, currency: summary.currency, locale: locale)
                 + " " + AllCardText.spoken(summary.cycle),
-            missingRate ?? (other.isEmpty ? nil : other),
+            missingRate, baseCharge, other.map { "\($0) \(isMonthly ? "/ yr" : "/ mo")" },
         ].compactMap { $0 }.joined(separator: ", ")
     }
 

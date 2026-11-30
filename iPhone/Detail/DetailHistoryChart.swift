@@ -108,19 +108,44 @@ struct DetailHistoryChart: View {
     }
 }
 
-/// ■ PAID ■ NEXT, and the stripes of what is to come where there is any.
+/// Under the chart: what its blocks are on the left, and on the right the next payment, whose
+/// square explains the orange one.
 struct DetailLegend: View {
-    let hasNext: Bool
+    let hasPayments: Bool
+    let hasToCome: Bool
+    /// The next payment's day, how it is spoken, and whether a block stands for it.
+    let next: (text: String, spoken: String, isSoon: Bool, hasBlock: Bool)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if hasPayments { DetailLegendKey(hasToCome: hasToCome) }
+            Spacer(minLength: 0)
+            if let next {
+                HStack(spacing: 8) {
+                    if next.hasBlock {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous).fill(PhoneDS.Palette.accent).frame(width: 8, height: 8)
+                    }
+                    (Text("Next ") + Text(next.text).foregroundStyle(next.isSoon ? PhoneDS.Palette.warning : PhoneDS.Palette.ink))
+                        .phoneLabel(size: 11)
+                        .monospacedDigit()
+                }
+                .fixedSize()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: next.spoken))
+                .accessibilityIdentifier("detail-next")
+            }
+        }
+    }
+}
+
+/// ■ PAID, and the stripes of what is to come where there is any.
+private struct DetailLegendKey: View {
     let hasToCome: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
-            square(Color(hex: 0x5C5C61))
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(Color(hex: 0x5C5C61)).frame(width: 8, height: 8)
             Text("Paid")
-            if hasNext {
-                square(PhoneDS.Palette.accent).padding(.leading, 4)
-                Text("Next")
-            }
             if hasToCome {
                 Canvas { context, size in
                     let frame = CGRect(origin: .zero, size: size)
@@ -134,11 +159,7 @@ struct DetailLegend: View {
                 Text("To come")
             }
         }
-        .phoneLabel(size: 11, color: PhoneDS.Palette.inkDisabled)
+        .phoneLabel(size: 11)
         .accessibilityHidden(true)
-    }
-
-    private func square(_ color: Color) -> some View {
-        RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color).frame(width: 8, height: 8)
     }
 }

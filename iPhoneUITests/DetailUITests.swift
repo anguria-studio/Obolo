@@ -32,6 +32,14 @@ final class DetailUITests: XCTestCase {
         open(app, "Dollar plan")
         let readout = app.descendants(matching: .any)["detail-readout"]
         XCTAssertTrue(readout.label.hasPrefix("AI tools, 121,71"), readout.label)
+        XCTAssertTrue(readout.label.hasSuffix("/ yr"), readout.label)
+        // The facts, and the next payment as one element.
+        XCTAssertTrue((app.descendants(matching: .any)["A year"].value as? String)?.contains("€") == true)
+        XCTAssertTrue(app.descendants(matching: .any)["Total spent"].exists && app.descendants(matching: .any)["Since"].exists)
+        let next = app.descendants(matching: .any)["detail-next"]
+        XCTAssertTrue(next.label.hasPrefix("Next payment, "), next.label)
+        // Once, on the right.
+        XCTAssertEqual(next.frame.maxX, app.frame.width - 20, accuracy: 2)
         app.buttons["detail-close"].tap()
         expectClosed(app)
         // Swiped down.
@@ -52,6 +60,9 @@ final class DetailUITests: XCTestCase {
             XCTAssertEqual(app.descendants(matching: .any)["detail-history"].exists, name != "No date")
             XCTAssertEqual(app.buttons["Account page"].exists, name == "Old monthly")
             XCTAssertEqual(app.descendants(matching: .any)["detail-reminder"].exists, !inactive)
+            XCTAssertEqual(app.descendants(matching: .any)["detail-next"].exists, !["Cancelled", "No date"].contains(name), name)
+            let isMonthly = !["Cancelled", "Domain", "Large yearly", "Quarterly", "Weekly box"].contains(name)
+            XCTAssertTrue(app.descendants(matching: .any)[isMonthly ? "A year" : "A month"].exists, name)
             app.buttons["detail-close"].tap()
             expectClosed(app)
         }
@@ -72,6 +83,8 @@ final class DetailUITests: XCTestCase {
         }
         guard let hit else { return XCTFail("No payment lit") }
         XCTAssertTrue(app.staticTexts["detail-payment"].label.hasSuffix("paid"), app.staticTexts["detail-payment"].label)
+        // It takes the whole row, and gives it back.
+        XCTAssertFalse(app.descendants(matching: .any)["detail-next"].exists)
         XCTAssertEqual(history.value as? String, app.staticTexts["detail-payment"].label)
         // The same one again, then elsewhere.
         hit.tap()
@@ -80,6 +93,7 @@ final class DetailUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["detail-payment"].waitForExistence(timeout: 1))
         app.descendants(matching: .any)["detail-readout"].tap()
         XCTAssertFalse(app.staticTexts["detail-payment"].waitForExistence(timeout: 0.6))
+        XCTAssertTrue(app.descendants(matching: .any)["detail-next"].exists)
     }
 
     func testEditingReturnsToDetailWithTheNewValues() {

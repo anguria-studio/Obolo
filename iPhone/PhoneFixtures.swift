@@ -24,6 +24,8 @@ enum PhoneFixture: String, CaseIterable {
     /// One of each thing a card or a sheet can say: currencies with and without a rate, an
     /// estimate, no date, a trial, cancelled with and without access left, long names.
     case mixed
+    /// `mixed`, with the longest lines a Detail sheet can have.
+    case detail
     /// A hundred subscriptions.
     case hundred
 
@@ -94,7 +96,7 @@ enum PhoneFixture: String, CaseIterable {
         case .category: [("Streaming", .rose, ["13.99", "7.99"])]
         case .single: [("Music", .magenta, ["10.99"])]
         case .full: [("Cloud hosting", .blue, ["12000.00", "345.67"])]
-        case .empty, .mixed: []
+        case .empty, .mixed, .detail: []
         case .hundred: Self.thinCategories.enumerated().map { index, entry in
             (entry.name, entry.tint, (0..<(index == 0 ? 10 : 9)).map { "\(3 + index + $0).99" })
         }
@@ -114,7 +116,7 @@ enum PhoneFixture: String, CaseIterable {
     ]
 
     private var document: StoreDocument {
-        if self == .mixed { return Self.mixedDocument }
+        if self == .mixed || self == .detail { return Self.mixedDocument(withLongLines: self == .detail) }
         let categories = self.categories
         var kept: [OboloCore.Category] = []
         var subscriptions: [Subscription] = []
@@ -145,7 +147,7 @@ enum PhoneFixture: String, CaseIterable {
         )
     }
 
-    private static var mixedDocument: StoreDocument {
+    private static func mixedDocument(withLongLines: Bool = false) -> StoreDocument {
         let calendar = Calendar.autoupdatingCurrent
         let today = calendar.startOfDay(for: PhoneClock.now())
         func day(_ days: Int) -> BillingDay {
@@ -192,8 +194,16 @@ enum PhoneFixture: String, CaseIterable {
                 $0.status = .cancelled; $0.billingStoppedOn = day(-30)
             }),
         ]
+        let long = withLongLines ? [
+            one("Long quarterly", "News & media", "1109.80", cycle: .quarterly, anchor: day(-900), change: with { $0.isEstimate = true }),
+            one("Long trial", "Utilities & telecom", "29.99", anchor: day(25), change: with { $0.status = .trial; $0.endsOn = day(25) }),
+            one("Long cancelled", "Utilities & telecom", "29.99", "USD", anchor: day(-300), change: with {
+                $0.status = .cancelled; $0.billingStoppedOn = day(-10); $0.endsOn = day(25)
+            }),
+            one("Long total", "Insurance", "12345.67", "USD", cycle: .everyTwoYears, anchor: day(-2600)),
+        ] : []
         return StoreDocument(
-            subscriptions: subscriptions, categories: OboloCore.Category.seeded,
+            subscriptions: subscriptions + long, categories: OboloCore.Category.seeded,
             rates: RateTable(base: "EUR", rates: ["USD": Rate(value: 0.861, updatedAt: today)]), settings: Settings(baseCurrency: "EUR")
         )
     }
