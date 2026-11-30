@@ -46,7 +46,7 @@ struct PhoneRootView: View {
             .accessibilityIdentifier("tab-calendar")
 
             Tab(value: Section.all) {
-                PhoneSubscriptionsView(model: model)
+                AllScreen(model: model)
             } label: {
                 tabLabel("All", symbol: "list.bullet")
             }
@@ -71,6 +71,9 @@ struct PhoneRootView: View {
         .sheet(isPresented: $showsSettings) {
             PlaceholderSheet(title: "Settings", text: "Settings arrive in a later build.")
         }
+        #if DEBUG
+        .onAppear { if UserDefaults.standard.string(forKey: "tab") == "all" { section = .all } }
+        #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refreshLedger() }
         }

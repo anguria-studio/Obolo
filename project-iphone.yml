@@ -77,6 +77,7 @@ targets:
       - path: iPhone/Home/HomeFigures.swift
       - path: iPhone/Home/HomePlaces.swift
       - path: iPhone/Home/HomeBuild.swift
+      - path: iPhone/All/AllModel.swift
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift
       - path: Shared/HomeBuildLog.swift

@@ -231,7 +231,7 @@ struct HomeScreen: View {
     private func openMonths(under pill: CGRect) {
         guard model.isLoaded else { return }
         settles += 1
-        MonthPanelRequest.withoutAnimation {
+        PhonePanels.withoutAnimation {
             monthPanel = MonthPanelRequest(
                 anchor: pill,
                 model: MonthPickerModel(ledger: model.ledger, picked: pickedMonth),

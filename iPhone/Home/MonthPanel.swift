@@ -18,7 +18,7 @@ extension View {
     func monthPanel(_ request: Binding<MonthPanelRequest?>) -> some View {
         fullScreenCover(item: request) { shown in
             MonthPanelLayer(request: shown) {
-                MonthPanelRequest.withoutAnimation { request.wrappedValue = nil }
+                PhonePanels.withoutAnimation { request.wrappedValue = nil }
             }
             .presentationBackground(.clear)
             .preferredColorScheme(.dark)
@@ -26,51 +26,19 @@ extension View {
     }
 }
 
-extension MonthPanelRequest {
-    @MainActor
-    static func withoutAnimation(_ change: () -> Void) {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction, change)
-    }
-}
-
-/// A scrim whose tap only closes the panel, and the panel under the pill, aligned with
-/// its leading edge.
+/// The panel under the pill, aligned with its leading edge.
 struct MonthPanelLayer: View {
     let request: MonthPanelRequest
     let onClosed: () -> Void
 
-    @State private var isShown = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    static let animation = Animation.easeOut(duration: 0.14)
-
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            PhoneDS.Palette.bg000.opacity(0.5)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: close)
-                .accessibilityHidden(true)
-
+        PhonePanelLayer(anchor: request.anchor, onClosed: onClosed) { close in
             MonthPanel(model: request.model, onPick: { month in
                 UISelectionFeedbackGenerator().selectionChanged()
                 request.onPick(month)
                 close()
             }, onClose: close)
-                .offset(y: isShown || reduceMotion ? 0 : 6)
-                .padding(.leading, request.anchor.minX)
-                .padding(.top, request.anchor.maxY + 8)
         }
-        .opacity(isShown ? 1 : 0)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .ignoresSafeArea()
-        .onAppear { withAnimation(Self.animation) { isShown = true } }
-    }
-
-    private func close() {
-        guard isShown else { return }
-        withAnimation(Self.animation) { isShown = false } completion: { onClosed() }
     }
 }
 

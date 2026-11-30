@@ -1,0 +1,546 @@
+import OboloCore
+import SwiftUI
+
+/// Every subscription as a card, filtered and sorted, with a search that a pull reveals.
+struct AllScreen: View {
+    let model: PhoneLibrary
+
+    @AppStorage("allSorting") private var sorting = AllSorting()
+    @State private var filter = PhoneAllFilter.active
+    @State private var query = ""
+    @State private var showsSearch = false
+    @FocusState private var isTyping: Bool
+    @State private var position = ScrollPosition(edge: .top)
+    @State private var sortPanel: MenuPanelRequest?
+    @State private var editor: EditorRoute?
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// How far the list is pulled before the search field appears.
+    private static let pull: CGFloat = 56
+
+    var body: some View {
+        Group {
+            if !model.isLoaded {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = model.loadError {
+                failure(error)
+            } else if model.document.subscriptions.isEmpty {
+                nothing
+            } else {
+                list(AllContents(ledger: model.ledger, filter: filter, sorting: sorting, query: searched))
+            }
+        }
+        .background(PhoneDS.Palette.bg100)
+        .menuPanel($sortPanel)
+        #if DEBUG
+        .onAppear { if UserDefaults.standard.bool(forKey: "allInactive") { filter = .inactive } }
+        #endif
+        .sheet(item: $editor) { route in
+            PhoneSubscriptionEditor(model: model, original: route.original, draft: route.draft)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.refreshLedger() }
+        }
+    }
+
+    private var searched: String { showsSearch ? query : "" }
+    private var isSearching: Bool { !searched.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    // MARK: List
+
+    /// What a change of cross-fades the list.
+    private struct ListKey: Hashable {
+        let filter: PhoneAllFilter
+        let sorting: String
+        let isSearching: Bool
+    }
+
+    private func list(_ contents: AllContents) -> some View {
+        let key = ListKey(filter: filter, sorting: sorting.rawValue, isSearching: isSearching)
+        return ScrollView {
+            // The old list and the new one over each other while they cross-fade.
+            ZStack(alignment: .top) {
+                cards(contents)
+                    .id(key)
+                    .transition(.opacity)
+            }
+            .animation(.easeOut(duration: 0.18), value: key)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+        }
+        // Before the header: an identifier covers everything inside it.
+        .accessibilityIdentifier("subscriptions-list")
+        .scrollPosition($position)
+        .scrollDismissesKeyboard(.immediately)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
+            scrolled(to: y)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            header(contents).background {
+                // Cards go behind it, fading out just under the pills.
+                VStack(spacing: 0) {
+                    PhoneDS.Palette.bg100
+                    LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 12)
+                }
+                .ignoresSafeArea(edges: .top)
+            }
+        }
+        .onChange(of: key) { _, _ in position.scrollTo(edge: .top) }
+        .onChange(of: contents.inactiveCount) { _, count in
+            if count == 0 { filter = .active }
+        }
+    }
+
+    @ViewBuilder
+    private func cards(_ contents: AllContents) -> some View {
+        if contents.isEmpty {
+            Text(isSearching ? "No results for “\(query.trimmingCharacters(in: .whitespaces))”"
+                : filter == .active ? "No active subscriptions." : "Nothing cancelled.")
+                .font(PhoneDS.font(.sans, 15))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 96)
+                .accessibilityIdentifier("all-empty")
+        } else {
+            LazyVStack(spacing: 6) {
+                ForEach(contents.groups) { group in
+                    if let category = group.category {
+                        AllGroupHeader(
+                            category: category, total: group.total, share: group.share,
+                            currency: model.document.settings.baseCurrency
+                        )
+                        .padding(.top, group.id == contents.groups.first?.id ? 2 : 12)
+                    } else if let label = group.label {
+                        AllDueHeader(label: label, due: group.due, currency: model.document.settings.baseCurrency)
+                            .padding(.top, group.id == contents.groups.first?.id ? 2 : 12)
+                    }
+                    ForEach(group.rows) { row in
+                        AllCard(
+                            row: row,
+                            text: AllCardText(row, sort: sorting.sort, ledger: model.ledger),
+                            showsCategory: group.category == nil,
+                            onOpen: { open(row) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func open(_ row: SubscriptionSummary) {
+        editor = EditorRoute(original: row.subscription, draft: model.editDraft(row.subscription))
+    }
+
+    // MARK: Header
+
+    private func header(_ contents: AllContents) -> some View {
+        let currency = model.document.settings.baseCurrency
+        let amount = contents.monthly.total.map { MoneyFormatting.amount($0, currency: currency) } ?? "–"
+        return VStack(spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("All")
+                    .font(PhoneDS.font(.sansMedium, 26))
+                    .tracking(-0.26)
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    // The pull that reveals the search has no VoiceOver gesture.
+                    .accessibilityAction(named: "Search") { reveal(focusing: true) }
+                Spacer(minLength: 12)
+                (Text(amount).foregroundStyle(PhoneDS.Palette.ink) + Text(" / mo"))
+                    .phoneLabel()
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .offset(y: -2)
+                    .accessibilityLabel("\(contents.monthly.total.map { HomeText.spokenAmount($0, currency: currency) } ?? "Unknown") a month")
+                    .accessibilityIdentifier("all-total")
+            }
+            .padding(.horizontal, 4)
+            .frame(height: 44, alignment: .bottom)
+
+            if showsSearch {
+                searchField.transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+
+            HStack(spacing: 6) {
+                if contents.inactiveCount > 0, !isSearching {
+                    pill("Active", count: contents.activeCount, isOn: filter == .active) { filter = .active }
+                    pill("Inactive", count: contents.inactiveCount, isOn: filter == .inactive) { filter = .inactive }
+                }
+                Spacer(minLength: 0)
+                AllSortButton(title: sorting.sort.title, isOpen: sortPanel != nil, onOpen: openSorts)
+            }
+            .frame(height: 32)
+        }
+        .padding(.horizontal, 16)
+        // As far up as Home's own bar.
+        .padding(.top, -2)
+        .padding(.bottom, 12)
+    }
+
+    private func pill(_ title: String, count: Int, isOn: Bool, action: @escaping () -> Void) -> some View {
+        let ink = isOn ? PhoneDS.Palette.bg100 : PhoneDS.Palette.inkMuted
+        return Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+        } label: {
+            (Text(title) + Text(" \(count)").foregroundStyle(ink.opacity(isOn ? 0.55 : 0.6)))
+                .phoneLabel(color: ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 13)
+                .frame(height: 32)
+                .background(Capsule().fill(isOn ? PhoneDS.Palette.ink : .clear))
+                .overlay(Capsule().strokeBorder(isOn ? PhoneDS.Palette.ink : PhoneDS.Palette.lineStrong, lineWidth: 1))
+                .frame(height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "\(title), \(count)"))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityIdentifier("all-\(title.lowercased())")
+    }
+
+    private func openSorts(under button: CGRect) {
+        PhonePanels.withoutAnimation {
+            sortPanel = MenuPanelRequest(
+                anchor: button, title: "Sort by", identifier: "sort-panel", picks: true,
+                rows: AllSort.allCases.map { sort in
+                    let isCurrent = sort == sorting.sort
+                    return .init(
+                        title: sort.title, detail: sort.word(reversed: isCurrent && sorting.reversed), isCurrent: isCurrent
+                    ) { sorting = sorting.picking(sort) }
+                }
+            )
+        }
+    }
+
+    // MARK: Search
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                TextField("", text: $query, prompt: Text("Search subscriptions").foregroundStyle(PhoneDS.Palette.inkDisabled))
+                    .font(PhoneDS.font(.sans, 16))
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .focused($isTyping)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Search subscriptions")
+                    .accessibilityIdentifier("all-search")
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(PhoneDS.Palette.inkMuted)
+                            .frame(width: 32, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear text")
+                }
+            }
+            .padding(.leading, 13)
+            .padding(.trailing, 6)
+            .frame(height: 40)
+            .background(Capsule().fill(PhoneDS.Palette.bg200))
+            .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+
+            Button("Cancel", action: endSearch)
+                .font(PhoneDS.font(.sans, 16))
+                .foregroundStyle(PhoneDS.Palette.accent)
+                .frame(height: 44)
+                .buttonStyle(.plain)
+        }
+    }
+
+    /// Pulled past the top, the field appears; scrolled on with nothing in it, it goes.
+    private func scrolled(to y: CGFloat) {
+        if y < -Self.pull, !showsSearch {
+            reveal(focusing: false)
+        } else if y > 24, showsSearch, query.isEmpty, !isTyping {
+            endSearch()
+        }
+    }
+
+    private func reveal(focusing: Bool) {
+        withAnimation(.easeOut(duration: 0.2)) { showsSearch = true }
+        if focusing { isTyping = true }
+    }
+
+    private func endSearch() {
+        isTyping = false
+        withAnimation(.easeOut(duration: 0.2)) {
+            showsSearch = false
+            query = ""
+        }
+    }
+
+    // MARK: Nothing to list
+
+    private var nothing: some View {
+        VStack(spacing: 6) {
+            Text("No subscriptions yet")
+                .font(PhoneDS.font(.sansMedium, 17))
+                .foregroundStyle(PhoneDS.Palette.ink)
+            Text("Everything you add shows up here, with its next date, price and cycle.")
+                .font(PhoneDS.font(.sans, 15))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 300)
+            Button("Add subscription") { editor = EditorRoute(original: nil, draft: model.newDraft()) }
+                .font(PhoneDS.font(.sansMedium, 15))
+                .foregroundStyle(PhoneDS.Palette.ink)
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .overlay(Capsule().strokeBorder(PhoneDS.Palette.lineStrong, lineWidth: 1))
+                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .padding(.top, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+
+    private func failure(_ error: String) -> some View {
+        ContentUnavailableView {
+            Label("Couldn’t open your library", systemImage: "exclamationmark.circle")
+        } description: {
+            Text(error)
+        } actions: {
+            Button("Try Again") { Task { await model.load() } }
+                .buttonStyle(.borderedProminent)
+                .tint(PhonePalette.actionFill)
+                .disabled(model.isBusy)
+        }
+    }
+
+    private struct EditorRoute: Identifiable {
+        let id = UUID()
+        let original: Subscription?
+        let draft: SubscriptionDraft
+    }
+}
+
+// MARK: - Parts
+
+private struct AllSortButton: View {
+    let title: String
+    let isOpen: Bool
+    /// Its frame, in the screen's coordinates.
+    let onOpen: (CGRect) -> Void
+
+    @State private var frame: CGRect = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button { onOpen(frame) } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .medium))
+                    .rotationEffect(.degrees(isOpen ? -180 : 0))
+                    .animation(reduceMotion ? nil : PhonePanels.animation, value: isOpen)
+            }
+            .phoneLabel()
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .overlay(Capsule().strokeBorder(PhoneDS.Palette.lineStrong, lineWidth: 1))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel(Text(verbatim: "Sort by \(title)"))
+        .accessibilityIdentifier("all-sort")
+    }
+}
+
+private struct AllGroupHeader: View {
+    let category: OboloCore.Category
+    let total: Decimal?
+    let share: Double?
+    let currency: String
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        HStack(spacing: 8) {
+            CategorySquare(category: category)
+            Text(category.name)
+                .font(PhoneDS.font(.sansMedium, 15))
+                .foregroundStyle(PhoneDS.Palette.ink)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if let total {
+                Text(MoneyFormatting.amount(total, currency: currency, locale: locale))
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .fixedSize()
+                if let share {
+                    Text(SharePercent.text(share, locale: locale))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .frame(minWidth: 36, alignment: .trailing)
+                        .fixedSize()
+                }
+            }
+        }
+        .font(PhoneDS.font(.mono, 13))
+        .tracking(0.26)
+        .monospacedDigit()
+        .frame(minHeight: 20)
+        .padding(.horizontal, 4)
+        .padding(.bottom, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: spoken))
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("group-\(category.name)")
+    }
+
+    private var spoken: String {
+        var parts = [category.name]
+        if let total { parts.append("\(HomeText.spokenAmount(total, currency: currency, locale: locale)) a month") }
+        if total != nil, let share { parts.append("\(SharePercent.text(share, spoken: true, locale: locale)) of total") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// DUE SOON with what it comes to, or LATER.
+private struct AllDueHeader: View {
+    let label: AllContents.Label
+    let due: ConvertedSum?
+    let currency: String
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(label.rawValue)
+            Spacer(minLength: 8)
+            if let due {
+                Text(due.total.map { MoneyFormatting.amount($0, currency: currency, locale: locale) } ?? "–")
+                    .foregroundStyle(due.total == nil ? PhoneDS.Palette.warning : PhoneDS.Palette.ink)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+        }
+        .phoneLabel(size: 11)
+        .lineLimit(1)
+        .frame(height: 16)
+        .padding(.horizontal, 4)
+        .padding(.bottom, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: spoken))
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("group-\(label.rawValue)")
+    }
+
+    private var spoken: String {
+        guard let due else { return label.rawValue }
+        return "\(label.rawValue), \(due.total.map { HomeText.spokenAmount($0, currency: currency, locale: locale) } ?? "total unknown")"
+    }
+}
+
+/// A category's 8 pt square.
+struct CategorySquare: View {
+    let category: OboloCore.Category
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(PhoneDS.category(category.tint))
+            .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct AllCard: View {
+    let row: SubscriptionSummary
+    let text: AllCardText
+    let showsCategory: Bool
+    let onOpen: () -> Void
+
+    private var isInactive: Bool { !row.status.isBilling }
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 12) {
+                PhoneIcon(subscription: row.subscription)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(row.name)
+                        .font(PhoneDS.font(.sansMedium, 17))
+                        .foregroundStyle(isInactive ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.ink)
+                        .lineLimit(1)
+                        .frame(height: 22)
+                    HStack(spacing: 7) {
+                        if showsCategory { CategorySquare(category: row.category) }
+                        Text(text.date)
+                            .font(PhoneDS.font(.mono, 13))
+                            .tracking(0.26)
+                            .foregroundStyle(dateColor)
+                            .lineLimit(1)
+                    }
+                    .frame(height: 18)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 0) {
+                    figure.frame(height: 22)
+                    if text.note != nil || text.noteIsMissing {
+                        Text(text.note ?? "–")
+                            .font(PhoneDS.font(.mono, 12))
+                            .tracking(0.24)
+                            .foregroundStyle(text.noteIsMissing ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)
+                            .frame(height: 18)
+                    }
+                }
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(minHeight: 64)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: row.name))
+            .accessibilityValue(text.spoken)
+        }
+        .buttonStyle(AllCardStyle())
+    }
+
+    private var figure: some View {
+        let ink = isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if text.isEstimate, text.amount != nil {
+                Text(verbatim: "~").foregroundStyle(PhoneDS.Palette.warning)
+            }
+            Text(text.amount ?? "–").foregroundStyle(text.amount == nil ? PhoneDS.Palette.warning : ink)
+            Text(verbatim: " \(text.period)")
+                .font(PhoneDS.font(.mono, 12))
+                .foregroundStyle(isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.inkMuted)
+        }
+        .font(PhoneDS.font(.mono, 17))
+        .tracking(0.34)
+        .monospacedDigit()
+    }
+
+    private var dateColor: Color {
+        switch text.dateTone {
+        case .soon, .missing: PhoneDS.Palette.warning
+        case .plain: PhoneDS.Palette.inkMuted
+        case .ended: PhoneDS.Palette.inkDisabled
+        }
+    }
+}
+
+private struct AllCardStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        configuration.label
+            .background(shape.fill(configuration.isPressed ? PhoneDS.Palette.bg300 : PhoneDS.Palette.bg200))
+            .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+    }
+}

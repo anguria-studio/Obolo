@@ -447,7 +447,7 @@ struct HomeTopBar: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .medium))
                         .rotationEffect(.degrees(isPanelOpen ? -180 : 0))
-                        .animation(reduceMotion ? nil : MonthPanelLayer.animation, value: isPanelOpen)
+                        .animation(reduceMotion ? nil : PhonePanels.animation, value: isPanelOpen)
                 }
                 .phoneLabel(color: PhoneDS.Palette.ink)
                 .padding(.horizontal, 13)

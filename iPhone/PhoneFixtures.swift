@@ -20,6 +20,11 @@ enum PhoneFixture: String, CaseIterable {
     case large
     /// One category with everything, in the thousands: "12.345,67 €" beside "100%".
     case full
+    /// One of each thing a card or a sheet can say: currencies with and without a rate, an
+    /// estimate, no date, a trial, cancelled with and without access left, long names.
+    case mixed
+    /// A hundred subscriptions.
+    case hundred
 
     /// The store to open for `-fixture`, if one was asked for.
     static func requestedStore() -> DocumentStore? {
@@ -63,7 +68,10 @@ enum PhoneFixture: String, CaseIterable {
         case .category: [("Streaming", .rose, ["13.99", "7.99"])]
         case .single: [("Music", .magenta, ["10.99"])]
         case .full: [("Cloud hosting", .blue, ["12000.00", "345.67"])]
-        case .empty: []
+        case .empty, .mixed: []
+        case .hundred: Self.thinCategories.enumerated().map { index, entry in
+            (entry.name, entry.tint, (0..<(index == 0 ? 10 : 9)).map { "\(3 + index + $0).99" })
+        }
         case .large:
             [
                 ("Cloud hosting, storage and delivery", .blue, ["11000.00", "1345.67"]),
@@ -80,6 +88,7 @@ enum PhoneFixture: String, CaseIterable {
     ]
 
     private var document: StoreDocument {
+        if self == .mixed { return Self.mixedDocument }
         let categories = self.categories
         var kept: [OboloCore.Category] = []
         var subscriptions: [Subscription] = []
@@ -107,6 +116,59 @@ enum PhoneFixture: String, CaseIterable {
         return StoreDocument(
             subscriptions: subscriptions, categories: kept + others,
             rates: RateTable(base: "EUR"), settings: Settings(baseCurrency: "EUR")
+        )
+    }
+
+    private static var mixedDocument: StoreDocument {
+        let calendar = Calendar.autoupdatingCurrent
+        let today = calendar.startOfDay(for: PhoneClock.now())
+        func day(_ days: Int) -> BillingDay {
+            BillingDay(calendar.date(byAdding: .day, value: days, to: today) ?? today, calendar: calendar)
+        }
+        func one(
+            _ name: String, _ category: String, _ price: String, _ currency: String = "EUR",
+            cycle: BillingCycle = .monthly, anchor: BillingDay? = nil, change: (Subscription) -> Subscription = { $0 }
+        ) -> Subscription {
+            change(Subscription(
+                name: name,
+                categoryID: OboloCore.Category.seeded.first(named: category)?.id ?? OboloCore.Category.fallbackID,
+                price: Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")) ?? 1,
+                currency: currency, cycle: cycle, anchorDate: anchor,
+                createdAt: Date(timeIntervalSince1970: 1_767_225_600)
+            ))
+        }
+        func with(_ change: @escaping (inout Subscription) -> Void) -> (Subscription) -> Subscription {
+            { var next = $0; change(&next); return next }
+        }
+        let subscriptions = [
+            one("Weekly box", "Other", "12.50", cycle: .weekly, anchor: day(-400)),
+            one("Dollar plan", "AI tools", "121.71", "USD", anchor: day(-364)),
+            one("No rate at all", "AI tools", "9.99", "CHF", anchor: day(-100)),
+            one("Large yearly", "Software", "12345.67", cycle: .yearly, anchor: day(-800)),
+            one("A subscription with a name far too long for its card", "Streaming", "12345.67", "USD", anchor: day(-60)),
+            one("Estimate", "Utilities & telecom", "80.00", anchor: day(-200), change: with { $0.isEstimate = true }),
+            one("No date", "Music", "10.99"),
+            one("Not yet", "Music", "4.99", anchor: day(20)),
+            one("Trial", "Software", "19.99", anchor: day(5), change: with { $0.status = .trial; $0.endsOn = day(5) }),
+            one("Domain", "Software", "24.00", cycle: .everyTwoYears, anchor: day(-1500)),
+            one("Quarterly", "News & media", "30.00", cycle: .quarterly, anchor: day(-900)),
+            one("Old monthly", "Fitness & health", "14.99", anchor: day(-2100), change: with {
+                $0.manageURL = URL(string: "https://example.com/account")
+                $0.reminderLeadDays = 2
+            }),
+            one("Access left", "Streaming", "7.99", anchor: day(-300), change: with {
+                $0.status = .cancelled; $0.billingStoppedOn = day(-10); $0.endsOn = day(25)
+            }),
+            one("Access over", "Streaming", "5.99", anchor: day(-500), change: with {
+                $0.status = .cancelled; $0.billingStoppedOn = day(-100); $0.endsOn = day(-60)
+            }),
+            one("Cancelled", "Gaming", "99.00", cycle: .yearly, anchor: day(-1000), change: with {
+                $0.status = .cancelled; $0.billingStoppedOn = day(-30)
+            }),
+        ]
+        return StoreDocument(
+            subscriptions: subscriptions, categories: OboloCore.Category.seeded,
+            rates: RateTable(base: "EUR", rates: ["USD": Rate(value: 0.861, updatedAt: today)]), settings: Settings(baseCurrency: "EUR")
         )
     }
 }
