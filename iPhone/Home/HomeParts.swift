@@ -17,6 +17,11 @@ struct ReadoutContent: Equatable {
     struct Segment: Equatable {
         let text: String
         let color: Color
+        /// Room before it.
+        var gap: CGFloat = 0
+        /// It is cut short when the line runs out of room; the others (the amounts)
+        /// always show whole.
+        var yields = false
     }
 
     let label: Label
@@ -32,8 +37,8 @@ struct ReadoutContent: Equatable {
 
 /// The label, the big number with its smaller currency symbol, and the line under it.
 ///
-/// The number rolls digit by digit in the scrub direction (0.22 s), the line slides
-/// 6 pt (0.14 s) and the label cross-fades (0.15 s). With Reduce Motion everything
+/// The number rolls digit by digit in the scrub direction (0.22 s); the label and the
+/// line cross-fade on fixed baselines, at a fixed size. With Reduce Motion everything
 /// cross-fades.
 struct Readout: View {
     let content: ReadoutContent
@@ -44,30 +49,26 @@ struct Readout: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .leading) {
+            baseline(PhoneDS.font(.monoMedium, 12), height: 16) {
                 label
                     .id(content.labelKey)
                     .transition(.opacity)
             }
-            .frame(height: 16, alignment: .leading)
             .animation(.easeOut(duration: 0.15), value: content.labelKey)
 
             number
                 .frame(height: 64, alignment: .leading)
                 .padding(.top, 6)
 
-            ZStack(alignment: .leading) {
+            // Cross-fades in place: it changes on every tick of a scrub, so it must not
+            // move.
+            baseline(PhoneDS.font(.mono, 13), height: 20) {
                 line
                     .id(content.lineKey)
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .offset(y: movingBack ? 6 : -6).combined(with: .opacity),
-                        removal: .opacity
-                    ))
+                    .transition(.opacity)
             }
-            .frame(height: 20, alignment: .leading)
-            .clipped()
             .padding(.top, 2)
-            .animation(.easeOut(duration: 0.14), value: content.lineKey)
+            .animation(.easeOut(duration: 0.12), value: content.lineKey)
         }
         .padding(.top, 18)
         .padding(.horizontal, 4)
@@ -77,6 +78,19 @@ struct Readout: View {
         .accessibilityLabel(content.accessibilityText)
         .accessibilityAddTraits(.updatesFrequently)
         .accessibilityIdentifier("home-readout")
+    }
+
+    /// A row whose text always sits on the same baseline, set by its own font alone: a
+    /// glyph from a fallback font (an arrow, a currency sign) cannot push it up or down.
+    private func baseline<Row: View>(_ font: Font, height: CGFloat, @ViewBuilder row: () -> Row) -> some View {
+        Text(verbatim: "0")
+            .font(font)
+            .hidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline), content: row)
+            }
+            .frame(height: height, alignment: .leading)
     }
 
     @ViewBuilder
@@ -124,17 +138,20 @@ struct Readout: View {
     }
 
     private var line: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
             ForEach(content.line.indices, id: \.self) { index in
-                Text(content.line[index].text)
-                    .foregroundStyle(content.line[index].color)
+                let segment = content.line[index]
+                Text(segment.text)
+                    .foregroundStyle(segment.color)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: !segment.yields, vertical: false)
+                    .padding(.leading, segment.gap)
             }
         }
         .font(PhoneDS.font(.mono, 13))
         .tracking(0.26)
         .monospacedDigit()
         .lineLimit(1)
-        .minimumScaleFactor(0.8)
     }
 }
 

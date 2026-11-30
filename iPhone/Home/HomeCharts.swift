@@ -17,6 +17,28 @@ struct ChartPolygon: Shape {
     }
 }
 
+/// Several polygons as one shape: what a slab's three faces cover.
+struct ChartPolygons: Shape {
+    let polygons: [[CGPoint]]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for points in polygons { path.addPath(ChartPolygon(points: points).path(in: rect)) }
+        return path
+    }
+}
+
+/// Several chart-space rectangles as one shape.
+struct ChartRects: Shape {
+    let rects: [CGRect]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for item in rects { path.addRect(item) }
+        return path
+    }
+}
+
 /// Straight segments between chart-space points.
 struct ChartLines: Shape {
     let lines: [(CGPoint, CGPoint)]
@@ -77,8 +99,6 @@ struct ScrubState: Equatable {
     var movingBack = false
     /// The thumb is past either end.
     var overshooting = false
-    /// Counts locks, so each one can pulse the thumb ring.
-    var pulses = 0
 
     var isActive: Bool { active != nil }
 }
@@ -119,15 +139,13 @@ struct CubeChart: View, Equatable {
     /// The touched slab (from the bottom) and its selected piece.
     let hot: Int?
     let piece: Int?
-    /// The touch just moved into this slab: slide first, then split with a stagger.
-    let entering: Bool
     let reduceMotion: Bool
     /// A tap on slab `slab` (from the bottom), on piece `piece` when it is split.
     var onSelect: (_ slab: Int, _ piece: Int?) -> Void = { _, _ in }
 
     nonisolated static func == (lhs: CubeChart, rhs: CubeChart) -> Bool {
         lhs.slabs == rhs.slabs && lhs.hot == rhs.hot && lhs.piece == rhs.piece
-            && lhs.entering == rhs.entering && lhs.reduceMotion == rhs.reduceMotion
+            && lhs.reduceMotion == rhs.reduceMotion
     }
 
     var body: some View {
@@ -144,72 +162,148 @@ struct CubeChart: View, Equatable {
     }
 
     private func slab(_ index: Int) -> some View {
-        let model = slabs[index]
         let isHot = hot == index
-        let whole = CubeGeometry.faces(u0: 0, u1: CubeGeometry.side, z0: model.z0, z1: model.z1)
-        let pull = isHot && !reduceMotion ? CubeGeometry.pull : 0
-        // Out: the design's glide. Back: a spring, 0.45 s with damping 0.9.
-        let slide: Animation = hot == nil ? .spring(duration: 0.45, bounce: 0.1) : .glide(0.42)
-        // Whole faces give way to the pieces at once, and come back once the pieces
-        // have closed up.
-        let swap = Animation.easeOut(duration: 0.12).delay(isHot ? 0 : 0.3)
         return ZStack {
-            faces(whole, color: model.color, opacities: (0.38, 0.2, 0.3))
-                .opacity(isHot ? 0 : 1)
-                .animation(swap, value: isHot)
-                .onTapGesture { onSelect(index, nil) }
-                .allowsHitTesting(!isHot)
-            ZStack {
-                ForEach(model.pieces.indices, id: \.self) { k in
-                    piece(model, k, isHot: isHot)
-                        .onTapGesture { onSelect(index, k) }
-                }
-            }
-            .opacity(isHot ? 1 : 0)
-            .animation(swap, value: isHot)
-            .allowsHitTesting(isHot)
+            SlabView(model: slabs[index], piece: isHot ? piece : nil, isOpen: isHot, reduceMotion: reduceMotion)
+                .allowsHitTesting(false)
+            taps(index, isHot: isHot)
         }
-        .offset(CubeGeometry.alongU(pull))
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : slide, value: isHot)
         .opacity(hot == nil || isHot ? 1 : 0.28)
         .animation(.easeOut(duration: 0.22), value: hot)
     }
 
-    private func piece(_ model: SlabModel, _ k: Int, isHot: Bool) -> some View {
-        let shape = model.pieces[k]
-        let isSelected = isHot && piece == k
-        let faces = CubeGeometry.faces(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1)
-        let spread = isHot && !reduceMotion ? CubeGeometry.spread(index: k, count: model.pieces.count) : 0
-        let delay = isHot && entering ? 0.12 + 0.03 * Double(k) : 0
-        // No initials: the readout already names the picked subscription.
-        return self.faces(faces, color: model.color, opacities: isSelected ? (0.85, 0.62, 0.72) : (0.3, 0.16, 0.24))
-            .animation(.easeOut(duration: 0.14), value: isSelected)
-            .offset(CubeGeometry.alongU(spread))
-        .animation(.glide(0.34).delay(delay), value: spread)
-    }
-
-    private func faces(
-        _ faces: (right: [CGPoint], left: [CGPoint], top: [CGPoint]),
-        color: Color,
-        opacities: (Double, Double, Double)
-    ) -> some View {
-        ZStack {
-            face(faces.right, color: color, opacity: opacities.0)
-            face(faces.left, color: color, opacity: opacities.1)
-            face(faces.top, color: color, opacity: opacities.2)
+    /// What a finger can hit: the whole slab closed, its pieces open, each where it
+    /// comes to rest, so a tap never depends on where an animation has got to.
+    @ViewBuilder
+    private func taps(_ index: Int, isHot: Bool) -> some View {
+        let model = slabs[index]
+        if isHot {
+            ForEach(model.pieces.indices, id: \.self) { k in
+                let move = reduceMotion ? 0 : CubeGeometry.pull + CubeGeometry.spread(index: k, count: model.pieces.count)
+                tap(u0: model.pieces[k].u0 + move, u1: model.pieces[k].u1 + move, model) { onSelect(index, k) }
+            }
+        } else {
+            tap(u0: 0, u1: CubeGeometry.side, model) { onSelect(index, nil) }
         }
     }
 
-    private func face(_ points: [CGPoint], color: Color, opacity: Double) -> some View {
+    private func tap(u0: CGFloat, u1: CGFloat, _ model: SlabModel, action: @escaping () -> Void) -> some View {
+        let faces = CubeGeometry.faces(u0: u0, u1: u1, z0: model.z0, z1: model.z1)
+        return Rectangle()
+            .fill(Color.black.opacity(0.001))
+            .contentShape(ChartPolygons(polygons: [faces.right, faces.left, faces.top]))
+            .onTapGesture(perform: action)
+    }
+}
+
+/// One slab, closed or open into its subscriptions.
+///
+/// Everything it shows (how far it has slid out, how far its pieces have parted, how
+/// much it looks like pieces rather than one slab) is read off a single animated
+/// number, its openness, along `CubeGeometry.slabPose`. Closing is therefore one motion
+/// that retraces the opening, gaps first; and a new selection part-way through simply
+/// turns the number round, from where it is and at the speed it has.
+private struct SlabView: View {
+    let model: SlabModel
+    /// The picked piece while open.
+    let piece: Int?
+    let isOpen: Bool
+    let reduceMotion: Bool
+    /// The piece last picked, which stays lit while the slab closes: dropping the
+    /// highlight first would dim the slab and then brighten it again.
+    @State private var held: Int?
+
+    var body: some View {
+        SlabDrawing(openness: isOpen ? 1 : 0, model: model, piece: piece ?? held, moves: !reduceMotion)
+            // No bounce: the slab never passes its place in the stack.
+            .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: isOpen ? 0.5 : 0.45, bounce: 0), value: isOpen)
+            .onChange(of: piece, initial: true) { _, new in
+                if let new { held = new }
+            }
+    }
+}
+
+private struct SlabDrawing: View, Animatable {
+    var openness: Double
+    let model: SlabModel
+    let piece: Int?
+    let moves: Bool
+
+    nonisolated var animatableData: Double {
+        get { openness }
+        set { openness = newValue }
+    }
+
+    var body: some View {
+        let count = model.pieces.count
+        let pose = CubeGeometry.slabPose(openness)
+        if count == 0 || pose.parts == 0 {
+            // At rest: one slab. The pieces below have faded into exactly this.
+            let whole = CubeGeometry.faces(u0: 0, u1: CubeGeometry.side, z0: model.z0, z1: model.z1)
+            ZStack {
+                face(whole.right, opacity: CubeGeometry.wholeOpacity.right)
+                face(whole.left, opacity: CubeGeometry.wholeOpacity.left)
+                face(whole.top, opacity: CubeGeometry.wholeOpacity.top)
+            }
+            .offset(CubeGeometry.alongU(moves ? CubeGeometry.pull * pose.out : 0))
+        } else {
+            ZStack {
+                ForEach(0..<count, id: \.self) { k in
+                    PieceDrawing(
+                        lit: piece == k ? 1 : 0,
+                        model: model,
+                        index: k,
+                        parts: pose.parts
+                    )
+                    .animation(.easeOut(duration: 0.14), value: piece == k)
+                    .offset(CubeGeometry.alongU(
+                        moves ? CubeGeometry.pull * pose.out + CubeGeometry.spread(index: k, count: count) * pose.split : 0
+                    ))
+                }
+            }
+        }
+    }
+
+    private func face(_ points: [CGPoint], opacity: Double) -> some View {
         ChartPolygon(points: points)
-            .fill(color.opacity(opacity))
-            .overlay(ChartPolygon(points: points).stroke(color, style: StrokeStyle(lineWidth: 1, lineJoin: .round)))
+            .fill(model.color.opacity(opacity))
+            .overlay(ChartPolygon(points: points).stroke(model.color, style: StrokeStyle(lineWidth: 1, lineJoin: .round)))
+    }
+}
+
+/// One piece of an open slab. At `parts` 0 its faces have the whole slab's opacity and
+/// the walls and edges between pieces are gone; at 1 it is a separate block.
+private struct PieceDrawing: View, Animatable {
+    /// 1 when picked, 0 when not; cross-fades as the pick moves.
+    var lit: Double
+    let model: SlabModel
+    let index: Int
+    let parts: Double
+
+    nonisolated var animatableData: Double {
+        get { lit }
+        set { lit = newValue }
+    }
+
+    var body: some View {
+        let shape = model.pieces[index]
+        let faces = CubeGeometry.faces(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1)
+        let isFirst = index == 0, isLast = index == model.pieces.count - 1
+        let opacity = CubeGeometry.pieceOpacity(lit: lit, parts: parts)
+        let edges = CubeGeometry.pieceEdges(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1, isFirst: isFirst, isLast: isLast)
+        ZStack {
+            ChartPolygon(points: faces.right).fill(model.color.opacity(isLast ? opacity.right : opacity.right * parts))
+            ChartPolygon(points: faces.left).fill(model.color.opacity(opacity.left))
+            ChartPolygon(points: faces.top).fill(model.color.opacity(opacity.top))
+            ChartLines(lines: edges.inner).stroke(model.color.opacity(parts), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+            ChartLines(lines: edges.outer).stroke(model.color, style: StrokeStyle(lineWidth: 1, lineCap: .round))
+        }
     }
 }
 
 // MARK: - Rail
 
-/// The rail's ticks with the fisheye, and the thumb ring.
+/// The rail's ticks with the fisheye.
 struct RailTicks: View, Equatable {
     let geometry: RailGeometry
     /// Each cluster's colour, by cluster index.
@@ -234,57 +328,11 @@ struct RailTicks: View, Equatable {
                     .frame(width: length, height: thickness)
                     .position(x: RailGeometry.x - length / 2, y: ys[tick])
             }
-            thumb(activeCluster: activeCluster)
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         // Following the thumb: a quick spring. Letting go: back to grey together, 0.38 s.
         .animation(scrub.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0), value: scrub)
         .allowsHitTesting(false)
-    }
-
-    private func thumb(activeCluster: Int?) -> some View {
-        let y = scrub.finger.map { geometry.thumbY(for: $0) } ?? RailGeometry.top
-        return ZStack {
-            Circle()
-                .fill(PhoneDS.Palette.ink.opacity(0.07))
-                .overlay(Circle().stroke(PhoneDS.Palette.ink.opacity(0.3), lineWidth: 1))
-            if scrub.pulses > 0 {
-                PulseRing(strong: scrub.crossed, color: scrub.crossed ? activeCluster.map { colors[$0] } ?? PhoneDS.Palette.ink : PhoneDS.Palette.ink)
-                    .id(scrub.pulses)
-            }
-        }
-        .frame(width: 42, height: 42)
-        .position(x: RailGeometry.thumbX, y: y)
-        .animation(nil, value: y)
-        .opacity(scrub.finger == nil ? 0 : 1)
-        .animation(.easeOut(duration: 0.2), value: scrub.finger == nil)
-    }
-}
-
-/// The ring that leaves the thumb when a tick locks: small for a tick, wide and in the
-/// category's colour for a new category.
-struct PulseRing: View {
-    let strong: Bool
-    let color: Color
-    @State private var expanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Circle()
-            .stroke(color, lineWidth: strong ? 2.5 : 1)
-            .frame(width: 42, height: 42)
-            .scaleEffect(expanded ? (strong ? 44.0 / 21 : 31.0 / 21) : 1)
-            .opacity(expanded ? 0 : (strong ? 1 : 0.7))
-            .onAppear {
-                guard !reduceMotion else {
-                    expanded = true
-                    return
-                }
-                withAnimation(strong ? .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.4) : .easeOut(duration: 0.26)) {
-                    expanded = true
-                }
-            }
-            .allowsHitTesting(false)
     }
 }
 

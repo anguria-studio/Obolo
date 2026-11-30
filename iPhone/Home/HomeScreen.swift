@@ -31,8 +31,12 @@ struct HomeScreen: View {
     @State private var swipeMode: Bool?
     /// The chart area, in the screen's coordinate space.
     @State private var chartFrame: CGRect = .zero
-    /// A touch on the Months chart: where it started and whether it became a scrub.
+    /// A touch on the Months chart: when it began and on which shared month.
     @State private var monthsTouch: MonthsTouch?
+    /// A finger is on the rail, or on the Months columns. These reset by themselves when
+    /// a touch is cancelled as well as when it lifts, which `onEnded` does not.
+    @GestureState private var railTouching = false
+    @GestureState private var monthsTouching = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
 
@@ -87,6 +91,9 @@ struct HomeScreen: View {
             .coordinateSpace(.named(Self.space))
             .ignoresSafeArea(edges: .top)
         }
+        // The editor's keyboard must not resize the chart behind the sheet: it would be
+        // seen growing back as the sheet closes.
+        .ignoresSafeArea(.keyboard)
         .background(PhoneDS.Palette.bg100)
         // Another chart: no selection, but the picked month stays on the pill and card.
         .onChange(of: chart) { _, _ in
@@ -144,7 +151,7 @@ struct HomeScreen: View {
     // MARK: Chart area
 
     private func chartArea(_ figures: HomeFigures, monthsYear: MonthsYear, width: CGFloat, height: CGFloat) -> some View {
-        let scale = min(width / ChartSpace.width, height / ChartSpace.height)
+        let scale = ChartSpace.scale(in: CGSize(width: width, height: height))
         return ZStack {
             Group {
                 switch chart {
@@ -183,7 +190,6 @@ struct HomeScreen: View {
                     slabs: memo.slabs(figures.breakdown),
                     hot: hot?.slab,
                     piece: hot?.piece,
-                    entering: rail.crossed,
                     reduceMotion: reduceMotion,
                     onSelect: { slab, piece in
                         guard let tick = figures.tick(slab: slab, piece: piece) else { return }
@@ -238,7 +244,7 @@ struct HomeScreen: View {
 
     private func railLayer(_ figures: HomeFigures, geometry: RailGeometry, shareOfTotal: Bool) -> some View {
         let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
-        let height = RailGeometry.bottom - RailGeometry.top + 2 * RailGeometry.touchOverhang
+        let strip = RailGeometry.touchRect
         return ZStack {
             RailTicks(geometry: geometry, colors: colors, scrub: rail)
                 .equatable()
@@ -247,13 +253,13 @@ struct HomeScreen: View {
             Rectangle()
                 .fill(Color.black.opacity(0.001))
                 .contentShape(Rectangle())
-                .frame(width: RailGeometry.touchWidth, height: height)
+                .frame(width: strip.width, height: strip.height)
                 .gesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .updating($railTouching) { _, touching, _ in touching = true }
                         .onChanged { value in
-                            railMoved(to: RailGeometry.top - RailGeometry.touchOverhang + value.location.y, figures: figures, geometry: geometry)
+                            railMoved(to: strip.minY + value.location.y, figures: figures, geometry: geometry)
                         }
-                        .onEnded { _ in railReleased() }
                 )
                 .accessibilityElement()
                 .accessibilityLabel("Subscriptions")
@@ -266,7 +272,10 @@ struct HomeScreen: View {
                     selectTick(next, figures: figures, geometry: geometry)
                 }
                 .accessibilityIdentifier("home-rail")
-                .position(x: ChartSpace.width - RailGeometry.touchWidth / 2, y: RailGeometry.top - RailGeometry.touchOverhang + height / 2)
+                .position(x: strip.midX, y: strip.midY)
+        }
+        .onChange(of: railTouching) { _, touching in
+            if !touching { railReleased() }
         }
     }
 
@@ -313,14 +322,14 @@ struct HomeScreen: View {
             next.movingBack = false
         }
         next.active = tick
-        next.pulses += 1
         return next
     }
 
-    /// The finger lifted: the selection stays, the thumb goes.
+    /// The finger left the rail, lifted or cancelled: back to rest, whatever was picked
+    /// before the scrub. Taps and VoiceOver steps never put a finger down, so theirs stay.
     private func railReleased() {
-        rail.finger = nil
-        rail.overshooting = false
+        guard rail.finger != nil else { return }
+        rail = ScrubState()
     }
 
     /// A tap outside the chart's marks: back to the average, as a release used to be.
@@ -328,8 +337,8 @@ struct HomeScreen: View {
     private func dismissSelection() {
         let monthPicked = chart == .months && pickedMonth != nil
         guard rail.isActive || months.isActive || monthPicked else { return }
-        rail = ScrubState(pulses: rail.pulses)
-        months = ScrubState(pulses: months.pulses)
+        rail = ScrubState()
+        months = ScrubState()
         if chart == .months { pickedMonth = nil }
     }
 
@@ -338,8 +347,7 @@ struct HomeScreen: View {
     private func monthsChart(_ figures: HomeFigures, monthsYear: MonthsYear) -> some View {
         let active = months.active.flatMap { monthsYear.columns.indices.contains($0) ? monthsYear.columns[$0] : nil }
         let years = MonthsYear.years(ledger: model.ledger)
-        let left = MonthsGeometry.left - 14
-        let tops = MonthsChart.tops(memo.columns(monthsYear, calendar: calendar), average: NSDecimalNumber(decimal: figures.average).doubleValue)
+        let tops = monthTops(figures, monthsYear: monthsYear)
         return ZStack {
             MonthsChart(
                 columns: memo.columns(monthsYear, calendar: calendar),
@@ -357,13 +365,13 @@ struct HomeScreen: View {
 
             Rectangle()
                 .fill(Color.black.opacity(0.001))
-                .contentShape(Rectangle())
-                .frame(width: ChartSpace.width - left, height: ChartSpace.height - 40)
+                // Only the columns, letters and footer: anything else falls through to a
+                // swipe between charts, or to the tap that dismisses.
+                .contentShape(ChartRects(rects: MonthsGeometry.hitRects(tops: tops)))
                 .gesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                        .onChanged { value in
-                            monthsChanged(value, at: CGPoint(x: left + value.location.x, y: 40 + value.location.y), tops: tops)
-                        }
+                        .updating($monthsTouching) { _, touching, _ in touching = true }
+                        .onChanged { value in monthsChanged(value) }
                         .onEnded { value in monthsEnded(value, years: years) }
                 )
                 .accessibilityElement()
@@ -378,43 +386,40 @@ struct HomeScreen: View {
                 .accessibilityAction(named: "Previous year") { page(-1, years: years, keeping: SharedMonth.index(of: sharedMonth, calendar: calendar)) }
                 .accessibilityAction(named: "Next year") { page(1, years: years, keeping: SharedMonth.index(of: sharedMonth, calendar: calendar)) }
                 .accessibilityIdentifier("home-months")
-                .position(x: left + (ChartSpace.width - left) / 2, y: 40 + (ChartSpace.height - 40) / 2)
         }
         .animation(.easeOut(duration: 0.25), value: monthsYear.year)
+        .onChange(of: monthsTouching) { _, touching in
+            if !touching { monthsLifted() }
+        }
     }
 
-    /// A touch on a column locks it at once and scrubs as it moves. A touch on empty
-    /// chart space becomes a scrub once it moves; if it never does, it was a tap
-    /// outside, which dismisses.
-    private func monthsChanged(_ value: DragGesture.Value, at point: CGPoint, tops: [CGFloat?]) {
+    /// Each month's column top, for the one hit test (`MonthsGeometry.hitRects`).
+    private func monthTops(_ figures: HomeFigures, monthsYear: MonthsYear) -> [CGFloat?] {
+        MonthsChart.tops(memo.columns(monthsYear, calendar: calendar), average: NSDecimalNumber(decimal: figures.average).doubleValue)
+    }
+
+    /// A touch on a column (or its letter or footer) locks it at once and scrubs as it
+    /// moves.
+    private func monthsChanged(_ value: DragGesture.Value) {
         // A new touch starts at zero; a cancelled one never reached `onEnded`, so its
         // state must not leak into the next.
-        guard var touch = monthsTouch, value.translation != .zero else {
-            let onColumn = MonthsGeometry.columnHit(x: point.x, y: point.y, tops: tops) != nil
-            monthsTouch = MonthsTouch(
-                onColumn: onColumn,
-                scrubbing: onColumn,
-                startMonth: SharedMonth.index(of: sharedMonth, calendar: calendar),
-                startTime: value.time
-            )
-            if onColumn { monthsMoved(to: point.x) }
-            return
+        if monthsTouch == nil || value.translation == .zero {
+            monthsTouch = MonthsTouch(startMonth: SharedMonth.index(of: sharedMonth, calendar: calendar), startTime: value.time)
         }
-        if !touch.scrubbing, hypot(value.translation.width, value.translation.height) > 8 {
-            touch.scrubbing = true
-            monthsTouch = touch
-        }
-        if touch.scrubbing { monthsMoved(to: point.x) }
+        monthsMoved(to: value.location.x)
     }
 
     private func monthsEnded(_ value: DragGesture.Value, years: ClosedRange<Int>) {
-        let touch = monthsTouch
+        guard let touch = monthsTouch else { return }
         monthsTouch = nil
-        guard let touch, touch.scrubbing else {
-            dismissSelection()
-            return
-        }
         monthsReleased(value, years: years, startMonth: touch.startMonth, startTime: touch.startTime)
+    }
+
+    /// The finger left the columns, lifted or cancelled: the month stays, the thumb goes.
+    private func monthsLifted() {
+        monthsTouch = nil
+        months.finger = nil
+        months.overshooting = false
     }
 
     /// A tap or a VoiceOver step picked column `index`.
@@ -442,7 +447,6 @@ struct HomeScreen: View {
             }
             next.crossed = true
             next.active = column
-            next.pulses += 1
         }
         let overshooting = x < MonthsGeometry.left || x > MonthsGeometry.right
         if overshooting, !months.overshooting { haptics.edge() }
@@ -476,7 +480,7 @@ struct HomeScreen: View {
         }
         haptics.lock()
         setMonth(SharedMonth.month(year: next, index: index, calendar: calendar))
-        months = ScrubState(active: index, crossed: true, movingBack: step < 0, pulses: months.pulses + 1)
+        months = ScrubState(active: index, crossed: true, movingBack: step < 0)
     }
 
     // MARK: Paging between charts
@@ -516,13 +520,18 @@ struct HomeScreen: View {
             }
     }
 
-    /// Whether a swipe starting at `point` (screen space) may page charts: not from
-    /// the Months columns, which scrub sideways, nor from the rail's strip.
+    /// Whether a swipe starting at `point` (screen space) may page charts: not from what
+    /// the chart itself owns, the Months columns down through their footer or the rail's
+    /// strip, by the same hit tests their gestures use.
     private func swipeAllowed(from point: CGPoint) -> Bool {
-        guard chartFrame.contains(point) else { return true }
+        let point = ChartSpace.point(at: point, in: chartFrame)
         switch chart {
-        case .months: return false
-        case .category, .subs: return point.x < chartFrame.maxX - RailGeometry.touchWidth * chartFrame.width / ChartSpace.width
+        case .months:
+            let figures = memo.figures(model.ledger, month: pickedMonth)
+            let year = memo.year(model.ledger, year: calendar.component(.year, from: figures.month))
+            return MonthsGeometry.columnHit(x: point.x, y: point.y, tops: monthTops(figures, monthsYear: year)) == nil
+        case .category, .subs:
+            return !RailGeometry.touchRect.contains(point)
         }
     }
 
@@ -555,7 +564,10 @@ struct HomeScreen: View {
                 labelKey: "category-\(slice.id)",
                 amount: slice.monthly,
                 currency: currency,
-                line: [.init(text: "↳ \(item.name) · \(HomeText.amount(item.monthly, currency: currency, locale: locale))", color: PhoneDS.Palette.ink)],
+                line: [
+                    .init(text: "↳ \(item.name)", color: PhoneDS.Palette.ink, yields: true),
+                    .init(text: " · \(HomeText.amount(item.monthly, currency: currency, locale: locale))", color: PhoneDS.Palette.ink),
+                ],
                 lineKey: "item-\(item.id)",
                 accessibilityText: "\(slice.category.name), \(HomeText.spokenAmount(slice.monthly, currency: currency, locale: locale)) a month, \(SharePercent.text(slice.share, spoken: true, locale: locale)) of \(HomeText.monthName(figures.today, calendar: calendar, locale: locale)). \(item.name), \(HomeText.spokenAmount(item.monthly, currency: currency, locale: locale))."
             )
@@ -567,9 +579,12 @@ struct HomeScreen: View {
             if column.isBeforeRecord {
                 line = [.init(text: "No record this far back", color: PhoneDS.Palette.inkMuted)]
             } else if let largest = column.largest {
-                line = [.init(text: "↳ \(largest.name) · \(HomeText.amount(largest.amount, currency: currency, locale: locale))", color: PhoneDS.Palette.ink)]
+                line = [
+                    .init(text: "↳ \(largest.name)", color: PhoneDS.Palette.ink, yields: true),
+                    .init(text: " · \(HomeText.amount(largest.amount, currency: currency, locale: locale))", color: PhoneDS.Palette.ink),
+                ]
                 if figures.average > 0 {
-                    line.append(.init(text: "· \(HomeText.signedWhole(column.charged - figures.average, currency: currency, locale: locale)) vs avg", color: PhoneDS.Palette.inkMuted))
+                    line.append(.init(text: "· \(HomeText.signedWhole(column.charged - figures.average, currency: currency, locale: locale)) vs avg", color: PhoneDS.Palette.inkMuted, gap: 10))
                 }
             } else {
                 line = [.init(text: "No payments", color: PhoneDS.Palette.inkMuted)]
@@ -589,14 +604,13 @@ struct HomeScreen: View {
         if let change = figures.change {
             let up = change > 0
             let since = HomeText.monthName(figures.previousMonth, calendar: calendar, locale: locale)
-            line.append(.init(
-                text: "\(up ? "↑" : "↓") \(HomeText.amount(abs(change), currency: currency, locale: locale)) since \(since)",
-                color: up ? PhoneDS.Palette.danger : PhoneDS.Palette.positive
-            ))
+            let color = up ? PhoneDS.Palette.danger : PhoneDS.Palette.positive
+            line.append(.init(text: "\(up ? "↑" : "↓") \(HomeText.amount(abs(change), currency: currency, locale: locale))", color: color))
+            line.append(.init(text: " since \(since)", color: color, yields: true))
             spoken += " \(up ? "Up" : "Down") \(HomeText.spokenAmount(abs(change), currency: currency, locale: locale)) since \(since)."
         }
         let yearly = "\(HomeText.amount(figures.yearly, currency: currency, locale: locale)) / yr"
-        line.append(.init(text: line.isEmpty ? yearly : "· \(yearly)", color: PhoneDS.Palette.inkMuted))
+        line.append(.init(text: line.isEmpty ? yearly : "· \(yearly)", color: PhoneDS.Palette.inkMuted, gap: line.isEmpty ? 0 : 10))
         spoken += " \(HomeText.spokenAmount(figures.yearly, currency: currency, locale: locale)) a year."
         return ReadoutContent(
             label: .plain("Per month · average"),
@@ -646,10 +660,6 @@ struct HomeScreen: View {
 
 /// A touch on the Months chart.
 struct MonthsTouch {
-    /// It began on a column, which locks at once.
-    let onColumn: Bool
-    /// It moved far enough to scrub.
-    var scrubbing: Bool
     /// The shared month's place when the touch began, which a year flick keeps.
     let startMonth: Int
     /// When the touch began, to tell a flick from a scrub.

@@ -44,8 +44,6 @@ struct HomeGeometryTests {
         let pitch = rail.rest[1] - rail.rest[0]
         let above = try #require(rail.continuousIndex(at: RailGeometry.top - 10))
         #expect(abs(above - (-3 / pitch)) < 0.000_1)
-        #expect(rail.thumbY(for: RailGeometry.top - 10) == RailGeometry.top - 3)
-        #expect(rail.thumbY(for: 200) == 200)
         #expect(rail.continuousIndex(at: rail.rest[4]) == 4)
     }
 
@@ -144,27 +142,98 @@ struct HomeGeometryTests {
         #expect(big.top == 2_400)
     }
 
-    @Test("A tap lands on a column from just above its top to its letter")
+    @Test("The Months chart owns its columns down through the footer, and nothing else")
     func columnHit() {
         // August reaches up to y 70 in the board; December has no record.
         var tops: [CGFloat?] = Array(repeating: 200, count: 12)
         tops[7] = 70
         tops[11] = nil
-        let august = MonthsGeometry.columnCentre(7)
-        #expect(MonthsGeometry.columnHit(x: august, y: 60, tops: tops) == 7)
-        #expect(MonthsGeometry.columnHit(x: august, y: 330, tops: tops) == 7)
-        // Empty chart space above a column, or below its letter.
-        #expect(MonthsGeometry.columnHit(x: MonthsGeometry.columnCentre(3), y: 120, tops: tops) == nil)
-        #expect(MonthsGeometry.columnHit(x: august, y: 345, tops: tops) == nil)
-        // Outside the year, and where nothing is drawn.
-        #expect(MonthsGeometry.columnHit(x: 20, y: 250, tops: tops) == nil)
-        #expect(MonthsGeometry.columnHit(x: MonthsGeometry.columnCentre(11), y: 300, tops: tops) == nil)
-        // A tiny column is still at least 44 pt tall to the finger.
+        let august = MonthsGeometry.columnCentre(7), april = MonthsGeometry.columnCentre(3)
+        func hit(_ x: CGFloat, _ y: CGFloat) -> Int? { MonthsGeometry.columnHit(x: x, y: y, tops: tops) }
+        #expect(hit(august, 63) == 7)
+        #expect(hit(august, 61) == nil)
+        // Its letter and the footer belong to it too.
+        #expect(hit(august, 326) == 7)
+        #expect(hit(august, 350) == 7)
+        // The empty space above a column, beside a taller one or not, does not.
+        #expect(hit(april, 180) == nil)
+        #expect(hit(april, 195) == 3)
+        // Nor the left gutter, nor the right edge.
+        #expect(hit(MonthsGeometry.left - 1, 320) == nil)
+        #expect(hit(MonthsGeometry.right + 1, 320) == nil)
+        // No column: only the letter and footer.
+        #expect(hit(MonthsGeometry.columnCentre(11), 300) == nil)
+        #expect(hit(MonthsGeometry.columnCentre(11), 330) == 11)
+        // A tiny column is still 44 pt tall to the finger.
         tops[0] = MonthsGeometry.baseline - 2
-        #expect(MonthsGeometry.columnHit(x: MonthsGeometry.columnCentre(0), y: MonthsGeometry.baseline - 40, tops: tops) == 0)
+        #expect(hit(MonthsGeometry.columnCentre(0), MonthsGeometry.baseline - 43) == 0)
+        #expect(hit(MonthsGeometry.columnCentre(0), MonthsGeometry.baseline - 45) == nil)
+        // The gesture's shape and the hit test are the same rectangles, side by side.
+        let rects = MonthsGeometry.hitRects(tops: tops)
+        #expect(rects.count == 12)
+        #expect(zip(rects, rects.dropFirst()).allSatisfy { abs($0.maxX - $1.minX) < 0.001 })
     }
 
-    @Test("Once the finger lifts, the fisheye stays open around the picked tick")
+    @Test("Screen points map into a fitted, centred chart")
+    func chartPoint() {
+        // A 393 pt wide phone with a shorter chart area.
+        let frame = CGRect(x: 0, y: 230, width: 393, height: 330)
+        let scale = ChartSpace.scale(in: frame.size)
+        #expect(abs(scale - 330.0 / 354) < 0.000_1)
+        let middle = ChartSpace.point(at: CGPoint(x: frame.midX, y: frame.midY), in: frame)
+        #expect(middle == CGPoint(x: 201, y: 177))
+        let rail = ChartSpace.point(at: CGPoint(x: frame.midX + (384 - 201) * scale, y: frame.midY), in: frame)
+        #expect(abs(rail.x - 384) < 0.001)
+        #expect(RailGeometry.touchRect.contains(rail))
+        // Above the rail's strip the swipe between charts has it.
+        #expect(!RailGeometry.touchRect.contains(CGPoint(x: 384, y: 60)))
+    }
+
+    @Test("A slab slides then splits, and retraces it closing with no step or overshoot")
+    func slabPose() {
+        let closed = CubeGeometry.slabPose(0), open = CubeGeometry.slabPose(1)
+        #expect(closed.out == 0 && closed.split == 0 && closed.parts == 0)
+        #expect(open.out == 1 && open.split == 1 && open.parts == 1)
+        // The gaps are shut before the slab is home, and it looks whole only there.
+        let late = CubeGeometry.slabPose(0.35)
+        #expect(late.split == 0 && late.out > 0.3)
+        #expect(CubeGeometry.slabPose(0.1).parts > 0)
+        var last = closed
+        for step in 1...200 {
+            let pose = CubeGeometry.slabPose(Double(step) / 200)
+            #expect(pose.out >= last.out && pose.split >= last.split && pose.parts >= last.parts)
+            #expect(pose.out - last.out < 0.02 && pose.split - last.split < 0.02 && pose.parts - last.parts < 0.02)
+            last = pose
+        }
+        // A spring's tail past either end stays within the pose.
+        #expect(CubeGeometry.slabPose(-0.05).out == 0 && CubeGeometry.slabPose(1.05).split == 1)
+    }
+
+    @Test("Closing fades each piece straight to the whole slab: no brightness pulse")
+    func pieceOpacity() {
+        for lit in [0.0, 1.0] {
+            let whole = CubeGeometry.pieceOpacity(lit: lit, parts: 0)
+            #expect(abs(whole.right - CubeGeometry.wholeOpacity.right) < 0.000_1)
+            #expect(abs(whole.left - CubeGeometry.wholeOpacity.left) < 0.000_1)
+            #expect(abs(whole.top - CubeGeometry.wholeOpacity.top) < 0.000_1)
+            let tops = (0...50).map { CubeGeometry.pieceOpacity(lit: lit, parts: 1 - Double($0) / 50).top }
+            let falling = zip(tops, tops.dropFirst()).allSatisfy { $0 >= $1 }
+            let rising = zip(tops, tops.dropFirst()).allSatisfy { $0 <= $1 }
+            #expect(falling || rising)
+        }
+        #expect(abs(CubeGeometry.pieceOpacity(lit: 1, parts: 1).right - 0.85) < 0.000_1)
+        #expect(abs(CubeGeometry.pieceOpacity(lit: 0, parts: 1).left - 0.16) < 0.000_1)
+    }
+
+    @Test("A split slab's outline edges are the whole slab's; the rest fade")
+    func pieceEdges() {
+        let middle = CubeGeometry.pieceEdges(u0: 20, u1: 60, z0: 0, z1: 30, isFirst: false, isLast: false)
+        #expect(middle.outer.count == 3 && middle.inner.count == 6)
+        let alone = CubeGeometry.pieceEdges(u0: 0, u1: 124, z0: 0, z1: 30, isFirst: true, isLast: true)
+        #expect(alone.inner.isEmpty && alone.outer.count == 9)
+    }
+
+    @Test("With no finger down, the fisheye stays open around a tapped tick")
     func fisheyeAfterLift() {
         let rail = RailGeometry(clusters: Self.boardClusters)
         #expect(rail.fisheyeIndex(finger: nil, active: nil) == nil)

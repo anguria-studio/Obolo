@@ -9,6 +9,20 @@ import Foundation
 enum ChartSpace {
     static let width: CGFloat = 402
     static let height: CGFloat = 354
+
+    /// How much the chart is scaled to fit `size`.
+    static func scale(in size: CGSize) -> CGFloat {
+        min(size.width / width, size.height / height)
+    }
+
+    /// The chart-space point under `point`, for a chart fitted and centred in `frame`.
+    static func point(at point: CGPoint, in frame: CGRect) -> CGPoint {
+        let scale = max(0.01, scale(in: frame.size))
+        return CGPoint(
+            x: (point.x - frame.midX) / scale + width / 2,
+            y: (point.y - frame.midY) / scale + height / 2
+        )
+    }
 }
 
 // MARK: - Rail
@@ -21,11 +35,14 @@ struct RailGeometry: Equatable {
     static let bottom: CGFloat = 332
     /// Where the ticks end, on the right.
     static let x: CGFloat = 384
-    /// The thumb ring's centre.
-    static let thumbX: CGFloat = 380
     /// The touch strip: 84 pt wide, reaching 24 pt past either end of the rail.
     static let touchWidth: CGFloat = 84
     static let touchOverhang: CGFloat = 24
+    /// The touch strip in chart space: what the rail owns, and swipes between charts
+    /// leave alone.
+    static var touchRect: CGRect {
+        CGRect(x: ChartSpace.width - touchWidth, y: top - touchOverhang, width: touchWidth, height: bottom - top + 2 * touchOverhang)
+    }
     /// How far the fisheye follows a thumb past either end (×0.3 of the overshoot).
     static let rubberBand: CGFloat = 0.3
     /// The extra room between two categories, in tick gaps.
@@ -101,13 +118,6 @@ struct RailGeometry: Equatable {
     func fisheyeIndex(finger: CGFloat?, active: Int?) -> CGFloat? {
         if let finger { return continuousIndex(at: finger) }
         return active.map { CGFloat($0) }
-    }
-
-    /// The thumb ring's centre: the finger, held to the rail with the rubber band.
-    func thumbY(for y: CGFloat) -> CGFloat {
-        if y < Self.top { return Self.top - (Self.top - y) * Self.rubberBand }
-        if y > Self.bottom { return Self.bottom + (y - Self.bottom) * Self.rubberBand }
-        return y
     }
 
     /// The ticks' positions with the fisheye open around `index`: each gap weighted
@@ -198,6 +208,57 @@ enum CubeGeometry {
         return gap * CGFloat(index) - gap * CGFloat(count - 1) / 2
     }
 
+    /// Where a slab is at an openness of 0…1, as fractions: how far it has slid `out`,
+    /// how far its pieces have `split`, and how much they look like `parts` rather than
+    /// one slab. It slides first and splits after; on the way back the gaps shut first,
+    /// then it slides home, and it looks like one slab only once it is there.
+    static func slabPose(_ openness: Double) -> (out: Double, split: Double, parts: Double) {
+        func ease(_ from: Double, _ to: Double) -> Double {
+            let x = min(1, max(0, (openness - from) / (to - from)))
+            return x * x * (3 - 2 * x)
+        }
+        return (ease(0, 0.6), ease(0.35, 1), ease(0, 0.5))
+    }
+
+    typealias Opacities = (right: Double, left: Double, top: Double)
+    /// A slab's faces, closed.
+    static let wholeOpacity: Opacities = (0.38, 0.2, 0.3)
+    /// A piece's faces when picked, and when not.
+    static let litOpacity: Opacities = (0.85, 0.62, 0.72)
+    static let dimOpacity: Opacities = (0.3, 0.16, 0.24)
+
+    /// A piece's faces: between dim and picked by `lit`, and from the whole slab's (at
+    /// `parts` 0) to its own (at 1).
+    static func pieceOpacity(lit: Double, parts: Double) -> Opacities {
+        func mix(_ whole: Double, _ dim: Double, _ lit0: Double) -> Double {
+            let own = dim + (lit0 - dim) * lit
+            return whole + (own - whole) * parts
+        }
+        return (
+            mix(wholeOpacity.right, dimOpacity.right, litOpacity.right),
+            mix(wholeOpacity.left, dimOpacity.left, litOpacity.left),
+            mix(wholeOpacity.top, dimOpacity.top, litOpacity.top)
+        )
+    }
+
+    /// A piece's edges: the ones it shares with the whole slab's outline (`outer`), and
+    /// the ones only its neighbours would touch (`inner`).
+    static func pieceEdges(
+        u0: CGFloat, u1: CGFloat, z0: CGFloat, z1: CGFloat, isFirst: Bool, isLast: Bool
+    ) -> (outer: [(CGPoint, CGPoint)], inner: [(CGPoint, CGPoint)]) {
+        let a = side
+        let start = [(iso(u0, a, z0), iso(u0, a, z1)), (iso(u0, 0, z1), iso(u0, a, z1))]
+        let end = [
+            (iso(u1, a, z0), iso(u1, a, z1)), (iso(u1, 0, z1), iso(u1, a, z1)),
+            (iso(u1, 0, z0), iso(u1, a, z0)), (iso(u1, 0, z0), iso(u1, 0, z1)),
+        ]
+        var outer = [(iso(u0, a, z0), iso(u1, a, z0)), (iso(u0, a, z1), iso(u1, a, z1)), (iso(u0, 0, z1), iso(u1, 0, z1))]
+        var inner: [(CGPoint, CGPoint)] = []
+        if isFirst { outer += start } else { inner += start }
+        if isLast { outer += end } else { inner += end }
+        return (outer, inner)
+    }
+
     /// The three visible faces of a box spanning `u0…u1` across the footprint and
     /// `z0…z1` in height: right (the u = u1 plane), left (v = side) and top.
     static func faces(u0: CGFloat, u1: CGFloat, z0: CGFloat, z1: CGFloat) -> (right: [CGPoint], left: [CGPoint], top: [CGPoint]) {
@@ -285,16 +346,26 @@ enum MonthsGeometry {
         return min(columns - 1, max(0, index))
     }
 
-    /// The column a tap at (`x`, `y`) lands on: within the year's columns, from 20 pt
-    /// above the column's top (and never less than 44 pt tall) down to its letter.
-    /// `tops` holds each column's top, `nil` where none is drawn. Anything else is
-    /// empty chart space.
+    /// How far above a column's top a touch still counts as on it, and the least height
+    /// a short column offers the finger.
+    static let hitSlack: CGFloat = 8
+    static let minimumHit: CGFloat = 44
+
+    /// What the Months chart owns, one rectangle a month: the column (from 8 pt above
+    /// its top, and never less than 44 pt tall) down through its letter and the footer.
+    /// A month with no column (`nil` in `tops`) still has its letter and footer.
+    /// Everything else is empty chart space. The gesture's shape and the swipe between
+    /// charts both read this, so a touch belongs to exactly one of them.
+    static func hitRects(tops: [CGFloat?]) -> [CGRect] {
+        tops.prefix(columns).enumerated().map { index, top in
+            let upper = top.map { min($0 - hitSlack, baseline - minimumHit) } ?? baseline
+            return CGRect(x: left + CGFloat(index) * pitch, y: upper, width: pitch, height: ChartSpace.height - upper)
+        }
+    }
+
+    /// The month whose column, letter or footer holds (`x`, `y`), if any.
     static func columnHit(x: CGFloat, y: CGFloat, tops: [CGFloat?]) -> Int? {
-        guard x >= left, x <= right else { return nil }
-        let index = column(at: x)
-        guard tops.indices.contains(index), let top = tops[index] else { return nil }
-        let upper = min(top - 20, baseline - 44)
-        return y >= upper && y <= baseline + 26 ? index : nil
+        hitRects(tops: tops).firstIndex { $0.contains(CGPoint(x: x, y: y)) }
     }
 
     /// The axis: three guide values and the amount the plot's full height stands for.
