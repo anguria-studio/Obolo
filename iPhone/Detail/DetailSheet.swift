@@ -13,6 +13,8 @@ struct DetailSheet: View {
     @State private var cancelling: CancelRoute?
     @State private var deleting: Subscription?
     @State private var problem: String?
+    /// The room under the sheet's content: the home indicator's, or none.
+    @State private var bottomInset: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
@@ -85,6 +87,7 @@ struct DetailSheet: View {
             .accessibilityIdentifier("detail-scroll")
             .safeAreaInset(edge: .bottom, spacing: 0) { buttons(figures, subscription: subscription) }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
     }
 
     // MARK: Top
@@ -241,6 +244,8 @@ struct DetailSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 24)
+        // Where there is no home indicator, off the screen's edge by as much as its sides.
+        .padding(.bottom, bottomInset > 0 ? 0 : 16)
         .background {
             LinearGradient(
                 stops: [.init(color: PhoneDS.Palette.bg100.opacity(0), location: 0), .init(color: PhoneDS.Palette.bg100, location: 0.3)],
