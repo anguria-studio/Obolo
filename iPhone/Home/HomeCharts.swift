@@ -597,7 +597,7 @@ struct MonthsChart: View, Equatable {
         let charged: Double
         let phase: SpendTimeline.Bucket.Phase
         let isBeforeRecord: Bool
-        let hasLargeRenewal: Bool
+        let isPeak: Bool
         let letter: String
     }
 
@@ -627,7 +627,7 @@ struct MonthsChart: View, Equatable {
                 charged: NSDecimalNumber(decimal: $0.charged).doubleValue,
                 phase: $0.phase,
                 isBeforeRecord: $0.isBeforeRecord,
-                hasLargeRenewal: $0.hasLargeRenewal,
+                isPeak: $0.isPeak,
                 letter: HomeText.monthLetter($0.start, calendar: calendar)
             )
         }
@@ -708,12 +708,13 @@ struct MonthsChart: View, Equatable {
                 .frame(width: width, height: height)
                 .position(x: x + width / 2, y: top + height / 2)
 
-                if model.hasLargeRenewal, !isActive {
+                if model.isPeak, !isActive {
+                    // Its lower tip is 5 pt above the column.
                     Rectangle()
-                        .fill(PhoneDS.Palette.cycleYearly)
-                        .frame(width: 5, height: 5)
+                        .fill(PhoneDS.Palette.inkMuted)
+                        .frame(width: 6, height: 6)
                         .rotationEffect(.degrees(45))
-                        .position(x: x + width / 2, y: top - 8)
+                        .position(x: x + width / 2, y: top - 5 - 3 * 2.0.squareRoot())
                         .opacity((dimmed ? 0.3 : 1) * marked)
                 }
             }

@@ -148,14 +148,11 @@ struct MonthsYear {
         /// The document knows nothing this far back: no column is drawn.
         let isBeforeRecord: Bool
         let largest: (name: String, amount: Decimal)?
-        /// A yearly (or longer) plan charges more than 100 in base currency this month.
-        let hasLargeRenewal: Bool
+        /// Well above the average, by the Mac's rule: the diamond.
+        let isPeak: Bool
 
         var id: Date { start }
     }
-
-    /// The threshold for the yearly-charge diamond, in base currency.
-    static let largeRenewal: Decimal = 100
 
     let year: Int
     let columns: [Column]
@@ -166,6 +163,8 @@ struct MonthsYear {
         let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)) ?? ledger.today
         let end = calendar.date(byAdding: .year, value: 1, to: start) ?? start
         let timeline = ledger.timeline(from: start, to: end, interval: .month)
+        // The Mac's average, whichever year this is.
+        let plotted = ledger.plottedMonths
         columns = timeline.buckets.prefix(MonthsGeometry.columns).map { bucket in
             Column(
                 start: bucket.start,
@@ -174,7 +173,7 @@ struct MonthsYear {
                 phase: bucket.phase,
                 isBeforeRecord: bucket.isBeforeRecord,
                 largest: ledger.largestCharge(from: bucket.start, to: bucket.end),
-                hasLargeRenewal: ledger.hasLargeRenewal(from: bucket.start, to: bucket.end, over: Self.largeRenewal)
+                isPeak: plotted.isPeak(bucket)
             )
         }
     }

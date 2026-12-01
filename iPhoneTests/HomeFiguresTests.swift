@@ -152,16 +152,40 @@ struct HomeFiguresTests {
         #expect(SharedMonth.month(year: 2025, index: 40, calendar: calendar) == Self.day(2025, 12, 1))
     }
 
-    @Test("A year of columns names each month's biggest charge and marks big renewals")
+    @Test("A year of columns names each month's biggest charge")
     func year() {
         let year = MonthsYear(ledger: Self.ledger, year: 2026)
         #expect(year.columns.count == 12)
         let august = year.columns[7]
         #expect(august.largest?.name == "ChatGPT Plus")
-        #expect(!august.hasLargeRenewal)
         #expect(year.columns[10].phase == .current)
         #expect(year.columns[11].phase == .future)
         #expect(MonthsYear.years(ledger: Self.ledger) == 2025...2027)
+    }
+
+    @Test("The same months carry the diamond as on the Mac, whichever year is shown")
+    func peaks() {
+        // A charge every other year, so that a month outside the Mac's window has one too.
+        let document = StoreDocument(
+            subscriptions: [
+                Self.subscription("Plan", "20.00", anchor: Self.day(2023, 1, 5), category: "AI tools"),
+                Self.subscription("Yearly", "300.00", cycle: .yearly, anchor: Self.day(2023, 6, 5), category: "Software"),
+            ],
+            categories: Category.seeded, rates: RateTable(base: "EUR"), settings: Settings(baseCurrency: "EUR")
+        )
+        let ledger = Ledger(document: document, today: Self.today, calendar: Self.calendar)
+        let mac = ledger.plottedMonths
+        let phone = MonthsYear.years(ledger: ledger).flatMap { MonthsYear(ledger: ledger, year: $0).columns }
+        for bucket in mac.timeline.buckets {
+            guard let column = phone.first(where: { $0.start == bucket.start }) else { continue }
+            #expect(column.isPeak == mac.isPeak(bucket), "\(bucket.start)")
+            #expect(column.charged == bucket.charged)
+        }
+        let marked = phone.filter(\.isPeak).map(\.start)
+        #expect(marked == (2023...2027).map { Self.day($0, 6, 1) })
+        // Before the record there is none.
+        let before = MonthsYear(ledger: ledger, year: 2022).columns.contains { $0.isPeak }
+        #expect(!before)
     }
 
     // MARK: Month panel

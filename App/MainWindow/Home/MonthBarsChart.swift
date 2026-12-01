@@ -27,8 +27,6 @@ struct MonthBarsChart: View {
     /// The month picked for Home, selected and centred; `nil` is the current month.
     var focus: Date?
 
-    private static let monthsBack = 24
-    private static let monthsAhead = 18
     private static let slot: CGFloat = 18
     private static let barWidth: CGFloat = 10
     private static let barsHeight: CGFloat = 130
@@ -52,32 +50,17 @@ struct MonthBarsChart: View {
 
     private var currency: String { model.document.settings.baseCurrency }
 
-    private var timeline: SpendTimeline { Self.timeline(model: model) }
-
     /// The average month over the bars that have a record, for the card's footer.
-    static func averageCharged(model: AppModel) -> Decimal {
-        let plotted = timeline(model: model).buckets.filter { !$0.isBeforeRecord }
-        guard !plotted.isEmpty else { return 0 }
-        return plotted.reduce(Decimal.zero) { $0 + $1.charged } / Decimal(plotted.count)
-    }
-
-    private static func timeline(model: AppModel) -> SpendTimeline {
-        let calendar = model.calendar
-        return model.ledger.timeline(
-            from: MonthRange.start(of: model.today, offsetByMonths: -monthsBack, calendar: calendar),
-            to: MonthRange.start(of: model.today, offsetByMonths: monthsAhead + 1, calendar: calendar),
-            interval: .month
-        )
-    }
+    static func averageCharged(model: AppModel) -> Decimal { model.ledger.plottedMonths.average }
 
     var body: some View {
-        let buckets = timeline.buckets
+        let months = model.ledger.plottedMonths
+        let buckets = months.timeline.buckets
         let plotted = buckets.filter { !$0.isBeforeRecord }
         let current = buckets.first { $0.phase == .current }
         let focused = focus.flatMap { date in buckets.first { $0.start <= date && date < $0.end } } ?? current
         let selection = buckets.first { $0.start == hovered } ?? focused
-        let average = plotted.isEmpty ? Decimal.zero
-            : plotted.reduce(Decimal.zero) { $0 + $1.charged } / Decimal(plotted.count)
+        let average = months.average
         let scale = Self.scale(for: plotted.map(\.charged).max() ?? 0)
 
         VStack(alignment: .leading, spacing: 12) {
@@ -272,7 +255,7 @@ struct MonthBarsChart: View {
     ) -> some View {
         let isCurrent = bucket.phase == .current
         let isJanuary = model.calendar.component(.month, from: bucket.start) == 1
-        let isPeak = average > 0 && bucket.charged > average * Decimal(1.5)
+        let isPeak = PlottedMonths.isPeak(bucket.charged, average: average)
 
         return Button {
             if !isPicked { clickedMonth = bucket.start }

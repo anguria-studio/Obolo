@@ -57,18 +57,6 @@ struct HomeBreakdownTests {
         #expect(Fixed.ledger([]).largestCharge(from: august.start, to: august.end) == nil)
     }
 
-    @Test("Only a yearly charge above the threshold marks the month")
-    func largeRenewal() {
-        let calendar = Fixed.calendar
-        let august = MonthRange.bounds(of: Fixed.day(2026, 8, 1), calendar: calendar)
-        let july = MonthRange.bounds(of: Fixed.day(2026, 7, 1), calendar: calendar)
-        // Apple Developer renews on 14 August for 99 €.
-        #expect(Self.library.hasLargeRenewal(from: august.start, to: august.end, over: 90))
-        #expect(!Self.library.hasLargeRenewal(from: august.start, to: august.end, over: 100))
-        // ChatGPT Plus charges 104,80 € in July, but monthly plans never mark a month.
-        #expect(!Self.library.hasLargeRenewal(from: july.start, to: july.end, over: 100))
-    }
-
     @Test("Every category hue has its palette value")
     func hueHex() {
         #expect(CategoryHue.blue.hex == 0x5C8AE1)

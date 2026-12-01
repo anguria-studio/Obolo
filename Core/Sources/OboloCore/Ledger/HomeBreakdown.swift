@@ -104,13 +104,4 @@ extension Ledger {
         }
         return best
     }
-
-    /// Whether a plan billed yearly or less often charges more than `threshold` (base
-    /// currency) over `[from, to)`: the small diamond over a month on the Months chart.
-    public func hasLargeRenewal(from: Date, to: Date, over threshold: Decimal) -> Bool {
-        occurrences(from: from, to: to).contains { occurrence in
-            guard let months = summary(id: occurrence.subscriptionID)?.cycle.months, months >= 12 else { return false }
-            return (occurrence.amountInBase ?? 0) > threshold
-        }
-    }
 }

@@ -933,6 +933,7 @@ struct HomeScreen: View {
         var text = "\(HomeText.monthAndYear(column.start, calendar: calendar, locale: locale)), "
             + "\(HomeText.spokenAmount(column.charged, currency: figures.currency, locale: locale)), "
             + "\(column.count) \(HomeText.payments(column.count))"
+        if column.isPeak { text += ", well above average" }
         if let largest = column.largest {
             text += ", biggest \(largest.name), \(HomeText.spokenAmount(largest.amount, currency: figures.currency, locale: locale))"
         }
