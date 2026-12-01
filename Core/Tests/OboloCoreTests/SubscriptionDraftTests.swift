@@ -319,6 +319,39 @@ struct SubscriptionDraftTests {
 
     // MARK: - Save and footer rules
 
+    @Test("An imported cancellation keeps its dates and payment method on save and reopen")
+    func importedCancellationRoundTrips() throws {
+        let lastPaidCutoff = Fixed.billingDay(2026, 8, 2)
+        let accessEnds = Fixed.billingDay(2026, 9, 1)
+        let template = Fixed.subscription("Placeholder")
+        let prefill = SubscriptionFormPrefill(
+            name: "Example through Google Play", price: 7, currency: "EUR", cycle: .monthly,
+            status: .cancelled, endsOn: accessEnds, billingStoppedOn: lastPaidCutoff, paymentMethod: "Google Play"
+        )
+        let draft = SubscriptionDraft(template, isNew: true, prefill: prefill, calendar: calendar)
+        #expect(draft.status == .cancelled)
+        #expect(!draft.hasAnchor)
+        let saved = try #require(draft.subscription())
+        #expect(saved.status == .cancelled)
+        #expect(saved.endsOn == accessEnds)
+        #expect(saved.billingStoppedOn == lastPaidCutoff)
+        #expect(saved.paymentMethod == "Google Play")
+        #expect(Fixed.ledger([saved]).summary(id: saved.id)?.nextPayment == nil)
+        #expect(try roundTrip(saved) == saved)
+    }
+
+    @Test("An imported next charge leaves the first payment unset")
+    func importedNextChargeDoesNotBecomeAnAnchor() throws {
+        let next = Fixed.billingDay(2026, 9, 1)
+        let draft = SubscriptionDraft(
+            Fixed.subscription("Example"), isNew: true,
+            prefill: SubscriptionFormPrefill(status: .active, nextRenewalDate: next), calendar: calendar
+        )
+        #expect(draft.nextRenewalDate == next)
+        #expect(!draft.hasAnchor)
+        #expect(try #require(draft.subscription()).anchorDate == nil)
+    }
+
     @Test("A new draft requires a name and positive starting price and can save without a first payment")
     func newDraftCanSaveWithoutAnAnchor() throws {
         let template = Subscription(

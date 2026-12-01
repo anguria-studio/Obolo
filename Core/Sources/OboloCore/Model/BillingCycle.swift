@@ -2,29 +2,37 @@ import Foundation
 
 /// How often a subscription charges.
 ///
-/// `CaseIterable` covers the five fixed cadences only — `allCases` cannot enumerate
+/// `CaseIterable` covers the fixed cadences only — `allCases` cannot enumerate
 /// `custom(months:)`, so a picker offers `allCases` plus a "Custom" entry that
 /// supplies its own month count. `fixedCases` is the same list under a name that says
 /// what it is.
 public enum BillingCycle: Hashable, Sendable, CaseIterable {
     case weekly
+    case everyFourWeeks
     case monthly
     case quarterly
     case yearly
     case everyTwoYears
     case custom(months: Int)
 
-    /// The five cadences a picker can list without asking a follow-up question.
-    public static let fixedCases: [BillingCycle] = [.weekly, .monthly, .quarterly, .yearly, .everyTwoYears]
+    /// The cadences a picker can list without asking a follow-up question.
+    public static let fixedCases: [BillingCycle] = [.weekly, .everyFourWeeks, .monthly, .quarterly, .yearly, .everyTwoYears]
 
     public static var allCases: [BillingCycle] { fixedCases }
 
-    /// Length of one cycle in months. `nil` for `weekly`, which is the one cadence that
-    /// does not divide the calendar — every other computation branches on that `nil`
-    /// rather than pretending a week is 0.23 months.
+    /// Length of one cycle in weeks for cadences that follow the weekday.
+    var weeks: Int? {
+        switch self {
+        case .weekly: 1
+        case .everyFourWeeks: 4
+        default: nil
+        }
+    }
+
+    /// Length of one cycle in months. Week-based cadences have no month count.
     public var months: Int? {
         switch self {
-        case .weekly: nil
+        case .weekly, .everyFourWeeks: nil
         case .monthly: 1
         case .quarterly: 3
         case .yearly: 12
@@ -33,10 +41,11 @@ public enum BillingCycle: Hashable, Sendable, CaseIterable {
         }
     }
 
-    /// Charges per year: 52 · 12 · 4 · 1 · 0.5 · 12/n.
+    /// Charges per year: 52 · 13 · 12 · 4 · 1 · 0.5 · 12/n.
     public var paymentsPerYear: Double {
         switch self {
         case .weekly: 52
+        case .everyFourWeeks: 13
         case .monthly: 12
         case .quarterly: 4
         case .yearly: 1
@@ -48,6 +57,7 @@ public enum BillingCycle: Hashable, Sendable, CaseIterable {
     public var displayName: String {
         switch self {
         case .weekly: "Weekly"
+        case .everyFourWeeks: "Every 4 weeks"
         case .monthly: "Monthly"
         case .quarterly: "Quarterly"
         case .yearly: "Yearly"
@@ -61,6 +71,7 @@ public enum BillingCycle: Hashable, Sendable, CaseIterable {
     public var perUnitSuffix: String {
         switch self {
         case .weekly: "/ week"
+        case .everyFourWeeks: "/ 4 weeks"
         case .monthly: "/ month"
         case .quarterly: "/ quarter"
         case .yearly: "/ year"
@@ -76,6 +87,7 @@ public enum BillingCycle: Hashable, Sendable, CaseIterable {
     public var shortPerUnitSuffix: String {
         switch self {
         case .weekly: "/ wk"
+        case .everyFourWeeks: "/ 4 wk"
         case .monthly: "/ mo"
         case .quarterly: "/ 3 mo"
         case .yearly: "/ yr"
@@ -103,7 +115,7 @@ public enum BillingCycle: Hashable, Sendable, CaseIterable {
     /// years 2 years. A month count that divides by 12 is whole years, any other is
     /// months, so a custom 24-month cycle is 2 years wherever it shows.
     public var compactPeriod: (count: Int, unit: CompactUnit) {
-        guard let months else { return (1, .week) }
+        guard let months else { return (weeks ?? 1, .week) }
         return months % 12 == 0 ? (months / 12, .year) : (months, .month)
     }
 
@@ -115,11 +127,12 @@ public enum BillingCycle: Hashable, Sendable, CaseIterable {
         return "/\(count)\(unit == .year ? "y" : unit.abbreviation)"
     }
 
-    /// Flat string form shared by JSON and CSV: `weekly` · `monthly` · `quarterly` ·
+    /// Flat string form shared by JSON and CSV: `weekly` · `every4Weeks` · `monthly` · `quarterly` ·
     /// `yearly` · `every2Years` · `custom:3`.
     public var encoded: String {
         switch self {
         case .weekly: "weekly"
+        case .everyFourWeeks: "every4Weeks"
         case .monthly: "monthly"
         case .quarterly: "quarterly"
         case .yearly: "yearly"
@@ -149,6 +162,10 @@ public enum BillingCycle: Hashable, Sendable, CaseIterable {
         switch normalised {
         case "weekly", "week", "every week", "1 week", "every 1 week":
             self = .weekly
+            return
+        case "every4weeks", "everyfourweeks", "every 4 weeks", "every four weeks", "4 weeks", "four weeks",
+             "per 4 weeks", "per four weeks", "every 28 days", "28 days", "per 28 days":
+            self = .everyFourWeeks
             return
         case "monthly", "month", "every month", "1 month", "every 1 month", "per month":
             self = .monthly

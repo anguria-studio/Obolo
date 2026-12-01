@@ -24,6 +24,22 @@ struct RecurrencePlanTests {
         #expect(plan.setPositions == nil)
     }
 
+    @Test("Four-week billing stays on a 28-day schedule across daylight saving time")
+    func fourWeekBilling() {
+        let cycle = BillingCycle.everyFourWeeks
+        let anchor = Fixed.day(2026, 3, 14)
+        let first = Fixed.day(2026, 4, 11)
+        let second = Fixed.day(2026, 5, 9)
+        let today = Fixed.day(2026, 3, 15)
+
+        #expect(RecurrencePlan.plan(for: cycle, anchor: anchor, calendar: calendar)
+                == RecurrencePlan(frequency: .weekly, interval: 4))
+        #expect(RenewalSchedule.nextPayment(anchor: anchor, cycle: cycle, today: today, calendar: calendar) == first)
+        #expect(RenewalSchedule.upcoming(anchor: anchor, cycle: cycle, today: today, count: 2, calendar: calendar)
+                == [first, second])
+        #expect(RenewalSchedule.paymentsMade(anchor: anchor, cycle: cycle, today: second, calendar: calendar) == 2)
+    }
+
     @Test("An anchor on the 31st offers every month end and keeps the last")
     func monthlyOnTheThirtyFirst() {
         let plan = RecurrencePlan.plan(for: .monthly, anchor: Fixed.day(2026, 1, 31), calendar: calendar)
@@ -106,7 +122,8 @@ struct RecurrencePlanTests {
             (Fixed.day(2026, 1, 31), BillingCycle.custom(months: 5)),
             (Fixed.day(2024, 2, 29), BillingCycle.yearly),
             (Fixed.day(2024, 2, 29), BillingCycle.everyTwoYears),
-            (Fixed.day(2026, 3, 15), BillingCycle.weekly)
+            (Fixed.day(2026, 3, 15), BillingCycle.weekly),
+            (Fixed.day(2026, 3, 15), BillingCycle.everyFourWeeks)
         ]
     )
     func expansionMatchesTheSchedule(anchor: Date, cycle: BillingCycle) throws {

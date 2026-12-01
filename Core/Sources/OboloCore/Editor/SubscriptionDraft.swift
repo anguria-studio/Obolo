@@ -47,6 +47,7 @@ public struct SubscriptionDraft: Equatable, Sendable {
     public var cycle: BillingCycle
     public var hasAnchor: Bool
     public var anchorDate: BillingDay
+    public let nextRenewalDate: BillingDay?
     public var status: Status
     /// The two halves of `Subscription.billingStoppedOn`, so that "unknown" stays
     /// expressible: a row can be cancelled without anybody remembering when it last
@@ -144,14 +145,17 @@ public struct SubscriptionDraft: Equatable, Sendable {
         // question instead of answering it wrongly.
         hasAnchor = isNew ? false : subscription.anchorDate != nil
         anchorDate = subscription.anchorDate ?? createdDay
-        status = subscription.status
-        hasBillingStop = subscription.billingStoppedOn != nil
-        billingStopDate = subscription.billingStoppedOn ?? createdDay
-        hasEndDate = subscription.endsOn != nil
-        endDate = subscription.endsOn ?? createdDay
+        nextRenewalDate = prefill?.nextRenewalDate
+        status = prefill?.status == .paused ? .cancelled : prefill?.status ?? subscription.status
+        let importedStop = prefill?.billingStoppedOn ?? subscription.billingStoppedOn
+        hasBillingStop = importedStop != nil
+        billingStopDate = importedStop ?? createdDay
+        let importedEnd = prefill?.endsOn ?? subscription.endsOn
+        hasEndDate = importedEnd != nil
+        endDate = importedEnd ?? createdDay
         isEstimate = subscription.isEstimate
         reminderLeadDays = subscription.reminderLeadDays
-        paymentMethod = subscription.paymentMethod
+        paymentMethod = prefill?.paymentMethod ?? subscription.paymentMethod
         manageURLText = subscription.manageURL?.absoluteString ?? ""
         websiteText = subscription.website ?? ""
         notes = subscription.notes

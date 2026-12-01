@@ -121,7 +121,7 @@ public enum RenewalSchedule {
             // target month, which is precisely the rule the design asks for.
             stepped = calendar.date(byAdding: .month, value: months * index, to: anchorDay)
         } else {
-            stepped = calendar.date(byAdding: .day, value: 7 * index, to: anchorDay)
+            stepped = calendar.date(byAdding: .day, value: 7 * (cycle.weeks ?? 1) * index, to: anchorDay)
         }
         return calendar.startOfDay(for: stepped ?? anchorDay)
     }
@@ -155,6 +155,6 @@ public enum RenewalSchedule {
             return max(0, elapsed / max(1, months))
         }
         let elapsed = calendar.dateComponents([.day], from: anchor, to: day).day ?? 0
-        return max(0, elapsed / 7)
+        return max(0, elapsed / (7 * (cycle.weeks ?? 1)))
     }
 }

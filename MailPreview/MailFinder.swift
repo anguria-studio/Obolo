@@ -25,6 +25,16 @@ final class MailFinder {
     var skipped = 0
     private(set) var skipReasons: [String: Int] = [:]
     @ObservationIgnored private var findings: [MailFinding] = []
+    @ObservationIgnored private var providerFindings: [MailFinding] = []
+    @ObservationIgnored private var providerSuggestions: [MailProductHistory] = []
+    @ObservationIgnored private var providerChanged = false
+    @ObservationIgnored private var playDiscoveryComplete = false
+    @ObservationIgnored private var scanDate = Date()
+    var generalSearchStart: Date?
+    var modelAvailable: Bool {
+        if case .available = SystemLanguageModel.default.availability { return true }
+        return false
+    }
     private(set) var suggestions: [MailProductHistory] = []
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -129,17 +139,20 @@ final class MailFinder {
         guard phase == .gmailReady || (phase == .choose && selectedID != nil && !checkingFolders && !mailboxes.isEmpty) else { return }
         cancel()
         error = nil
-        guard case .available = SystemLanguageModel.default.availability else {
-            error = "Apple’s on-device model is unavailable. Check Apple Intelligence in System Settings and let the model finish downloading, then try again."
-            return
-        }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let window = MailScanWindow(now: Date(), calendar: calendar)
         findings = []
+        providerFindings = []
+        providerSuggestions = []
+        providerChanged = false
+        playDiscoveryComplete = false
+        scanDate = window.end
+        generalSearchStart = window.start
         suggestions = []
         subjectCount = 0
         dateRange = window.label
+        if gmail != nil { dateRange = "Google Play · 26 months   |   PayPal and Basic-Fit · 4 years   |   General mail · 13 months" }
         checked = 0
         total = 0
         skipped = 0
@@ -195,20 +208,33 @@ final class MailFinder {
                 try Task.checkCancellation()
                 try await analyze(candidate, accountID: id, month: month)
             }
+            publishProviderChanges()
         }
+        finishPlayDiscovery()
     }
 
     func scanGmail(_ reader: GmailReader, window: MailScanWindow) async throws {
         let account = gmailAddress
+        scanDate = window.end
+        generalSearchStart = window.start
         var seen = Set<String>()
-        for period in window.months {
-            let month = period.start.formatted(.dateTime.month(.wide).year())
+        let scopes: [(DateInterval, GmailReader.SearchScope)] = [
+            (window.playHistory, .googlePlay), (window.extendedHistory, .payPal), (window.extendedHistory, .membershipDocuments)
+        ] + window.months.map { ($0, .billing) }
+        defer { publishProviderChanges() }
+        for (period, scope) in scopes {
+            let month = switch scope {
+            case .googlePlay: "Google Play subscriptions"
+            case .payPal: "PayPal history"
+            case .membershipDocuments: "Basic-Fit membership documents"
+            case .billing: period.start.formatted(.dateTime.month(.wide).year())
+            }
             var pageToken: String?
             var usedTokens = Set<String>()
             repeat {
                 try Task.checkCancellation()
                 detail = "Searching Gmail · \(month)…"
-                let page = try await reader.page(in: period, token: pageToken)
+                let page = try await reader.page(in: period, scope: scope, token: pageToken)
                 try Task.checkCancellation()
                 let matches = (page.messages ?? []).filter { seen.insert($0.id).inserted }
                 total += matches.count
@@ -219,7 +245,14 @@ final class MailFinder {
                     do {
                         let (message, date) = try await reader.message(match.id)
                         try Task.checkCancellation()
-                        if date >= window.start && date <= window.end {
+                        if (scope == .googlePlay && !PlayReceipt.isPlaySender(message.sender)) ||
+                           (scope == .payPal && !PayPalReceipt.isPayPalSender(message.sender)) ||
+                           (scope == .membershipDocuments && !MailReader.isBasicFitSender(message.sender)) {
+                            seen.remove(match.id)
+                            total -= 1
+                            continue
+                        }
+                        if date >= period.start && date < period.end && date <= window.end {
                             detail = "Analyzing message \(checked + 1) on this Mac · \(month)…"
                             do {
                                 let sourceURL = MailSourceLink.gmail(messageID: match.id, account: account)
@@ -237,11 +270,13 @@ final class MailFinder {
                     }
                     checked += 1
                 }
+                publishProviderChanges()
                 pageToken = page.nextPageToken
                 if let pageToken, !usedTokens.insert(pageToken).inserted {
                     throw FinderError("Gmail repeated a page of results. Start a new scan to retry.")
                 }
             } while pageToken != nil
+            if scope == .googlePlay { finishPlayDiscovery() }
         }
     }
 
@@ -277,6 +312,37 @@ final class MailFinder {
     }
 
     private func collect(_ message: BillingMessage, date: Date, messageID: String, sourceURL: URL?) async throws {
+        if PlayReceipt.isPlaySender(message.sender) {
+            try Task.checkCancellation()
+            if let receipt = PlayReceipt.parse(message, date: date) {
+                let event: MailEvent = switch receipt.kind {
+                case .cancelled, .expired: .cancelled
+                case .billingProblem, .suspended: .billingProblem
+                default: .ongoing
+                }
+                let item = MailSuggestion(name: receipt.plan, event: event, excerpt: receipt.excerpt,
+                                          subject: message.subject, date: receipt.date, canPrefillPrice: false)
+                var finding = MailFinding(messageID: messageID, suggestion: item, facts: nil, sender: message.sender)
+                finding.sourceURL = sourceURL
+                finding.playReceipt = receipt
+                providerFindings.append(finding)
+                providerChanged = true
+            }
+            return
+        }
+        if PayPalReceipt.isPayPalSender(message.sender) {
+            try Task.checkCancellation()
+            if let receipt = PayPalReceipt.parse(message, date: date) {
+                let item = MailSuggestion(name: receipt.merchant, event: receipt.kind == .cancelled ? .cancelled : .ongoing,
+                                          excerpt: receipt.excerpt, subject: message.subject, date: receipt.date, canPrefillPrice: false)
+                var finding = MailFinding(messageID: messageID, suggestion: item, facts: nil, sender: message.sender)
+                finding.sourceURL = sourceURL
+                finding.payPalReceipt = receipt
+                providerFindings.append(finding)
+                providerChanged = true
+            }
+            return
+        }
         let observations = try await MailAnalysis.findings(in: message, date: date, messageID: messageID)
         try Task.checkCancellation()
         guard !observations.isEmpty else { return }
@@ -285,7 +351,36 @@ final class MailFinder {
             linked.sourceURL = sourceURL
             return linked
         })
-        suggestions = MailProductHistory.group(findings)
+        publishSuggestions()
+    }
+
+    private func publishProviderChanges() {
+        guard providerChanged else { return }
+        providerChanged = false
+        // A later page may contain a cancellation for a plan on an earlier page.
+        let play = playDiscoveryComplete ? PlayHistory.suggestions(from: providerFindings, asOf: scanDate) : []
+        providerSuggestions = play + PayPalHistory.suggestions(from: providerFindings, asOf: scanDate)
+        publishSuggestions()
+    }
+
+    private func finishPlayDiscovery() {
+        playDiscoveryComplete = true
+        providerChanged = true
+        publishProviderChanges()
+    }
+
+    private func publishSuggestions() {
+        var direct = MailProductHistory.group(findings)
+        if let generalSearchStart {
+            for index in direct.indices {
+                direct[index].currentTermsSince = generalSearchStart
+            }
+        }
+        suggestions = (direct + providerSuggestions).sorted {
+            let lhs = $0.latestEvent?.suggestion.date ?? .distantPast
+            let rhs = $1.latestEvent?.suggestion.date ?? .distantPast
+            return lhs == rhs ? $0.id < $1.id : lhs > rhs
+        }
     }
 
     private func analyze(_ candidate: BillingCandidate, accountID: String, month: String) async throws {
@@ -312,6 +407,7 @@ final class MailFinder {
 
     func cancel() {
         work?.cancel()
+        publishProviderChanges()
         work = nil
         if phase == .scanning {
             phase = .stopped
@@ -334,6 +430,9 @@ final class MailFinder {
         accounts = []
         selectedID = nil
         findings = []
+        providerFindings = []
+        providerSuggestions = []
+        providerChanged = false
         suggestions = []
         error = nil
     }

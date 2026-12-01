@@ -120,7 +120,7 @@ on readmail(argv)
                         repeat with att in mail attachments of m
                             set fileName to name of att as text
                             ignoring case and diacriticals
-                                if fileName ends with ".pdf" and (fileName contains "invoice" or fileName contains "receipt" or fileName contains "fattur" or fileName contains "ricevut" or fileName contains "factur" or fileName contains "reçu" or fileName contains "bill" or fileName contains "rechnung") then set hasInvoice to true
+                                if fileName ends with ".pdf" and (fileName contains "invoice" or fileName contains "receipt" or fileName contains "fattur" or fileName contains "ricevut" or fileName contains "factur" or fileName contains "reçu" or fileName contains "bill" or fileName contains "rechnung" or fileName contains "contract" or fileName contains "contrat" or fileName contains "vereinbarung" or fileName contains "overeenkomst" or fileName contains "lidmaatschap" or fileName contains "membership" or fileName contains "abbonament" or fileName contains "abonnement") then set hasInvoice to true
                             end ignoring
                         end repeat
                         set rawSource to ""

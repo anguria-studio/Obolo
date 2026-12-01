@@ -11,16 +11,16 @@ public enum Normalizer {
 
     /// Price for one cycle, expressed per month.
     ///
-    /// | weekly | `× 52 ÷ 12` |
+    /// | week-based | annual charges ÷ 12 |
     /// | n months | `÷ n` |
     public static func monthlyEquivalent(price: Decimal, cycle: BillingCycle) -> Decimal {
-        guard let months = cycle.months else { return price * 52 / 12 }
+        guard let months = cycle.months else { return yearlyEquivalent(price: price, cycle: cycle) / 12 }
         return price / Decimal(months)
     }
 
     /// Price for one cycle, expressed per year: `× paymentsPerYear`.
     public static func yearlyEquivalent(price: Decimal, cycle: BillingCycle) -> Decimal {
-        guard let months = cycle.months else { return price * 52 }
+        guard let months = cycle.months else { return price * Decimal(52 / (cycle.weeks ?? 1)) }
         return price * 12 / Decimal(months)
     }
 

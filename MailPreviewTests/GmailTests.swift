@@ -1,6 +1,7 @@
 import Foundation
 import AppAuth
 import AppAuthCore
+import OboloCore
 import Testing
 
 // Every request made by these tests is answered in-process, including profile and message lookups.
@@ -12,10 +13,54 @@ private final class FixtureGmail: URLProtocol, @unchecked Sendable {
         let url = request.url!
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let token = query.first { $0.name == "pageToken" }?.value
+        let search = query.first { $0.name == "q" }?.value ?? ""
         var status = 200
         let fixture: String
         switch (url.lastPathComponent, token) {
         case ("profile", _): fixture = #"{"emailAddress":"tester@example.test"}"#
+        case ("messages", nil) where search.contains("from:googleplay-noreply@google.com"):
+            fixture = #"{"messages":[{"id":"playcancel"},{"id":"playpaid"},{"id":"playreminder"}]}"#
+        case ("playcancel", _), ("playpaid", _), ("playreminder", _):
+            let subject: String
+            let body: String
+            let timestamp: String
+            switch url.lastPathComponent {
+            case "playcancel":
+                subject = "Your Google Play subscription has been canceled"
+                body = "Your subscription to Google One 100 GB has been canceled.\nYou can continue to access your subscription until July 19, 2027.\nOrder number: SOP.1111-2222-3333-44444"
+                timestamp = "1784656800000"
+            case "playpaid":
+                subject = "Your Google Play order receipt"
+                body = "Your subscription from Google LLC on Google Play has renewed.\nOrder number: SOP.1111-2222-3333-44444..3\nOrder date: July 19, 2026\nItem\nGoogle One 100 GB\nAuto-renewing subscription\nTotal: €19.99\nPayment method: Revolut"
+                timestamp = "1784462400000"
+            default:
+                subject = "Your subscription will renew soon"
+                body = """
+                <p>Your subscription to Google One 100 GB will renew on July 19, 2026.</p>
+                <p>Subscription: Google One 100 GB</p><p>Price: €19.99/year</p>
+                <p>Next payment date: July 19, 2026</p>
+                <a href="https://play.google.com/store/account/subscriptions?sku=100gb.annual&amp;package=com.example.storage">Manage subscription</a>
+                """
+                timestamp = "1781870400000"
+            }
+            let mimeType = url.lastPathComponent == "playreminder" ? "text/html" : "text/plain"
+            fixture = """
+            {"internalDate":"\(timestamp)","payload":{"mimeType":"\(mimeType)","headers":[{"name":"From","value":"Google Play <googleplay-noreply@google.com>"},{"name":"Subject","value":"\(subject)"}],"body":{"data":"\(Data(body.utf8).base64EncodedString())"}}}
+            """
+        case ("messages", nil) where search.contains("from:paypal.com"):
+            fixture = #"{"messages":[{"id":"annual1"},{"id":"annual2"}]}"#
+        case ("messages", nil) where search.contains("from:basic-fit"):
+            fixture = #"{"messages":[{"id":"club"}]}"#
+        case ("annual1", _), ("annual2", _):
+            let ms = url.lastPathComponent == "annual1" ? "1740571200000" : "1772107200000"
+            fixture = """
+            {"internalDate":"\(ms)","snippet":"You sent a payment of €18.29 to Example Hosting.","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"service@paypal.it"},{"name":"Subject","value":"Your payment"}]}}
+            """
+        case ("club", _):
+            let text = Data("Your Basic-Fit membership is confirmed.\nFirst 4-week period: €9.99".utf8).base64EncodedString()
+            fixture = """
+            {"internalDate":"1692100800000","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"Basic-Fit <membership@basic-fit.com>"},{"name":"Subject","value":"Welcome to Basic-Fit!"}],"body":{"data":"\(text)"}}}
+            """
         case ("messages", nil): fixture = #"{"messages":[{"id":"gone"}],"nextPageToken":"next"}"#
         case ("messages", "next"): fixture = #"{"messages":[{"id":"gone"},{"id":"gone2"}]}"#
         case ("sample", _):
@@ -187,13 +232,23 @@ struct GmailTests {
 
     @Test @MainActor func gmailScanFollowsPageTokensDeduplicatesAndSurvivesRemovedMessages() async throws {
         let finder = MailFinder()
-        let window = MailScanWindow(now: Date(), calendar: Calendar(identifier: .gregorian))
+        let window = MailScanWindow(now: Date(timeIntervalSince1970: 1_796_126_400), calendar: Calendar(identifier: .gregorian))
         let query = GmailReader.query(in: try #require(window.months.last))
         #expect(query.contains("after:\(Int(window.start.timeIntervalSince1970) - 1)"))
         #expect(query.contains("subject:abbonamento"))
         #expect(!query.contains("in:inbox"))
         try await finder.scanGmail(reader(), window: window)
-        #expect(finder.total == 2 && finder.checked == 2 && finder.skipped == 2)
-        #expect(finder.suggestions.isEmpty)
+        #expect(finder.total == 8 && finder.checked == 8 && finder.skipped == 2)
+        let google = try #require(finder.suggestions.first { $0.play != nil })
+        #expect(google.play?.status == .cancelledWithAccess && google.findings.count == 3)
+        #expect(google.prefill.status == .cancelled && google.prefill.endsOn == BillingDay(isoDate: "2027-07-19"))
+        #expect(google.prefill.price == Decimal(string: "19.99"))
+        #expect(google.prefill.cycle == .yearly)
+        #expect(google.findings.contains { $0.playReceipt?.sku == "com.example.storage:100gb.annual" })
+        #expect(google.prefill.paymentMethod == "Revolut" && google.prefill.nextRenewalDate == nil)
+        let hosting = try #require(finder.suggestions.first { $0.name == "Example Hosting" })
+        #expect(hosting.prefill.cycle == .yearly && hosting.prefill.price == Decimal(string: "18.29"))
+        let membership = try #require(finder.suggestions.first { $0.name == "Basic-Fit" })
+        #expect(membership.isHistoricalMembership && membership.prefill.cycle == .everyFourWeeks && membership.prefill.price == nil)
     }
 }

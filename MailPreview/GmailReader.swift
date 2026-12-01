@@ -37,7 +37,19 @@ struct GmailReader: Sendable {
         return profile.emailAddress
     }
 
-    static func query(in period: DateInterval) -> String {
+    enum SearchScope { case billing, googlePlay, payPal, membershipDocuments }
+
+    static func query(in period: DateInterval, scope: SearchScope = .billing) -> String {
+        let bounds = "after:\(Int(period.start.timeIntervalSince1970) - 1) before:\(Int(period.end.timeIntervalSince1970)) -in:sent -in:drafts"
+        switch scope {
+        case .googlePlay: return "\(bounds) from:googleplay-noreply@google.com"
+        case .payPal:
+            let senders = PayPalReceipt.senderDomains.sorted().map { "from:\($0)" }.joined(separator: " ")
+            return "\(bounds) {\(senders)}"
+        case .membershipDocuments:
+            return "\(bounds) from:basic-fit {has:attachment subject:welcome subject:bienvenue subject:welkom subject:benvenuto subject:benvenuta subject:contrat subject:contratto subject:contract subject:membership subject:abonnement subject:abbonamento subject:lidmaatschap subject:cancellation subject:résiliation subject:opzegging}"
+        case .billing: break
+        }
         let terms = """
         subscription subscriptions renewal renews renewed receipt invoice billing trial membership payment \
         abbonamento abbonamenti rinnovo rinnova scadrà ricevuta fattura pagamento \
@@ -50,11 +62,11 @@ struct GmailReader: Sendable {
                        "prossimo addebito", "montant payé", "prochain prélèvement", "rechnungszeitraum"]
         let fullText = (phrases + MailAnalysis.paidPlanExamples).map { "\"\($0)\"" }
         let alternatives = ([subjects, "filename:invoice", "filename:receipt", "filename:fattura", "filename:facture"] + fullText).joined(separator: " ")
-        return "after:\(Int(period.start.timeIntervalSince1970) - 1) before:\(Int(period.end.timeIntervalSince1970)) -in:sent -in:drafts {\(alternatives)}"
+        return "\(bounds) {\(alternatives)}"
     }
 
-    func page(in period: DateInterval, token pageToken: String?) async throws -> Page {
-        var query = ["q": Self.query(in: period), "maxResults": "100", "fields": "messages(id),nextPageToken"]
+    func page(in period: DateInterval, scope: SearchScope = .billing, token pageToken: String?) async throws -> Page {
+        var query = ["q": Self.query(in: period, scope: scope), "maxResults": "100", "fields": "messages(id),nextPageToken"]
         query["pageToken"] = pageToken
         return try await get(["messages"], query)
     }
@@ -76,21 +88,35 @@ struct GmailReader: Sendable {
     struct Message: Decodable {
         let internalDate: String
         let payload: Payload
+        let snippet: String?
+    }
+
+    private struct MessageContent {
+        let membershipPDFs: Bool
+        let isGooglePlay: Bool
+        var pdfCount = 0
+        var sections = [String]()
+        var playSKUs = Set<String>()
     }
 
     func message(_ id: String) async throws -> (BillingMessage, Date) {
         let raw: Message = try await get(["messages", id], ["format": "full"])
         guard let milliseconds = Double(raw.internalDate) else { throw FinderError("Gmail returned a message without its date.") }
-        var pdfCount = 0
-        var receiptSections = [String]()
-        let text = try await content(of: raw.payload, messageID: id, pdfCount: &pdfCount, receiptSections: &receiptSections)
-        return (BillingMessage(subject: raw.payload.header("Subject"), sender: raw.payload.header("From"),
-                               body: text, source: "", receiptSections: receiptSections),
+        let subject = raw.payload.header("Subject")
+        let sender = raw.payload.header("From")
+        let membershipPDFs = MailReader.isBasicFitSender(sender) &&
+            subject.range(of: "welcom|welkom|bienvenue|benvenut|contrac?t|contratt|membership|abonnement|abbonamento|lidmaatschap", options: [.regularExpression, .caseInsensitive]) != nil
+        var parts = MessageContent(membershipPDFs: membershipPDFs, isGooglePlay: PlayReceipt.isPlaySender(sender))
+        let text = try await content(of: raw.payload, messageID: id, collected: &parts)
+        let fallback = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (raw.snippet ?? "") : text
+        return (BillingMessage(subject: subject, sender: sender,
+                               body: fallback, source: "", receiptSections: parts.sections.isEmpty ? nil : parts.sections,
+                               playSKU: parts.playSKUs.count == 1 ? parts.playSKUs.first : nil),
                 Date(timeIntervalSince1970: milliseconds / 1000))
     }
 
     private func content(
-        of part: Payload, messageID: String, pdfCount: inout Int, receiptSections: inout [String]
+        of part: Payload, messageID: String, collected: inout MessageContent
     ) async throws -> String {
         try Task.checkCancellation()
         let type = part.mimeType.lowercased()
@@ -99,7 +125,7 @@ struct GmailReader: Sendable {
                 var preferred = ""
                 for child in parts.sorted(by: { ($0.mimeType == "text/plain" ? 0 : 1) < ($1.mimeType == "text/plain" ? 0 : 1) }) {
                     let text = try await content(
-                        of: child, messageID: messageID, pdfCount: &pdfCount, receiptSections: &receiptSections
+                        of: child, messageID: messageID, collected: &collected
                     )
                     if preferred.isEmpty {
                         preferred = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -116,15 +142,14 @@ struct GmailReader: Sendable {
             var sections = [String]()
             for child in parts {
                 let text = try await content(
-                    of: child, messageID: messageID, pdfCount: &pdfCount, receiptSections: &receiptSections
+                    of: child, messageID: messageID, collected: &collected
                 )
                 if !text.isEmpty { sections.append(text) }
             }
             return sections.joined(separator: "\n")
         }
         let filename = part.filename ?? ""
-        let isPDF = type == "application/pdf" && pdfCount < 3 &&
-            filename.range(of: "invoice|receipt|fattur|ricevut|factur|reçu|bill|rechnung", options: [.regularExpression, .caseInsensitive]) != nil
+        let isPDF = type == "application/pdf" && collected.pdfCount < 3 && (collected.membershipPDFs || MailReader.isBillingDocument(filename))
         guard isPDF || (filename.isEmpty && ["text/plain", "text/html"].contains(type)),
               let body = part.body, (body.size ?? 0) <= 8_000_000 else { return "" }
         let encoded: String?
@@ -137,16 +162,20 @@ struct GmailReader: Sendable {
         guard let encoded, let bytes = Self.base64URL(encoded) else { return "" }
         let text: String
         if isPDF {
-            pdfCount += 1
+            collected.pdfCount += 1
             text = MailReader.pdfText(bytes) ?? ""
         } else {
-            text = Self.messageText(bytes, contentType: part.header("Content-Type"), isHTML: type == "text/html")
+            let decoded = Self.decodeText(bytes, contentType: part.header("Content-Type"))
+            if collected.isGooglePlay, let sku = PlayReceipt.productSKU(in: decoded) {
+                collected.playSKUs.insert(sku)
+            }
+            text = type == "text/html" ? Self.renderHTML(decoded) : decoded
         }
-        if !text.isEmpty { receiptSections.append(text) }
+        if !text.isEmpty { collected.sections.append(text) }
         return text
     }
 
-    private static func messageText(_ bytes: Data, contentType: String, isHTML: Bool) -> String {
+    private static func decodeText(_ bytes: Data, contentType: String) -> String {
         let declared = contentType.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
         let charset = declared.first { $0.lowercased().hasPrefix("charset=") }.map {
             String($0.dropFirst(8)).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
@@ -154,8 +183,10 @@ struct GmailReader: Sendable {
         let cf = charset.map { CFStringConvertIANACharSetNameToEncoding($0 as CFString) } ?? kCFStringEncodingInvalidId
         let encoding = cf == kCFStringEncodingInvalidId ? String.Encoding.utf8 :
             String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
-        let string = String(data: bytes, encoding: encoding) ?? String(decoding: bytes, as: UTF8.self)
-        guard isHTML else { return string }
+        return String(data: bytes, encoding: encoding) ?? String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func renderHTML(_ string: String) -> String {
         // Render text only. Email markup is never loaded in a browser or web view.
         return string.replacingOccurrences(of: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)</?(?:br|div|p|tr|li|h[1-6])\b[^>]*>"#, with: "\n", options: .regularExpression)

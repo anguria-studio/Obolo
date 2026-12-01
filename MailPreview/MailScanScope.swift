@@ -4,6 +4,8 @@ struct MailScanWindow {
     let start: Date
     let end: Date
     let months: [DateInterval]
+    let extendedHistory: DateInterval
+    let playHistory: DateInterval
 
     init(now: Date, calendar: Calendar) {
         let today = calendar.startOfDay(for: now)
@@ -12,6 +14,8 @@ struct MailScanWindow {
         // Mail's scripting dates have second precision. Use half-open ranges so a
         // message on a month boundary is included exactly once.
         var upper = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970) + 1)
+        extendedHistory = DateInterval(start: calendar.date(byAdding: .year, value: -4, to: today)!, end: upper)
+        playHistory = DateInterval(start: calendar.date(byAdding: .month, value: -26, to: today)!, end: upper)
         var intervals = [DateInterval]()
         while upper > start {
             let monthStart = calendar.dateInterval(of: .month, for: upper.addingTimeInterval(-1))!.start

@@ -39,7 +39,7 @@ struct MailReceiptFacts {
     private static let genericPlan = #"(?i)^([\p{L}\p{N}][\p{L}\p{N} .&’'+-]{1,60}?) subscription\b"#
     private static let receiptSummary = #"(?i)^(subtotal|total|amount paid|total paid|payment received|you paid|importo pagato|totale pagato|montant payé|vat|tax|sales tax)\b"#
 
-    private static let nonRecurring = #"(?i)\b(?:promo(?:tion(?:al)?)?|(?:special|limited[ -]time) offer|introductory|first (?:month|year)|(?:used|applied) Credits?|cart|one[ -]time(?: charge| purchase)?|add[ -]on|shipping|top[ -]?up|price changes? from|save (?:up to|\d)|starting at|as low as|subject to tax|(?:plus|excluding|before) tax|taxes not included)\b"#
+    private static let nonRecurring = #"(?i)\b(?:promo(?:tion(?:al)?)?|(?:special|limited[ -]time) offer|introductory|first (?:month|year|(?:4|four)[ -]weeks?)|prim[eoia] 4 settimane|premières? 4 semaines|eerste 4 weken|(?:used|applied) Credits?|cart|one[ -]time(?: charge| purchase)?|add[ -]on|shipping|top[ -]?up|price changes? from|save (?:up to|\d)|starting at|as low as|subject to tax|(?:plus|excluding|before) tax|taxes not included)\b"#
     private static let nextCharge = #"(?i)\b(?:next (?:charge|payment|renewal)(?: amount)?|renew(?:s|ed|al)? (?:at|for)|(?:renewal|subscription) (?:amount|price|fee)|subscription (?:was charged|costs)|(?:will|scheduled to) be (?:charged|billed)|we will (?:charge|bill)|recurring (?:charge|price|amount)|prossimo addebito|importo del rinnovo|prezzo dell['’]abbonamento|si rinnoverà (?:a|al costo di)|prochain prélèvement|montant du renouvellement)\b"#
 
     static func recurringQuote(for name: String, in body: String, allowAdjacent: Bool = true,
@@ -193,7 +193,8 @@ struct MailReceiptFacts {
             servicePeriod(in: preceding, near: date) : nil
         let period = itemPeriod ?? beforeItem
         let explicit = explicitCycle(in: itemText)
-        let serviceCycle = period.flatMap { cycle(between: $0.start, and: $0.end) } ?? explicit
+        let serviceCycle = explicit == .everyFourWeeks ? explicit :
+            period.flatMap { cycle(between: $0.start, and: $0.end) } ?? explicit
         let nearbyRows = max(0, min(paid.index, plan.index) - 12)...min(lines.count - 1, max(paid.index, plan.index) + 10)
         let nearby = nearbyRows.map { lines[$0] }
         let adjustedLines = nearby.filter { firstMatch(adjustment, in: $0) != nil }
@@ -494,7 +495,10 @@ struct MailReceiptFacts {
         return BillingCycle.canonical(months: months)
     }
 
-    private static func explicitCycle(in text: String) -> BillingCycle? {
+    private static let fourWeekTerms = #"(?i)\b(?:(?:every|each|per|first|alle?|chaque|tous les|toutes les|par|ogni|prim[eoia]|om de|elke|eerste)\s+(?:4|four|quatre|quattro|vier)\s+(?:weeks?|semaines?|settimane?|weken)|(?:4|quatre)\s+premières?\s+semaines|(?:4|four)[ -]weeks? (?:period|billing (?:period|cycle))|(?:every|each|per|ogni|alle?|tous les|om de|elke)\s+28\s+(?:days?|giorni|jours|dagen))\b|/\s*4\s*(?:weeks?|wk|semaines?|settimane?|weken)\b"#
+
+    static func explicitCycle(in text: String) -> BillingCycle? {
+        if firstMatch(fourWeekTerms, in: text) != nil { return .everyFourWeeks }
         for (cycle, signal): (BillingCycle, String) in [
             (.weekly, #"weekly|per week|every week|each week|à la semaine|a settimana"#),
             (.monthly, #"monthly|per month|every month|each month|mensile|mensuel(?:le)?|par mois|al mese|monatlich"#),
@@ -507,6 +511,30 @@ struct MailReceiptFacts {
         if firstMatch(#"(?i)/\s*(?:yr|year)\b"#, in: text) != nil { return .yearly }
         if firstMatch(#"(?i)/\s*(?:wk|week)\b"#, in: text) != nil { return .weekly }
         return nil
+    }
+
+    /// The caller has already grounded a membership signup. A first-period charge
+    /// and an optional upgrade should never supply the ordinary membership rate.
+    static func containsOrdinaryMembershipRate(_ line: String) -> Bool {
+        let terms = #"(?i)\b(?:ongoing|recurring|regular|standard|thereafter|afterwards|renews? at|membership (?:fee|cost)|canone (?:ordinario|ricorrente)|quota (?:ordinaria|ricorrente)|in seguito|dopodiché|tarif (?:normal|standard)|cotisation (?:régulière|récurrente)|ensuite|par la suite|standaardtarief|regulier tarief|abonnementskosten|daarna)\b"#
+        let introductory = #"(?i)\b(?:first|introductory|initial|prim[aoei]|premi(?:ère|er)s?|eerste|one[ -]time|registration|sign[ -]?up fee|activation|iscrizione|inscription|inschrijfkosten|discount|sconto|réduction|korting|upgrade|passa a|offre|promozione|aanbieding)\b"#
+        return firstMatch(terms, in: line) != nil && firstMatch(introductory, in: line) == nil
+    }
+
+    static func membershipRate(in lines: [String]) -> RecurringQuote? {
+        let declared = declaredCurrency(in: lines.joined(separator: "\n"))
+        let rates = lines.indices.compactMap { index -> (Money?, String)? in
+            let line = lines[index]
+            guard containsOrdinaryMembershipRate(line) else { return nil }
+            let splitRate = amounts(in: line).isEmpty && line.hasSuffix(":") && index + 1 < lines.count
+            let proof = splitRate ? line + " " + lines[index + 1] : line
+            guard containsOrdinaryMembershipRate(proof), explicitCycle(in: proof) == .everyFourWeeks,
+                  !amounts(in: proof).isEmpty else { return nil }
+            return (singleAmount(in: proof, declaredCurrency: declared), proof)
+        }
+        guard let (first, evidence) = rates.first, let value = first, value.amount > 0, value.currency != "$",
+              rates.allSatisfy({ $0.0 == value }) else { return nil }
+        return RecurringQuote(price: value.amount, currency: value.currency, cycle: .everyFourWeeks, evidence: evidence)
     }
 
     private static func firstMatch(_ pattern: String, in text: String) -> [String]? {

@@ -10,12 +10,14 @@ struct MailFinding: Identifiable {
     var workspaceIdentifier: String? = nil
     var subscriptionIdentifier: String? = nil
     var sourceURL: URL? = nil
+    var payPalReceipt: PayPalReceipt? = nil
+    var playReceipt: PlayReceipt? = nil
 
     var id: String {
         [messageID, MailProductHistory.normalized(plan), suggestion.event.rawValue].joined(separator: "\u{1F}")
     }
 
-    var plan: String { facts?.name ?? suggestion.name }
+    var plan: String { playReceipt?.plan ?? facts?.name ?? suggestion.name }
     var isPayment: Bool { facts?.isSubscriptionReceipt == true }
 }
 
@@ -25,6 +27,13 @@ struct MailProductHistory: Identifiable {
     let website: URL?
     let accountLabel: String?
     let findings: [MailFinding]
+    var paypal: PayPalHistoryDetails? = nil
+    var currentTermsSince: Date? = nil
+    var isHistoricalMembership: Bool {
+        guard let currentTermsSince, let latestEvent else { return false }
+        return latestEvent.suggestion.date < currentTermsSince
+    }
+    var play: PlayHistoryDetails? = nil
 
     var latestEvent: MailFinding? { findings.first }
 
@@ -37,12 +46,23 @@ struct MailProductHistory: Identifiable {
     }
 
     var currentPlan: String? {
+        if play != nil { return name }
         // A product-only notice does not displace a named plan from a receipt.
         let named = [latestEvent?.plan, latestPayment?.plan].compactMap { $0 }
         return named.first { Self.normalized($0) != Self.normalized(name) } ?? named.first
     }
 
     var prefill: SubscriptionFormPrefill {
+        if let play { return play.prefill(name: name) }
+        if let paypal {
+            var prefill = SubscriptionFormPrefill(name: name,
+                                           price: paypal.canPrefillTerms ? paypal.amount : nil,
+                                           currency: paypal.canPrefillTerms ? paypal.currency : nil,
+                                           cycle: paypal.canPrefillTerms ? paypal.recurrence : nil,
+                                           reviewLastPayment: paypal.canPrefillTerms)
+            prefill.requiresCycleSelection = prefill.cycle == nil
+            return prefill
+        }
         var prefill = SubscriptionFormPrefill(name: currentPlan ?? name, website: website?.host)
         // A later upgrade can also generate a purchase confirmation. Use the date
         // only if the earliest payment we found includes a purchase confirmation.
@@ -63,7 +83,8 @@ struct MailProductHistory: Identifiable {
         prefill.cycle = newestCadence?.cycle
         let priorCadence = matching.last { $0.cycle != nil && $0.cycle != prefill.cycle }?.date
         let prices = matching.filter { item in
-            (item.cycle == nil || item.cycle == prefill.cycle) &&
+            (currentTermsSince.map { item.messageDate >= $0 } ?? true) &&
+                (item.cycle == nil || item.cycle == prefill.cycle) &&
                 (priorCadence.map { $0 < item.date } ?? true)
         }.compactMap(\.price)
         if let latestDay = prices.map(\.effectiveFrom).max(),
@@ -76,7 +97,8 @@ struct MailProductHistory: Identifiable {
         }
         if prefill.price == nil, prices.isEmpty, latestEvent?.suggestion.event == .ongoing {
             let recentPayments = findings.filter { finding in
-                guard finding.facts == nil, finding.suggestion.event == .ongoing,
+                guard currentTermsSince.map({ finding.suggestion.date >= $0 }) ?? true,
+                      finding.facts == nil, finding.suggestion.event == .ongoing,
                       Self.planIdentity(finding.plan) == planKey, let paid = finding.suggestion.paidQuote,
                       paid.cycle == nil || prefill.cycle == nil || paid.cycle == prefill.cycle else { return false }
                 return priorCadence.map { $0 < finding.suggestion.date } ?? true
@@ -93,10 +115,16 @@ struct MailProductHistory: Identifiable {
                 }
             }
         }
+        if isHistoricalMembership {
+            var historical = SubscriptionFormPrefill(name: prefill.name, cycle: prefill.cycle, website: prefill.website)
+            historical.requiresCycleSelection = historical.cycle == nil
+            return historical
+        }
         return prefill
     }
 
     private struct BillingEvidence {
+        let messageDate: Date
         let plan: String
         let date: Date
         let cycle: BillingCycle?
@@ -104,6 +132,7 @@ struct MailProductHistory: Identifiable {
         let isAdjusted: Bool
 
         init?(_ finding: MailFinding) {
+            messageDate = finding.suggestion.date
             plan = MailProductHistory.planIdentity(finding.plan)
             date = finding.facts?.periodStart ?? finding.suggestion.date
             isAdjusted = finding.facts?.isAdjusted ?? false
@@ -237,7 +266,7 @@ struct MailProductHistory: Identifiable {
     }
 
     static func group(_ findings: [MailFinding]) -> [MailProductHistory] {
-        let products = Dictionary(grouping: findings) { finding in
+        let products = Dictionary(grouping: findings.filter { $0.payPalReceipt == nil && $0.playReceipt == nil }) { finding in
             Product(name: finding.plan, sender: finding.sender)
         }
         return products.flatMap { product, observations -> [MailProductHistory] in

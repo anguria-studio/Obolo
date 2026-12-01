@@ -34,6 +34,7 @@ struct SubscriptionForm: View {
 
     @State private var draft: SubscriptionDraft
     @State private var hasConfirmedCycle: Bool
+    @State private var tracksFromNextRenewal = false
     @FocusState private var focus: Field?
     @State private var isIconOpen = false
     @State private var isCategoryOpen = false
@@ -63,7 +64,7 @@ struct SubscriptionForm: View {
         case notFound(String)
     }
 
-    enum Field: Hashable { case name, website, price, change(UUID), account, notes, otherCount }
+    enum Field: Hashable { case name, website, price, change(UUID), paymentMethod, account, notes, otherCount }
     enum OtherUnit: String, CaseIterable { case months, years }
 
     init(
@@ -80,7 +81,7 @@ struct SubscriptionForm: View {
         self.onDeleted = onDeleted
         if case .add(let prefill) = mode {
             reviewLastPayment = prefill.reviewLastPayment
-            _hasConfirmedCycle = State(initialValue: !prefill.reviewLastPayment || prefill.cycle != nil)
+            _hasConfirmedCycle = State(initialValue: prefill.cycle != nil || (!prefill.reviewLastPayment && !prefill.requiresCycleSelection))
         } else {
             reviewLastPayment = false
             _hasConfirmedCycle = State(initialValue: true)
@@ -127,6 +128,8 @@ struct SubscriptionForm: View {
                 || !draft.notes.trimmingCharacters(in: .whitespaces).isEmpty
                 || draft.isEstimate
             _isMoreOpen = State(initialValue: differs)
+        } else if case .add(let prefill) = mode, prefill.status != nil || prefill.paymentMethod != nil {
+            _isMoreOpen = State(initialValue: true)
         }
     }
 
@@ -274,6 +277,7 @@ struct SubscriptionForm: View {
             return Text("Price is required")
         case .currentPrice(let amount, let currency):
             guard hasConfirmedCycle else { return Text("Choose a billing cycle") }
+            if !draft.status.isBilling { return Text(draft.status.displayName) }
             let monthly = MoneyFormatting.amount(
                 Normalizer.monthlyEquivalent(price: amount, cycle: draft.cycle), currency: currency
             )
@@ -673,8 +677,29 @@ struct SubscriptionForm: View {
 
             FormDivider()
 
+            if draft.status == .active, let next = draft.nextRenewalDate {
+                HStack(spacing: 10) {
+                    FormLabel("Confirmed next charge", isFocused: false)
+                    Spacer()
+                    Text(DateFormatting.full(next.startOfDay(in: model.calendar), calendar: model.calendar))
+                        .font(.callout)
+                    if !draft.hasAnchor {
+                        Button("Track from this date") {
+                            draft.anchorDate = next
+                            draft.hasAnchor = true
+                            tracksFromNextRenewal = true
+                        }
+                        .buttonStyle(DSSecondaryButtonStyle(height: 28))
+                        .dsFocusRing(Capsule())
+                    }
+                }
+                .frame(minHeight: 46)
+                .formRow()
+                FormDivider()
+            }
+
             HStack {
-                FormLabel("First payment", isFocused: false)
+                FormLabel(tracksFromNextRenewal && draft.hasAnchor ? "Tracking starts" : "First payment", isFocused: false)
                 Spacer()
                 DatePill(
                     date: $draft.anchorDate,
@@ -743,8 +768,13 @@ struct SubscriptionForm: View {
     private func addPriceChange(opensPicker: Bool = false) {
         let lastDay = draft.priceChanges.map(\.date).max() ?? draft.anchorDate
         let last = lastDay.startOfDay(in: model.calendar)
-        let months = max(1, draft.cycle.months ?? 1)
-        let date = model.calendar.date(byAdding: .month, value: months, to: last) ?? last
+        let date: Date
+        if draft.cycle == .everyFourWeeks {
+            date = RenewalSchedule.occurrence(index: 1, anchor: last, cycle: draft.cycle, calendar: model.calendar)
+        } else {
+            let months = max(1, draft.cycle.months ?? 1)
+            date = model.calendar.date(byAdding: .month, value: months, to: last) ?? last
+        }
         let row = SubscriptionDraft.PriceChangeRow(
             date: BillingDay(date, calendar: model.calendar), priceText: "", currency: draft.currency
         )
@@ -758,14 +788,14 @@ struct SubscriptionForm: View {
 
     // MARK: Cycle
 
-    /// The four common cycles, and Other for any number of months or years (2 years,
-    /// 6 months), which the app already supports as `custom(months:)`.
+    /// Common cycles and Other for a custom number of months or years.
     enum CycleChoice: CaseIterable, Hashable {
-        case weekly, monthly, quarterly, yearly, other
+        case weekly, everyFourWeeks, monthly, quarterly, yearly, other
 
         var title: String {
             switch self {
             case .weekly: "Weekly"
+            case .everyFourWeeks: "4 Weeks"
             case .monthly: "Monthly"
             case .quarterly: "Quarterly"
             case .yearly: "Yearly"
@@ -776,7 +806,7 @@ struct SubscriptionForm: View {
 
     private static func isOther(_ cycle: BillingCycle) -> Bool {
         switch cycle {
-        case .weekly, .monthly, .quarterly, .yearly: false
+        case .weekly, .everyFourWeeks, .monthly, .quarterly, .yearly: false
         case .everyTwoYears, .custom: true
         }
     }
@@ -785,6 +815,7 @@ struct SubscriptionForm: View {
         if isOtherCycle { return .other }
         switch draft.cycle {
         case .weekly: return .weekly
+        case .everyFourWeeks: return .everyFourWeeks
         case .monthly: return .monthly
         case .quarterly: return .quarterly
         case .yearly: return .yearly
@@ -796,6 +827,7 @@ struct SubscriptionForm: View {
         hasConfirmedCycle = true
         switch choice {
         case .weekly: draft.cycle = .weekly
+        case .everyFourWeeks: draft.cycle = .everyFourWeeks
         case .monthly: draft.cycle = .monthly
         case .quarterly: draft.cycle = .quarterly
         case .yearly: draft.cycle = .yearly
@@ -857,9 +889,8 @@ struct SubscriptionForm: View {
                     FormLabel("Status", isFocused: false)
                     Spacer()
                     DSSegmentedSwitch(
-                        // No Pause; cancelling is in the last card.
-                        options: [(Status.active, "Active"), (.trial, "Trial")],
-                        selection: draft.status,
+                        options: statusChoices,
+                        selection: selectedStatus,
                         onSelect: selectStatus,
                         accessibilityLabel: "Status",
                         itemHeight: 24,
@@ -875,33 +906,60 @@ struct SubscriptionForm: View {
                     HStack {
                         FormLabel("Trial ends", isFocused: false)
                         Spacer()
-                        DatePill(date: $draft.endDate, isAccent: true, today: model.today, calendar: model.calendar)
+                        DatePill(date: $draft.endDate, isSet: $draft.hasEndDate, allowsClear: true,
+                                 isAccent: true, today: model.today, calendar: model.calendar)
+                    }
+                    .frame(height: 46)
+                    .formRow()
+                } else if !draft.status.isBilling {
+                    FormDivider()
+                    HStack {
+                        FormLabel("Access ends", isFocused: false)
+                        Spacer()
+                        DatePill(date: $draft.endDate, isSet: $draft.hasEndDate, allowsClear: true,
+                                 today: model.today, calendar: model.calendar)
+                    }
+                    .frame(height: 46)
+                    .formRow()
+                    FormDivider()
+                    HStack {
+                        FormLabel("Billing stopped", isFocused: false)
+                        Spacer()
+                        DatePill(date: $draft.billingStopDate, isSet: $draft.hasBillingStop, allowsClear: true,
+                                 today: model.today, calendar: model.calendar)
                     }
                     .frame(height: 46)
                     .formRow()
                 }
 
-                FormDivider()
-                HStack {
-                    FormLabel("Remind me", isFocused: false)
-                    Spacer()
-                    // Four segments, and a fifth for a lead that has none of its own.
-                    let reminderSwitch = SubscriptionReminderSwitch(
-                        stored: draft.reminderLeadDays,
-                        defaultLead: model.document.settings.defaultReminderLeadDays
-                    )
-                    DSSegmentedSwitch(
-                        options: reminderSwitch.segments.map { ($0.days, $0.title) },
-                        selection: reminderSwitch.selected,
-                        onSelect: { draft.reminderLeadDays = $0 },
-                        accessibilityLabel: "Remind me",
-                        itemHeight: 24,
-                        itemPadding: 10,
-                        trackFill: DS.Palette.bg100
-                    )
+                if draft.status.isBilling {
+                    FormDivider()
+                    HStack {
+                        FormLabel("Remind me", isFocused: false)
+                        Spacer()
+                        // Four segments, and a fifth for a lead that has none of its own.
+                        let reminderSwitch = SubscriptionReminderSwitch(
+                            stored: draft.reminderLeadDays,
+                            defaultLead: model.document.settings.defaultReminderLeadDays
+                        )
+                        DSSegmentedSwitch(
+                            options: reminderSwitch.segments.map { ($0.days, $0.title) },
+                            selection: reminderSwitch.selected,
+                            onSelect: { draft.reminderLeadDays = $0 },
+                            accessibilityLabel: "Remind me",
+                            itemHeight: 24,
+                            itemPadding: 10,
+                            trackFill: DS.Palette.bg100
+                        )
+                    }
+                    .frame(height: 46)
+                    .formRow()
                 }
-                .frame(height: 46)
-                .formRow()
+
+                if showsPaymentMethod {
+                    FormDivider()
+                    textRow("Payment method", text: $draft.paymentMethod, prompt: "Card", field: .paymentMethod, mono: false)
+                }
 
                 FormDivider()
                 textRow("Account page", text: $draft.manageURLText, prompt: "netflix.com/account", field: .account, mono: true)
@@ -941,9 +999,27 @@ struct SubscriptionForm: View {
         draft.reminderLeadDays ?? model.document.settings.defaultReminderLeadDays
     }
 
+    private var statusChoices: [(Status, String)] {
+        let standard: [(Status, String)] = [(.active, "Active"), (.trial, "Trial")]
+        if case .add(let prefill) = mode, prefill.status != nil { return standard + [(.cancelled, "Cancelled")] }
+        return draft.status.isBilling ? standard : standard + [(.cancelled, "Cancelled")]
+    }
+
+    private var selectedStatus: Status {
+        draft.status.isBilling ? draft.status : .cancelled
+    }
+
+    private var showsPaymentMethod: Bool {
+        switch mode {
+        case .add(let prefill): prefill.paymentMethod != nil
+        case .edit(let subscription, _), .duplicate(let subscription): !subscription.paymentMethod.isEmpty
+        }
+    }
+
     private func selectStatus(_ status: Status) {
-        if !draft.status.isBilling {
-            // Back from cancelled: billing again, with no stop and no end.
+        guard status != selectedStatus else { return }
+        if !draft.status.isBilling || !status.isBilling {
+            // Dates from the old status do not apply after the transition.
             draft.hasBillingStop = false
             draft.hasEndDate = false
             beforeCancel = nil
@@ -957,6 +1033,7 @@ struct SubscriptionForm: View {
     }
 
     private var moreSummary: String {
+        guard draft.status.isBilling else { return draft.status.displayName }
         let reminder = switch reminderDays {
         case Subscription.noReminder: "No reminder"
         case 0: "Remind on the day"

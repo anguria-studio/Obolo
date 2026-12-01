@@ -16,7 +16,9 @@ struct MailHeader: Decodable, Identifiable {
 
     var isBilling: Bool {
         let terms = #"(?i)\b(subscription|renew|receipt|invoice|billing|membership|trial|payment|abbonament|rinnov|ricevut|fattur|pagament|abonnement|renouvel|factur|reçu|prélèvement|zahlung|rechnung|abo\b)\w*"#
-        return subject.range(of: terms, options: .regularExpression) != nil
+        let membershipOrPayment = #"(?i)\b(?:basic[- ]fit|contratto di abbonamento|contrat d['’]adhésion|lidmaatschap|automatic payments?|pagamento automatico|paiement automatique)\b"#
+        return subject.range(of: terms, options: .regularExpression) != nil ||
+            subject.range(of: membershipOrPayment, options: .regularExpression) != nil
     }
 }
 
@@ -28,6 +30,7 @@ struct BillingMessage: Decodable, Sendable {
     // Gmail supplies its MIME sections separately. Apple Mail supplies the body and source.
     var receiptSections: [String]? = nil
     var internetMessageID: String? = nil
+    var playSKU: String? = nil
 }
 
 enum MailSourceLink {
@@ -136,12 +139,23 @@ actor MailReader {
             let headers = String(piece[..<gap.lowerBound]).lowercased()
             guard headers.contains("application/pdf"),
                   headers.contains("base64"),
-                  headers.range(of: "invoice|receipt|fattur|ricevut|factur|reçu|bill|rechnung", options: .regularExpression) != nil,
+                  isBillingDocument(headers),
                   let bytes = Data(base64Encoded: String(piece[gap.upperBound...]), options: .ignoreUnknownCharacters),
                   let text = pdfText(bytes) else { continue }
             texts.append(text)
         }
         return texts
+    }
+
+    static func isBillingDocument(_ name: String) -> Bool {
+        name.range(of: "invoice|receipt|fattur|ricevut|factur|reçu|bill|rechnung|contrac?t|contratt|vereinbarung|overeenkomst|lidmaatschap|membership|abbonament|abonnement",
+                   options: [.caseInsensitive, .regularExpression]) != nil
+    }
+
+    static func isBasicFitSender(_ sender: String) -> Bool {
+        let address = sender.trimmingCharacters(in: .whitespacesAndNewlines)
+        return address.range(of: #"(?i)^(?:[^<>]*<)?[^@<>\s]+@(?:[a-z0-9-]+\.)*basic-fit\.(?:com|nl|be|fr|lu|es|de)(?:>)?$"#,
+                             options: .regularExpression) != nil
     }
 
     static func pdfText(_ bytes: Data) -> String? {

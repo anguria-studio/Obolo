@@ -14,7 +14,7 @@ struct MailFinderView: View {
             switch finder.phase {
             case .connect, .connecting, .authorizingGmail:
                 Text("Connect your email").dsStyle(.heading)
-                Text("Find receipts and renewals from the past 13 months. Apple’s model checks the evidence on this Mac. You review each suggestion before saving it.")
+                Text("Find subscriptions from receipts and renewal emails. Gmail also checks Google Play orders, PayPal payments and older Basic-Fit membership documents. Review each suggestion before saving it.")
                 if finder.phase == .authorizingGmail {
                     HStack { ProgressView().controlSize(.small); Text("Waiting for Google sign-in…") }
                     Button("Cancel") { finder.disconnect() }
@@ -34,7 +34,8 @@ struct MailFinderView: View {
             case .gmailReady:
                 Text("Gmail connected").dsStyle(.heading)
                 if let address = finder.gmailAddress { Label(address, systemImage: "checkmark.circle") }
-                Text("Obolo searches 13 months of Gmail for billing subjects, payment phrases such as “amount paid,” and named plans such as “Claude Pro.” It checks matching messages and billing PDFs for renewals, paid plans, trials and cancellations.")
+                Text("Obolo checks Google Play first (26 months), then PayPal payments and Basic-Fit membership documents (4 years). Other billing email covers the past 13 months.")
+                if !finder.modelAvailable { Text("Apple Intelligence is unavailable. Receipts and membership terms that Obolo can read with rules are still included.").font(.callout) }
                 Button("Find subscriptions") { finder.scan() }
                     .buttonStyle(DSPrimaryButtonStyle(height: 34))
                 Button("Disconnect") { finder.disconnect() }
@@ -153,7 +154,7 @@ struct MailFinderView: View {
 
     private var searchExplanation: some View {
         DisclosureGroup("What did Obolo look for?") {
-            Text("Gmail matched billing words in subjects, attachment names and messages. Obolo checks the results on this Mac and groups related receipts and billing notices into a history for each service. Open the history to see the evidence for each event.")
+            Text("Google Play orders, renewals and cancellations establish a plan’s status. PayPal suggestions use the merchant, amount, currency and spacing between payments. Other messages and readable PDFs are checked on this Mac. Open Billing history to inspect the source emails.")
                 .font(.callout).foregroundStyle(.secondary)
         }.font(.callout)
     }
@@ -191,10 +192,42 @@ struct MailFinderView: View {
                 } else if hasOtherGroups {
                     Text("Account unconfirmed").font(.callout).foregroundStyle(.secondary)
                 }
-                if let event = history.latestEvent {
+                if let play = history.play {
+                    Text(play.status.title).font(.subheadline.weight(.medium))
+                    Text(play.basis).font(.callout).foregroundStyle(.secondary)
+                    if let price = play.amount, let currency = play.currency {
+                        let paid = MoneyFormatting.amount(price, currency: currency)
+                        if let day = play.lastPaidDate {
+                            Text("Last paid \(paid) · \(day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt)))").font(.callout)
+                        } else {
+                            Text("Last paid \(paid)").font(.callout)
+                        }
+                    }
+                    if let cycle = play.cycle { Text(cycle.displayName).font(.callout) }
+                    if let end = play.accessEndDate {
+                        Text("Access ends \(end.formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: .gmt)))").font(.callout)
+                    } else if let next = play.renewalDate {
+                        Text("Next payment \(next.formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: .gmt)))").font(.callout)
+                    }
+                    if let next = play.nextAmount, let currency = play.nextCurrency, play.renewalDate != nil {
+                        Text("Upcoming \(MoneyFormatting.amount(next, currency: currency))\(play.nextCycle.map { " " + $0.perUnitSuffix } ?? "")").font(.callout)
+                    }
+                    if let method = play.paymentMethod { Text(method).font(.callout).foregroundStyle(.secondary) }
+                } else if let paypal = history.paypal {
+                    Text(paypal.status.title).font(.subheadline.weight(.medium))
+                    Text(paypal.basis).font(.callout).foregroundStyle(.secondary)
+                    if let price = paypal.amount, let currency = paypal.currency, let cadence = paypal.recurrence {
+                        Text("\(MoneyFormatting.amount(price, currency: currency)) · \(cadence.displayName)").font(.callout)
+                    }
+                    if let next = paypal.expectedNext {
+                        Text("Next payment estimated around \(next.formatted(date: .abbreviated, time: .omitted))").font(.callout)
+                    }
+                } else if history.isHistoricalMembership && history.latestEvent?.suggestion.event == .ongoing {
+                    Text("Older membership record · confirm it is still active").font(.callout)
+                } else if let event = history.latestEvent {
                     Text(label(event.suggestion.event)).font(.caption).foregroundStyle(.secondary)
                 }
-                if let price = prefill.price, let currency = prefill.currency {
+                if history.play == nil, history.paypal == nil, let price = prefill.price, let currency = prefill.currency {
                     let amount = MoneyFormatting.amount(price, currency: currency)
                     let cadence = prefill.cycle.map { " \($0.perUnitSuffix)" } ?? ""
                     if prefill.reviewLastPayment {
@@ -207,7 +240,7 @@ struct MailFinderView: View {
                         Text(changes == 1 ? "1 price change to review" : "\(changes) price changes to review")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                } else if history.latestEvent?.suggestion.event != .cancelled {
+                } else if history.play == nil && history.paypal == nil && history.latestEvent?.suggestion.event != .cancelled {
                     if let cycle = prefill.cycle {
                         Text(cycle.displayName).font(.callout)
                     }
@@ -253,7 +286,7 @@ struct MailFinderView: View {
                         }
                     }
                 }
-                if history.latestEvent?.suggestion.event != .cancelled {
+                if history.play?.canAdd ?? (history.paypal?.status != .cancelled && history.latestEvent?.suggestion.event != .cancelled) {
                     let reviewTitle = matches.isEmpty && !hasOtherGroups ? "Review and add…" : "Review separate subscription…"
                     Button(finder.phase == .scanning && matches.isEmpty && !hasOtherGroups ? "Review results so far…" : reviewTitle) {
                         MainWindowPresenter.present { openWindow(id: OboloWindow.main) }
@@ -270,11 +303,41 @@ struct MailFinderView: View {
         let item = finding.suggestion
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(finding.plan).font(.subheadline.weight(.medium))
+                if !finding.plan.isEmpty { Text(finding.plan).font(.subheadline.weight(.medium)) }
                 Spacer()
                 Text(item.date, style: .date).font(.caption).foregroundStyle(.secondary)
             }
-            if let facts = finding.facts {
+            if let receipt = finding.playReceipt {
+                let kind = switch receipt.kind {
+                case .payment: "Google Play receipt"
+                case .renewalReminder: "Google Play renewal reminder"
+                case .cancelled: "Google Play cancellation"
+                case .expired: "Google Play access expired"
+                case .suspended: "Google Play subscription suspended"
+                case .billingProblem: "Google Play payment problem"
+                case .introPriceEnding: "Google Play introductory price ending"
+                case .reactivated: "Google Play subscription reactivated"
+                }
+                Text(kind).font(.caption).foregroundStyle(.secondary)
+                if let end = receipt.introEndDate {
+                    Text("Introductory price ends \(end.formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: .gmt)))").font(.callout)
+                }
+                if let price = receipt.amount, let currency = receipt.currency {
+                    let amount = MoneyFormatting.amount(price, currency: currency)
+                    Text(receipt.kind == .payment ? "Paid \(amount)" : "Quoted \(amount)").font(.callout)
+                }
+            } else if let receipt = finding.payPalReceipt {
+                let kind = switch receipt.kind {
+                case .payment: "PayPal payment"
+                case .authorization: "PayPal authorization"
+                case .cancelled: "Authorization cancelled"
+                }
+                if let amount = receipt.amount, let currency = receipt.currency {
+                    Text("\(kind) · \(MoneyFormatting.amount(amount, currency: currency))").font(.callout)
+                } else {
+                    Text(kind).font(.callout)
+                }
+            } else if let facts = finding.facts {
                 Text("Paid \(MoneyFormatting.amount(facts.amountPaid, currency: facts.currency))")
                     .font(.callout)
                 if let previous = facts.previousPlan {

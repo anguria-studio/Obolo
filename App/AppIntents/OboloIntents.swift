@@ -282,6 +282,7 @@ struct OpenUpcomingSubscriptionsIntent: AppIntent {
 
 enum IntentBillingCycle: String, AppEnum {
     case weekly
+    case everyFourWeeks
     case monthly
     case quarterly
     case yearly
@@ -290,6 +291,7 @@ enum IntentBillingCycle: String, AppEnum {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Billing Cycle"
     static let caseDisplayRepresentations: [IntentBillingCycle: DisplayRepresentation] = [
         .weekly: "Weekly",
+        .everyFourWeeks: "Every 4 weeks",
         .monthly: "Monthly",
         .quarterly: "Quarterly",
         .yearly: "Yearly",
@@ -299,6 +301,7 @@ enum IntentBillingCycle: String, AppEnum {
     var billingCycle: BillingCycle {
         switch self {
         case .weekly: .weekly
+        case .everyFourWeeks: .everyFourWeeks
         case .monthly: .monthly
         case .quarterly: .quarterly
         case .yearly: .yearly
