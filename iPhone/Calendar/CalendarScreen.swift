@@ -171,10 +171,14 @@ struct CalendarScreen: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            // Too narrow for all of it, the year goes first.
+            // Too narrow for all of it, as beside Today, it is set smaller; only then does the
+            // year go.
             ViewThatFits(in: .horizontal) {
-                titleButton(withYear: true)
-                titleButton(withYear: false)
+                titleButton(size: 26)
+                titleButton(size: 24)
+                titleButton(size: 22)
+                titleButton(size: 20)
+                titleButton(size: 26, withYear: false)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !pick.isThisMonth {
@@ -195,14 +199,14 @@ struct CalendarScreen: View {
         .padding(.top, -2)
     }
 
-    private func titleButton(withYear: Bool) -> some View {
+    private func titleButton(size: CGFloat, withYear: Bool = true) -> some View {
         let isOpen = monthPanel != nil
         return Button(action: openMonths) {
             HStack(spacing: 8) {
                 ZStack(alignment: .leading) {
-                    Text(title(withYear: withYear))
-                        .font(PhoneDS.font(.sansMedium, 26))
-                        .tracking(-0.26)
+                    Text(title(size: size, withYear: withYear))
+                        .font(PhoneDS.font(.sansMedium, size))
+                        .tracking(-size / 100)
                         .lineLimit(1)
                         .fixedSize()
                         .id(pick.month)
@@ -253,14 +257,14 @@ struct CalendarScreen: View {
         )
     }
 
-    private func title(withYear: Bool) -> AttributedString {
+    private func title(size: CGFloat, withYear: Bool) -> AttributedString {
         let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
         var name = AttributedString(pick.month.formatted(style.month(.wide)))
         name.foregroundColor = PhoneDS.Palette.ink
         guard withYear else { return name }
         var year = AttributedString(" " + pick.month.formatted(style.year()))
         year.foregroundColor = PhoneDS.Palette.inkMuted
-        year.font = PhoneDS.font(.sans, 26)
+        year.font = PhoneDS.font(.sans, size)
         return name + year
     }
 
