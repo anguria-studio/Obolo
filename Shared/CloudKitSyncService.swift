@@ -10,6 +10,11 @@ private enum CloudSyncDevice {
     #else
     static let name = "Mac"
     #endif
+    #if OBOLO_PHONE
+    static let signIn = "Sign in to iCloud in iOS Settings to sync."
+    #else
+    static let signIn = "Sign in to iCloud in System Settings to use sync."
+    #endif
 }
 
 private enum CloudSyncCoding {
@@ -466,6 +471,8 @@ enum CloudKitRecordCodec {
 
     #if OBOLO_SYNC_VALIDATION
     static let zoneName = "OboloValidation38"
+    #elseif OBOLO_PHONE_DEV
+    static let zoneName = "OboloPhoneDev"
     #else
     static let zoneName = "OboloData"
     #endif
@@ -1077,7 +1084,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.FetchChangesOptions {
         var options = context.options
-        #if OBOLO_SYNC_VALIDATION
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         let zoneID = CloudKitRecordCodec.zoneID
         let allowed = state?.accountNeedsApproval != true && options.scope.contains(zoneID)
         options.scope = .zoneIDs(allowed ? [zoneID] : [])
@@ -1098,7 +1105,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         )
         // Keep the first session fetch-only until the reviewed merge is durable.
         configuration.automaticallySync = state.initialMergeCompleted && automaticallySync
-        #if OBOLO_SYNC_VALIDATION
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         configuration.subscriptionID = "\(CloudKitRecordCodec.zoneName)-\(CloudSyncDevice.name)"
         #endif
         let engine = CKSyncEngine(configuration)
@@ -1243,7 +1250,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     private func isMissingFreshValidationZone(_ error: any Error) -> Bool {
-        #if OBOLO_SYNC_VALIDATION
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         guard let state, !state.initialMergeCompleted, !state.zoneCreated,
               state.pendingRemoteRecordIDs?.isEmpty != false,
               let cloudError = error as? CKError else { return false }
@@ -1549,7 +1556,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         case .noAccount:
             await publishStatus(
                 phase: .paused,
-                message: "Sign in to iCloud in System Settings to use sync."
+                message: CloudSyncDevice.signIn
             )
         case .restricted:
             await publishStatus(

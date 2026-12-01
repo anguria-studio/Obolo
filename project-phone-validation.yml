@@ -14,8 +14,8 @@ packages:
 targetTemplates:
   Validation:
     sources:
-      - App/Services/CloudSyncService.swift
-      - App/Services/CloudKitSyncService.swift
+      - Shared/CloudSyncService.swift
+      - Shared/CloudKitSyncService.swift
     dependencies:
       - package: OboloCore
         product: OboloCore
@@ -70,6 +70,9 @@ targets:
       - path: PhoneValidationTests
       - path: App/Services/LogoStore.swift
       - path: App/Services/CalendarLogo.swift
+      - path: Shared/LogoRaster.swift
+      - path: Shared/LogoFetcher.swift
+      - path: App/Services/LogoJudge.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.syncvalidation.tests
