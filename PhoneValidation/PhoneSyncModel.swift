@@ -123,6 +123,11 @@ final class PhoneSyncModel {
         await start?.value
     }
 
+    func appBecameActive() {
+        guard isSyncEnabled, sessionID != nil, !status.requiresAccountApproval else { return }
+        Task { await service.fetchLatest() }
+    }
+
     func approveAccount() async {
         let approval = await storeQueue.enqueue { [self] in
             guard let sessionID, status.requiresAccountApproval else {

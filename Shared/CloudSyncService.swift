@@ -108,8 +108,16 @@ protocol CloudSyncService: Sendable {
     /// first-sync approval fetches the latest remote changes before applying the review.
     func replayRemoteChanges(approving reviewID: UUID?) async
 
+    /// The app came forward, or the device woke: looks once for changes that no notification
+    /// brought. It may be asked at any time, and decides itself whether one is due.
+    func fetchLatest() async
+
     /// Stops network work without deleting local data or the durable sync state.
     func stop() async
+}
+
+extension CloudSyncService {
+    func fetchLatest() async {}
 }
 
 /// Keeps sync disabled without adding optional checks to `AppModel`.

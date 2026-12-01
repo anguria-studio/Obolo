@@ -4,6 +4,7 @@ import UIKit
 @main
 struct OboloPhoneValidationApp: App {
     @UIApplicationDelegateAdaptor(PhoneValidationAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = PhoneSyncModel(
         rootDirectory: URL.applicationSupportDirectory.appending(path: "OboloPhoneValidation", directoryHint: .isDirectory)
     )
@@ -12,6 +13,7 @@ struct OboloPhoneValidationApp: App {
         WindowGroup {
             PhoneValidationView(model: model)
                 .task { await model.load() }
+                .onChange(of: scenePhase) { _, phase in if phase == .active { model.appBecameActive() } }
         }
     }
 }

@@ -451,9 +451,18 @@ struct CloudSyncFetchScope {
     }
 }
 
-// STUB
+/// A fetch when the app comes forward or the device wakes. A missed notification is
+/// otherwise made good only by the next one.
 enum CloudSyncActiveFetch {
-    static func isDue(_ state: CloudSyncStateFile?, last: Date?, now: Date) -> Bool { false }
+    static let interval: TimeInterval = 60
+
+    /// After the first merge, not while the account waits for approval, and at most once a
+    /// minute.
+    static func isDue(_ state: CloudSyncStateFile?, last: Date?, now: Date) -> Bool {
+        guard let state, state.initialMergeCompleted, !state.accountNeedsApproval else { return false }
+        guard let last else { return true }
+        return now.timeIntervalSince(last) >= interval || now < last
+    }
 }
 
 /// One engine in place of another.
@@ -835,6 +844,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     private var firstFetchTask: Task<Void, Never>?
     private var firstFetchError: (any Error)?
     private var isRunning = false
+    private var lastActiveFetch: Date?
     /// Moves when a session starts, stops or changes account: an engine asked for by an
     /// earlier one is not made.
     private var sessionNumber = 0
@@ -934,6 +944,18 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     /// localized sentence.
     static func startFailureMessage(for error: any Error) -> String {
         "Obolo cannot start iCloud sync. \(error.localizedDescription)"
+    }
+
+    /// Silent: what it brings comes as any other event does, and an error of its own says
+    /// nothing that the engine's events don't.
+    func fetchLatest() async {
+        guard isRunning, let syncEngine, CloudSyncActiveFetch.isDue(state, last: lastActiveFetch, now: clock()) else { return }
+        lastActiveFetch = clock()
+        do {
+            try await syncEngine.fetchChanges()
+        } catch {
+            Self.log.notice("Cloud sync did not fetch on becoming active: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func stop() async {

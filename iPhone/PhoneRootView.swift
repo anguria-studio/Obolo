@@ -105,6 +105,7 @@ struct PhoneRootView: View {
             guard phase == .active else { return }
             model.refreshLedger()
             Task { await model.refreshRates() }
+            model.sync?.appBecameActive()
         }
     }
 

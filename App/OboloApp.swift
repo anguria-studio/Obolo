@@ -50,6 +50,7 @@ struct OboloApp: App {
         // reminders and calendar sync are wired here rather than waiting for a scene.
         StatusItemController.shared.install(model: model)
         Self.installServices(model: model)
+        AppDelegate.becameActive = { model.fetchLatestCloudChanges() }
         // Here, not from a window: a login launch may never build one, and quitting
         // from the status item must still write the pending debounced save. Not before
         // the document is read, when the model holds only the seeded template and a

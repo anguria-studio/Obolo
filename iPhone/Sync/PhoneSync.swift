@@ -94,6 +94,13 @@ final class PhoneSync {
         }
     }
 
+    /// The app came forward. Not in the calls' queue: an edit made meanwhile doesn't wait for
+    /// the network.
+    func appBecameActive() {
+        guard isOn, session != nil, !isStarting, !status.requiresAccountApproval, let service else { return }
+        Task { await service.fetchLatest() }
+    }
+
     /// Waits for the calls made so far: for tests.
     func settle() async { await calls.enqueue {}.value }
 

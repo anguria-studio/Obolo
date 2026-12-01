@@ -1376,6 +1376,14 @@ final class AppModel {
         }
     }
 
+    /// The app came forward, or the Mac woke. Not in the sync's task chain: an edit made
+    /// meanwhile does not wait for the network.
+    func fetchLatestCloudChanges() {
+        guard deviceState.cloudSyncEnabled, hasStartedCloudSync, storeRecovery == nil,
+              !cloudSyncStatus.requiresAccountApproval else { return }
+        Task { [cloudSyncService] in await cloudSyncService.fetchLatest() }
+    }
+
     func confirmFirstSync(_ review: FirstSyncReview) async {
         guard deviceState.cloudSyncEnabled, firstSyncReview?.id == review.id else { return }
         await cloudSyncService.replayRemoteChanges(approving: review.id)
