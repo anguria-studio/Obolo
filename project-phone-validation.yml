@@ -71,6 +71,7 @@ targets:
       # Run model tests on the Mac without launching the app or using CloudKit.
       - path: PhoneValidation/PhoneSyncModel.swift
       - path: PhoneValidationTests
+      - path: Shared/SyncTestGuard.swift
       - path: App/Services/LogoStore.swift
       - path: App/Services/CalendarLogo.swift
       - path: Shared/LogoRaster.swift
