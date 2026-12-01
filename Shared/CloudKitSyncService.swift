@@ -441,7 +441,10 @@ struct CloudSyncFetchScope {
     init(asked: CKSyncEngine.FetchChangesOptions.Scope, needsApproval: Bool, isIsolated: Bool) {
         let zoneID = CloudKitRecordCodec.zoneID
         if isIsolated {
-            scope = .zoneIDs(!needsApproval && asked.contains(zoneID) ? [zoneID] : [])
+            // Never an empty one while sync runs: a fetch that read no zone could still move
+            // the database's token past a change in this one. While the account waits for
+            // approval nothing is kept, not even a token, and the next engine starts anew.
+            scope = .zoneIDs(needsApproval ? [] : [zoneID])
         } else {
             scope = needsApproval ? .allExcluding([zoneID]) : asked
         }
