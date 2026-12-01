@@ -32,7 +32,7 @@ struct MailFinderView: View {
                             Text(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)").tag(Optional(account.id))
                         }
                     }
-                    Text("Obolo checks billing subjects among up to 250 inbox messages from the past 13 months. It reads up to 30 matching messages, including text from billing PDFs.")
+                    Text("Obolo checks the past 13 months of mail available in Apple Mail. It looks for billing subjects and reads matching messages and billing PDFs, newest first.")
                     Button("Find subscriptions") { finder.scan() }
                         .buttonStyle(DSPrimaryButtonStyle(height: 34))
                         .disabled(finder.selectedID == nil)
@@ -40,27 +40,43 @@ struct MailFinderView: View {
                 accountSetup
                 Button("Refresh accounts") { finder.connect() }
                 Spacer()
-            case .scanning, .finished:
+            case .scanning, .finished, .stopped, .incomplete:
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(finder.dateRange)
+                    if !finder.mailboxes.isEmpty {
+                        Text(finder.mailboxes.count == 1 ? finder.mailboxes[0].label : "\(finder.mailboxes.count) mailboxes")
+                            .help(finder.mailboxes.map { $0.path.joined(separator: " / ") }.joined(separator: "\n"))
+                    }
+                }.font(.callout).foregroundStyle(.secondary)
                 HStack {
                     if finder.phase == .scanning {
                         ProgressView().controlSize(.small)
-                        Text(finder.total > 0 ? "\(finder.checked) of \(finder.total) billing messages checked" : finder.detail)
+                        Text(finder.detail)
                         Spacer()
                         Button("Stop") { finder.cancel() }
                     } else {
-                        Text(finder.detail).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 5) {
+                            if finder.phase == .finished {
+                                Label("Scan complete · \(finder.suggestionCount)", systemImage: "checkmark.circle")
+                                    .font(.headline)
+                                Text(finder.scanSummary)
+                            } else {
+                                Text(finder.phase == .stopped ? "Scan stopped" : "Scan incomplete").font(.headline)
+                                Text("\(finder.checked) of \(finder.total) billing messages processed")
+                            }
+                        }
                         Spacer()
                         Button("New scan") { finder.connect() }
                     }
                 }
                 if finder.skipped > 0 {
-                    Text("\(finder.skipped) messages couldn’t be analyzed.").foregroundStyle(.secondary)
+                    Text(finder.skipped == 1 ? "1 message couldn’t be analyzed." : "\(finder.skipped) messages couldn’t be analyzed.").foregroundStyle(.secondary)
                 }
                 if finder.suggestions.isEmpty {
                     Spacer()
                     Text(finder.phase == .scanning ? "Suggestions will appear here as they’re found." : "No subscription suggestions from the messages checked.")
                         .frame(maxWidth: .infinity).foregroundStyle(.secondary)
-                    if finder.phase == .finished && finder.total == 0 {
+                    if finder.phase == .finished && finder.subjectCount == 0 {
                         Text("If you just added Gmail, wait for the inbox to sync in Apple Mail, then choose New scan.")
                             .font(.callout).foregroundStyle(.secondary)
                     }

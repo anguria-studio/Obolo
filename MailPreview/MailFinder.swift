@@ -1,20 +1,36 @@
 import Foundation
 import FoundationModels
 import Observation
+import OSLog
 
 @MainActor @Observable
 final class MailFinder {
-    enum Phase { case connect, connecting, choose, scanning, finished }
+    enum Phase { case connect, connecting, choose, scanning, finished, stopped, incomplete }
     var phase: Phase = .connect
     var accounts: [MailAccount] = []
     var selectedID: String?
     var detail = ""
     var error: String?
+    var subjectCount = 0
+    var dateRange = ""
+    var mailboxes: [ScanMailbox] = []
     var checked = 0
     var total = 0
     var skipped = 0
     var suggestions: [MailSuggestion] = []
+    private static let log = Logger(subsystem: "studio.anguria.obolo.mailpreview", category: "MailScan")
     @ObservationIgnored private var work: Task<Void, Never>?
+
+    var scanSummary: String {
+        let subjects = subjectCount == 1 ? "subject" : "subjects"
+        let analyzed = checked - skipped
+        let messages = analyzed == 1 ? "message" : "messages"
+        return "\(subjectCount) \(subjects) checked · \(analyzed) billing \(messages) analyzed"
+    }
+
+    var suggestionCount: String {
+        suggestions.count == 1 ? "1 suggestion" : "\(suggestions.count) suggestions"
+    }
 
     func connect() {
         cancel()
@@ -45,52 +61,93 @@ final class MailFinder {
             error = "Apple’s on-device model is unavailable. Check Apple Intelligence in System Settings and let the model finish downloading, then try again."
             return
         }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let window = MailScanWindow(now: Date(), calendar: calendar)
         suggestions = []
+        subjectCount = 0
+        mailboxes = []
+        dateRange = window.label
         checked = 0
         total = 0
         skipped = 0
         phase = .scanning
-        detail = "Looking for billing messages…"
+        detail = "Finding mailboxes in Apple Mail…"
+        Self.log.notice("Scan started. Range: \(Int(window.start.timeIntervalSince1970)) through \(Int(window.end.timeIntervalSince1970)).")
+        let started = ContinuousClock.now
         work = Task {
             do {
-                let headers = try await MailReader.fetch(["headers", id], as: [MailHeader].self)
-                let candidates = headers.filter { $0.age >= -86400 && $0.age <= 396 * 86400 && $0.isBilling }
-                    .sorted { $0.age < $1.age }.prefix(30)
+                let paths = try await MailReader.fetch(["mailboxes", id], as: [[String]].self)
                 try Task.checkCancellation()
-                total = candidates.count
-                detail = "Reading billing messages on this Mac…"
-                let now = Date()
-                for header in candidates {
-                    try Task.checkCancellation()
-                    do {
-                        let message = try await MailReader.fetch(["message", id, header.id], as: BillingMessage.self)
-                        let items = try await MailAnalysis.analyze(message, date: now.addingTimeInterval(-header.age))
+                mailboxes = ScanMailbox.select(from: paths)
+                guard !mailboxes.isEmpty else { throw FinderError("Apple Mail hasn’t exposed a mailbox to search for this account.") }
+                Self.log.notice("Selected \(self.mailboxes.count) mailboxes.")
+                var selector = BillingCandidate.Selector()
+                for period in window.months {
+                    let month = period.start.formatted(.dateTime.month(.wide).year())
+                    var batch = [BillingCandidate]()
+                    for box in mailboxes {
                         try Task.checkCancellation()
-                        for item in items where !suggestions.contains(where: { $0.id == item.id }) {
-                            suggestions.append(item)
+                        detail = "Checking \(month) in \(box.label)…"
+                        let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
+                        let args = ["headers", id] + bounds + box.path
+                        let headers = try await MailReader.fetch(args, as: [MailHeader].self)
+                        try Task.checkCancellation()
+                        subjectCount += headers.count
+                        let fetched = Date()
+                        batch += headers.filter(\.isBilling).map {
+                            BillingCandidate(header: $0, mailbox: box, date: fetched.addingTimeInterval(-$0.age))
                         }
-                    } catch {
-                        try Task.checkCancellation()
-                        skipped += 1
                     }
-                    checked += 1
+                    let candidates = selector.select(batch)
+                    total += candidates.count
+                    Self.log.notice("Date slice from \(Int(period.start.timeIntervalSince1970)). Cumulative subjects: \(self.subjectCount). New billing matches: \(candidates.count).")
+                    for candidate in candidates {
+                        try Task.checkCancellation()
+                        try await analyze(candidate, accountID: id, month: month)
+                    }
                 }
                 phase = .finished
-                detail = "Checked \(checked) of \(headers.count) inbox messages for subscription evidence."
+                let elapsed = started.duration(to: .now).components.seconds
+                Self.log.notice("Scan complete. Subjects: \(self.subjectCount). Analyzed: \(self.checked - self.skipped). Failed: \(self.skipped). Suggestions: \(self.suggestions.count). Elapsed seconds: \(elapsed).")
             } catch {
                 guard !Task.isCancelled else { return }
+                Self.log.error("Scan incomplete. Subjects checked: \(self.subjectCount). Messages processed: \(self.checked).")
                 self.error = error.localizedDescription
-                phase = .choose
+                phase = .incomplete
             }
         }
+    }
+
+    private func analyze(_ candidate: BillingCandidate, accountID: String, month: String) async throws {
+        let ordinal = checked + 1
+        detail = "Reading billing message \(ordinal) · \(month)…"
+        Self.log.notice("Reading billing message \(ordinal).")
+        do {
+            let args = ["message", accountID, candidate.header.id] + candidate.mailbox.path
+            let message = try await MailReader.fetch(args, as: BillingMessage.self)
+            try Task.checkCancellation()
+            detail = "Analyzing billing message \(ordinal) · \(month)…"
+            Self.log.notice("Analyzing billing message \(ordinal).")
+            let items = try await MailAnalysis.analyze(message, date: candidate.date)
+            try Task.checkCancellation()
+            for item in items where !suggestions.contains(where: { $0.id == item.id }) {
+                suggestions.append(item)
+            }
+        } catch {
+            try Task.checkCancellation()
+            skipped += 1
+            Self.log.error("Billing message \(ordinal) could not be processed.")
+        }
+        checked += 1
     }
 
     func cancel() {
         work?.cancel()
         work = nil
         if phase == .scanning {
-            phase = .finished
-            detail = "Stopped after \(checked) of \(total) billing messages."
+            phase = .stopped
+            Self.log.notice("Scan stopped. Processed: \(self.checked) of \(self.total).")
         } else if phase == .connecting {
             phase = .connect
         }

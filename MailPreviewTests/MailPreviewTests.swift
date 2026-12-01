@@ -25,6 +25,60 @@ struct MailPreviewTests {
         #expect(String(decoding: reply, as: UTF8.self) == "accounts/\(ProcessInfo.processInfo.processIdentifier)")
     }
 
+    @Test @MainActor func completedScanDistinguishesSubjectsFromAnalyzedMessages() {
+        let finder = MailFinder()
+        finder.subjectCount = 31
+        finder.checked = 2
+        #expect(finder.scanSummary == "31 subjects checked · 2 billing messages analyzed")
+        finder.skipped = 1
+        #expect(finder.scanSummary == "31 subjects checked · 1 billing message analyzed")
+        finder.phase = .scanning
+        finder.cancel()
+        #expect(finder.phase == .stopped)
+    }
+
+    @Test func thirteenCalendarMonthsAreCoveredOnceAcrossDSTAndLeapDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Paris"))
+        for (year, month, day, firstYear, firstMonth, firstDay) in [
+            (2026, 12, 1, 2025, 11, 1), (2025, 3, 31, 2024, 2, 29)
+        ] {
+            let now = try #require(calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12)))
+            let expected = try #require(calendar.date(from: DateComponents(year: firstYear, month: firstMonth, day: firstDay)))
+            let window = MailScanWindow(now: now, calendar: calendar)
+            #expect(window.start == expected)
+            #expect(window.months.last?.start == expected)
+            #expect(window.months.first?.end == now.addingTimeInterval(1))
+            for (newer, older) in zip(window.months, window.months.dropFirst()) {
+                #expect(older.end == newer.start)
+            }
+        }
+    }
+
+    @Test func allMailIncludesArchivesAndFallbackAvoidsSpecialFolders() {
+        let inbox = ["INBOX"]
+        let archive = ["[Gmail]", "Tutti i messaggi"]
+        #expect(ScanMailbox.select(from: [inbox, ["[Gmail]"], archive, ["[Gmail]", "Spam"]]).map(\.path) == [archive])
+        #expect(ScanMailbox.select(from: [inbox, ["[Gmail]"], ["Archive"], ["Receipts"], ["Trash"], ["Trash", "2024"]]).map(\.path) == [inbox, ["Archive"], ["Receipts"]])
+    }
+
+    @Test func allMatchingSubjectsAreEligibleIncludingOlderReceiptsAndLabelCopies() {
+        let inbox = ScanMailbox(path: ["INBOX"])
+        let folder = ScanMailbox(path: ["Receipts"])
+        let now = Date()
+        let rows = (0..<320).map { i in
+            BillingCandidate(header: MailHeader(id: String(i), subject: i >= 250 ? "Receipt" : "Hello",
+                identity: "message-\(i)", age: Double(i)), mailbox: inbox, date: now.addingTimeInterval(-Double(i)))
+        }
+        var selector = BillingCandidate.Selector()
+        let found = selector.select(rows)
+        #expect(found.count == 70)
+        #expect(found.first?.header.id == "250")
+        #expect(found.last?.header.id == "319")
+        let copies = found.map { BillingCandidate(header: $0.header, mailbox: folder, date: $0.date) }
+        #expect(selector.select(copies).isEmpty)
+    }
+
     @Test func evidenceAndPrefill() {
         #expect(!MailAnalysis.supportsBilling("Invoice paid. Total €24."))
         #expect(MailAnalysis.supportsBilling("Your subscription renews on Friday."))

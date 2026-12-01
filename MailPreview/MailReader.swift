@@ -11,6 +11,7 @@ struct MailAccount: Decodable, Hashable, Identifiable {
 struct MailHeader: Decodable, Identifiable {
     let id: String
     let subject: String
+    let identity: String
     let age: Double
 
     var isBilling: Bool {
@@ -67,6 +68,8 @@ enum MailReader {
             FinderError("macOS denied Mail access. In System Settings → Privacy & Security → Automation, allow Obolo Mail Preview to access Mail, then try again.")
         case -10004:
             FinderError("Mail rejected the preview’s account request (−10004). The app’s Mail integration needs attention. Changing your Automation setting won’t fix this error.")
+        case -27010:
+            FinderError("Apple Mail’s message list changed while it was syncing. Let Mail finish syncing, then start a new scan.")
         case -1712:
             FinderError("Mail took too long to respond. Finish any setup in Apple Mail, then try again.")
         case -1728:
