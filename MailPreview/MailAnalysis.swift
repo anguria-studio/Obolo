@@ -72,7 +72,16 @@ enum MailAnalysis {
         // Signed receipt and payment links have no place in a quote or a prefilled website.
         let visibleText = text.replacingOccurrences(of: #"(?i)\(?https?://[^\s<>)]*\)?"#, with: "", options: .regularExpression)
         let cleaned = BillingMessage(subject: message.subject, sender: message.sender, body: visibleText, source: "")
-        let facts = MailReceiptFacts.extract(in: visibleText, subject: message.subject, sender: message.sender, date: date)
+        let sections = (message.receiptSections ?? [message.body]) + documents
+        func receipt(for plan: String? = nil) -> ReceiptSelection {
+            let candidates = sections.compactMap { section in
+                MailReceiptFacts.extract(in: section, subject: message.subject, sender: message.sender,
+                                         date: date, expectedName: plan)
+            }
+            return ReceiptSelection(candidates)
+        }
+        let selection = receipt()
+        let facts = selection.facts
         let account = labeledIdentifier(#"(?:customer|account)[ \t]+(?:id|number)"#, in: visibleText)
         let workspace = labeledIdentifier(#"(?:workspace|organisation|organization)[ \t]+(?:id|number)"#, in: visibleText)
         let subscription = labeledIdentifier(#"subscription[ \t]+(?:id|number)"#, in: visibleText)
@@ -100,11 +109,51 @@ enum MailAnalysis {
         let items = try await analyze(cleaned, date: date)
         return items.map { item in
             let matchingFacts = facts.flatMap { $0.name.caseInsensitiveCompare(item.name) == .orderedSame ? $0 : nil }
-            let modelReceipt = item.event == .ongoing && items.count == 1 ?
-                MailReceiptFacts.extract(in: visibleText, subject: message.subject, sender: message.sender,
-                                         date: date, expectedName: item.name) : nil
-            let verifiedReceipt = modelReceipt.flatMap { $0.name.caseInsensitiveCompare(item.name) == .orderedSame ? $0 : nil }
+            let modelReceipt = matchingFacts == nil && item.event == .ongoing && items.count == 1 ?
+                receipt(for: item.name) : selection
+            if selection.conflicts || modelReceipt.conflicts {
+                var unpriced = item
+                unpriced.canPrefillPrice = false
+                unpriced.priceQuote = nil
+                unpriced.paidQuote = nil
+                return finding(unpriced, facts: nil)
+            }
+            let verifiedReceipt = modelReceipt.facts.flatMap { $0.name.caseInsensitiveCompare(item.name) == .orderedSame ? $0 : nil }
             return finding(item, facts: matchingFacts ?? verifiedReceipt)
+        }
+    }
+
+    /// MIME alternatives and attached invoices can repeat the same transaction in
+    /// different layouts. Keep each table intact and compare its extracted facts.
+    private struct ReceiptSelection {
+        var facts: MailReceiptFacts?
+        var conflicts = false
+
+        init(_ copies: [MailReceiptFacts]) {
+            guard let first = copies.first else { return }
+            guard copies.allSatisfy({ $0.name.caseInsensitiveCompare(first.name) == .orderedSame &&
+                $0.amountPaid == first.amountPaid && $0.currency == first.currency }),
+                Set(copies.compactMap(\.periodStart)).count <= 1,
+                Set(copies.compactMap(\.periodEnd)).count <= 1,
+                Set(copies.compactMap(\.cycle)).count <= 1,
+                Set(copies.compactMap(\.planLineAmount)).count <= 1,
+                Set(copies.compactMap(\.workspaceIdentifier)).count <= 1 else {
+                conflicts = true
+                return
+            }
+            // A more detailed copy can disclose a credit or a second billed item.
+            let adjusted = copies.filter(\.isAdjusted)
+            if !adjusted.isEmpty {
+                facts = adjusted.first { $0.previousPlan != nil && $0.periodStart != nil } ?? adjusted[0]
+            } else if let mixed = copies.first(where: \.hasAdditionalItems) {
+                facts = mixed
+            } else {
+                facts = copies.first { $0.recurringPrice != nil && $0.periodStart != nil }
+                    ?? copies.first { $0.recurringPrice != nil }
+                    ?? copies.first { $0.observedPeriodicLineAmount != nil }
+                    ?? copies.first { $0.isSubscriptionReceipt && $0.cycle != nil }
+                    ?? copies.first { $0.isSubscriptionReceipt } ?? first
+            }
         }
     }
 

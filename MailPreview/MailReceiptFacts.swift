@@ -17,6 +17,7 @@ struct MailReceiptFacts {
     let isSubscriptionReceipt: Bool
     var planLineAmount: Decimal? = nil
     var observedPeriodicLineAmount: Decimal? = nil
+    var hasAdditionalItems = false
 
     struct RecurringQuote {
         let price: Decimal
@@ -256,7 +257,7 @@ struct MailReceiptFacts {
                                 recurringPrice: included ? paid.money.amount : nil, previousPlan: previous,
                                 isAdjusted: isAdjusted, isSubscriptionReceipt: subscription,
                                 planLineAmount: subscription && paid.money.currency != "$" ? positiveLine?.amount : nil,
-                                observedPeriodicLineAmount: observed)
+                                observedPeriodicLineAmount: observed, hasAdditionalItems: hasAdditionalItems)
     }
 
     private static func receiptLines(in body: String, expectedName: String?) -> [String] {
@@ -287,9 +288,10 @@ struct MailReceiptFacts {
         return text.isEmpty || firstMatch(#"(?i)^(?:plan\b|subscription\b|[-–— (]|qty\b|quantity\b|monthly\b|annual(?:ly)?\b|yearly\b|weekly\b|per\s|[$€£]|(?:USD|EUR|GBP|CAD|AUD|NZD|CHF)\s|(?:US|CA|A|NZ)\$|\d)"#, in: text) != nil
     }
 
+    private static let standaloneAmount = #"(?:(?:USD|EUR|GBP|CAD|AUD|NZD|CHF|US|CA|A|NZ)\s*)?[$€£0-9][0-9 .,−$€£-]*?(?:\s*(?:USD|EUR|GBP|CAD|AUD|NZD|CHF))?"#
+
     private static func isStandaloneAmount(_ text: String) -> Bool {
-        let pattern = #"(?i)^[−-]?(?:(?:USD|EUR|GBP|CAD|AUD|NZD|CHF|US|CA|A|NZ)\s*)?[$€£0-9][0-9 .,−$€£-]*?(?:\s*(?:USD|EUR|GBP|CAD|AUD|NZD|CHF))?$"#
-        return firstMatch(pattern, in: text) != nil && !amounts(in: text).isEmpty
+        firstMatch(#"(?i)^[−-]?\#(standaloneAmount)$"#, in: text) != nil && !amounts(in: text).isEmpty
     }
 
     private static func repeatedPayments(in lines: [String], paid: Money, declaredCurrency: String?) -> Set<Int> {
@@ -298,6 +300,7 @@ struct MailReceiptFacts {
         let month = #"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"#
         let date = #"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4}|(?:\d{1,2} \#(month)|\#(month) \d{1,2})(?:,? \d{4})?)\b"#
         let item = #"(?i)\b(?:qty|quantity|unit price|subtotal|shipping|add[ -]on|fee)\b"#
+        let merchantHeader = #"(?i)^receipt from [\p{L}\p{N}][\p{L}\p{M}\p{N} .,&’'()/-]{0,100}? (\#(standaloneAmount)) paid(?: on)? \#(date)"#
         let datedPayments = Set(lines.indices.filter { index in
             let line = lines[index]
             return firstMatch(marker, in: line) != nil && firstMatch("(?i)" + date, in: line) != nil &&
@@ -307,6 +310,12 @@ struct MailReceiptFacts {
             let line = lines[index]
             guard singleAmount(in: line, declaredCurrency: declaredCurrency) == paid else { return false }
             if datedPayments.contains(index) { return true }
+            if let header = firstMatch(merchantHeader, in: line),
+               isStandaloneAmount(header[1]), singleAmount(in: header[1], declaredCurrency: declaredCurrency) == paid,
+               amounts(in: line).count == 1, firstMatch(item, in: line) == nil,
+               firstMatch(nonRecurring, in: line) == nil, firstMatch(adjustment, in: line) == nil {
+                return true
+            }
             if let paidWord = line.range(of: #"(?i)\bpaid\b"#, options: .regularExpression),
                isStandaloneAmount(String(line[..<paidWord.lowerBound]).trimmingCharacters(in: .whitespaces)) {
                 return true

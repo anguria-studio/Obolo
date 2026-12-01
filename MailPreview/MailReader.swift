@@ -25,6 +25,8 @@ struct BillingMessage: Decodable, Sendable {
     let sender: String
     let body: String
     let source: String
+    // Gmail supplies its MIME sections separately. Apple Mail supplies the body and source.
+    var receiptSections: [String]? = nil
 }
 
 actor MailReader {

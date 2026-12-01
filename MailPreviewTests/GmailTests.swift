@@ -35,6 +35,26 @@ private final class FixtureGmail: URLProtocol, @unchecked Sendable {
             let pdf = try! MailPreviewTests.sampleInvoicePDF()
             let encoded = pdf.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             fixture = "{\"data\":\"\(encoded)\"}"
+        case ("multipartreceipt", _):
+            let receipt = """
+            Receipt from Example Studio €12.00 Paid November 4, 2026
+            Nov 4–Dec 4, 2026
+            Fieldnotes subscription Qty 1 €10.00
+            Subtotal €10.00
+            VAT (20%) €2.00
+            Total €12.00
+            Amount paid €12.00
+            """
+            let plain = Data(receipt.utf8).base64EncodedString()
+            let html = Data(("<p>" + receipt.replacingOccurrences(of: "\n", with: "</p><p>") + "</p>").utf8).base64EncodedString()
+            let pdf = try! MailPreviewTests.sampleInvoicePDF("VAT")
+            fixture = """
+            {"internalDate":"1793793600000","payload":{"mimeType":"multipart/mixed","parts":[
+              {"mimeType":"multipart/alternative","parts":[
+                {"mimeType":"text/plain","body":{"data":"\(plain)"}},
+                {"mimeType":"text/html","body":{"data":"\(html)"}}]},
+              {"mimeType":"application/pdf","filename":"invoice.pdf","body":{"data":"\(pdf.base64EncodedString())"}}]}}
+            """
         case ("alternative", _):
             let plain = Data("Read your purchase details online.".utf8).base64EncodedString()
             let html = Data("<p>Claude Pro</p><p>Amount paid $20.00</p>".utf8).base64EncodedString()
@@ -130,6 +150,25 @@ struct GmailTests {
     @Test func gmailReadsTheTextOfAnAttachedInvoice() async throws {
         let (message, _) = try await reader().message("pdfmessage")
         #expect(message.body.contains("Monthly renewal"))
+    }
+
+    @Test func receiptCopiesWithAPartialPDFKeepOneRecurringPrice() async throws {
+        let (message, date) = try await reader().message("multipartreceipt")
+        #expect(message.receiptSections?.count == 3)
+        func finding(_ message: BillingMessage) async throws -> MailFinding {
+            let items = try await MailAnalysis.findings(in: message, date: date, messageID: "receipt")
+            #expect(items.count == 1)
+            return try #require(items.first)
+        }
+        let regular = try await finding(message)
+        #expect(regular.facts?.recurringPrice == 12 && regular.facts?.cycle == .monthly)
+        #expect(MailProductHistory.group([regular]).first?.prefill.price == 12)
+
+        var credited = message
+        let original = try #require(message.receiptSections?.first)
+        credited.receiptSections?.append(original + "\nCredit applied −€1.00")
+        let adjusted = try await finding(credited)
+        #expect(adjusted.facts?.isAdjusted == true && adjusted.facts?.recurringPrice == nil)
     }
 
     @Test @MainActor func gmailScanFollowsPageTokensDeduplicatesAndSurvivesRemovedMessages() async throws {

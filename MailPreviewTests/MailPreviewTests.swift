@@ -157,13 +157,13 @@ struct MailPreviewTests {
         #expect(event.event == .cancelled && event.prefill.price == nil)
     }
 
-    static func sampleInvoicePDF() throws -> Data {
+    static func sampleInvoicePDF(_ content: String = "Monthly renewal") throws -> Data {
         let pdf = NSMutableData()
         let consumer = try #require(CGDataConsumer(data: pdf as CFMutableData))
         var bounds = CGRect(x: 0, y: 0, width: 300, height: 100)
         let context = try #require(CGContext(consumer: consumer, mediaBox: &bounds, nil))
         context.beginPDFPage(nil)
-        let text = NSAttributedString(string: "Monthly renewal", attributes: [.font: NSFont.systemFont(ofSize: 14)])
+        let text = NSAttributedString(string: content, attributes: [.font: NSFont.systemFont(ofSize: 14)])
         context.textPosition = CGPoint(x: 20, y: 40)
         CTLineDraw(CTLineCreateWithAttributedString(text), context)
         context.endPDFPage()

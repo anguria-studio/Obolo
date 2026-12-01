@@ -82,19 +82,25 @@ struct GmailReader: Sendable {
         let raw: Message = try await get(["messages", id], ["format": "full"])
         guard let milliseconds = Double(raw.internalDate) else { throw FinderError("Gmail returned a message without its date.") }
         var pdfCount = 0
-        let text = try await content(of: raw.payload, messageID: id, pdfCount: &pdfCount)
+        var receiptSections = [String]()
+        let text = try await content(of: raw.payload, messageID: id, pdfCount: &pdfCount, receiptSections: &receiptSections)
         return (BillingMessage(subject: raw.payload.header("Subject"), sender: raw.payload.header("From"),
-                               body: text, source: ""), Date(timeIntervalSince1970: milliseconds / 1000))
+                               body: text, source: "", receiptSections: receiptSections),
+                Date(timeIntervalSince1970: milliseconds / 1000))
     }
 
-    private func content(of part: Payload, messageID: String, pdfCount: inout Int) async throws -> String {
+    private func content(
+        of part: Payload, messageID: String, pdfCount: inout Int, receiptSections: inout [String]
+    ) async throws -> String {
         try Task.checkCancellation()
         let type = part.mimeType.lowercased()
         if let parts = part.parts, type.hasPrefix("multipart/") {
             if type == "multipart/alternative" {
                 var preferred = ""
                 for child in parts.sorted(by: { ($0.mimeType == "text/plain" ? 0 : 1) < ($1.mimeType == "text/plain" ? 0 : 1) }) {
-                    let text = try await content(of: child, messageID: messageID, pdfCount: &pdfCount)
+                    let text = try await content(
+                        of: child, messageID: messageID, pdfCount: &pdfCount, receiptSections: &receiptSections
+                    )
                     if preferred.isEmpty {
                         preferred = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     } else {
@@ -109,7 +115,9 @@ struct GmailReader: Sendable {
             }
             var sections = [String]()
             for child in parts {
-                let text = try await content(of: child, messageID: messageID, pdfCount: &pdfCount)
+                let text = try await content(
+                    of: child, messageID: messageID, pdfCount: &pdfCount, receiptSections: &receiptSections
+                )
                 if !text.isEmpty { sections.append(text) }
             }
             return sections.joined(separator: "\n")
@@ -127,11 +135,19 @@ struct GmailReader: Sendable {
             encoded = item.data
         } else { return "" }
         guard let encoded, let bytes = Self.base64URL(encoded) else { return "" }
+        let text: String
         if isPDF {
             pdfCount += 1
-            return MailReader.pdfText(bytes) ?? ""
+            text = MailReader.pdfText(bytes) ?? ""
+        } else {
+            text = Self.messageText(bytes, contentType: part.header("Content-Type"), isHTML: type == "text/html")
         }
-        let declared = part.header("Content-Type").split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        if !text.isEmpty { receiptSections.append(text) }
+        return text
+    }
+
+    private static func messageText(_ bytes: Data, contentType: String, isHTML: Bool) -> String {
+        let declared = contentType.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
         let charset = declared.first { $0.lowercased().hasPrefix("charset=") }.map {
             String($0.dropFirst(8)).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
         }
@@ -139,7 +155,7 @@ struct GmailReader: Sendable {
         let encoding = cf == kCFStringEncodingInvalidId ? String.Encoding.utf8 :
             String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
         let string = String(data: bytes, encoding: encoding) ?? String(decoding: bytes, as: UTF8.self)
-        guard type == "text/html" else { return string }
+        guard isHTML else { return string }
         // Render text only. Email markup is never loaded in a browser or web view.
         return string.replacingOccurrences(of: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)</?(?:br|div|p|tr|li|h[1-6])\b[^>]*>"#, with: "\n", options: .regularExpression)
