@@ -2,23 +2,30 @@ import OboloCore
 import SwiftUI
 
 extension IsoScene {
-    /// The Mac's dark colours on the phone.
+    /// The Mac's colours on the phone.
     static let phonePaint: Paint = {
         let outline = PhoneDS.Palette.lineStrong, divider = PhoneDS.Palette.line, ink = PhoneDS.Palette.ink
-        let stripe = Color(hex: 0x77777D), toComeEdge = Color(hex: 0x3A3A3E)
+        let stripe = PhoneDS.Palette.stripe, toComeEdge = PhoneDS.Palette.toComeEdge
         return Paint(
             outline: outline, divider: divider,
-            floorTile: Color(hex: 0x232325), frameEdge: Color(hex: 0x2F2F31), label: Color(hex: 0x6B6B70),
+            floorTile: PhoneDS.Palette.floorTile, frameEdge: PhoneDS.Palette.frameEdge, label: PhoneDS.Palette.historyLabel,
             labelFont: PhoneDS.font(.mono, 9),
             look: { style, isLit, nextOpacity in
                 switch style {
                 case .paid:
                     isLit
-                        ? Look(top: Color(hex: 0xF2F2F0), left: Color(hex: 0xA9A9A6), right: Color(hex: 0xCFCFCC), edge: .white, edgeWidth: 0.6)
-                        : Look(top: Color(hex: 0x5C5C61), left: Color(hex: 0x2C2C2F), right: Color(hex: 0x3E3E42), edge: Color(hex: 0x808086), edgeWidth: 0.6)
+                        ? Look(
+                            top: PhoneDS.Palette.litTop, left: PhoneDS.Palette.litLeft, right: PhoneDS.Palette.litRight,
+                            edge: PhoneDS.Palette.litEdge, edgeWidth: 0.6
+                        )
+                        : Look(
+                            top: PhoneDS.Palette.paidTop, left: PhoneDS.Palette.paidLeft, right: PhoneDS.Palette.paidRight,
+                            edge: PhoneDS.Palette.paidEdge, edgeWidth: 0.6
+                        )
                 case .next:
                     Look(
-                        top: Color(hex: 0xF2703A), left: Color(hex: 0x8F4322), right: Color(hex: 0xB8552C), edge: Color(hex: 0xFFA47C),
+                        top: PhoneDS.Palette.nextTop, left: PhoneDS.Palette.nextLeft, right: PhoneDS.Palette.nextRight,
+                        edge: PhoneDS.Palette.nextEdge,
                         edgeWidth: isLit ? 0.8 : 0.6, opacity: isLit ? 1 : nextOpacity
                     )
                 case .toCome:
@@ -144,15 +151,15 @@ private struct DetailLegendKey: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(Color(hex: 0x5C5C61)).frame(width: 8, height: 8)
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(PhoneDS.Palette.paidSwatch).frame(width: 8, height: 8)
             Text("Paid")
             if hasToCome {
                 Canvas { context, size in
                     let frame = CGRect(origin: .zero, size: size)
                     var stripes = context
                     stripes.clip(to: RoundedRectangle(cornerRadius: 2).path(in: frame))
-                    stripes.stroke(IsoScene.stripes(in: frame, pitch: 3, rising: false), with: .color(Color(hex: 0x77777D)), lineWidth: 1)
-                    context.stroke(RoundedRectangle(cornerRadius: 2).path(in: frame.insetBy(dx: 0.5, dy: 0.5)), with: .color(Color(hex: 0x3A3A3E)), lineWidth: 1)
+                    stripes.stroke(IsoScene.stripes(in: frame, pitch: 3, rising: false), with: .color(PhoneDS.Palette.stripe), lineWidth: 1)
+                    context.stroke(RoundedRectangle(cornerRadius: 2).path(in: frame.insetBy(dx: 0.5, dy: 0.5)), with: .color(PhoneDS.Palette.toComeEdge), lineWidth: 1)
                 }
                 .frame(width: 8, height: 8)
                 .padding(.leading, 4)
