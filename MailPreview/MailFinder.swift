@@ -8,7 +8,10 @@ final class MailFinder {
     enum Phase { case connect, connecting, choose, scanning, finished, stopped, incomplete }
     var phase: Phase = .connect
     var accounts: [MailAccount] = []
-    var selectedID: String?
+    private(set) var selectedID: String?
+    var checkingFolders = false
+    var unavailableFolders = 0
+    @ObservationIgnored private var reader = MailReader()
     var detail = ""
     var error: String?
     var subjectCount = 0
@@ -36,15 +39,18 @@ final class MailFinder {
         cancel()
         accounts = []
         selectedID = nil
+        checkingFolders = false
+        mailboxes = []
+        unavailableFolders = 0
         error = nil
         phase = .connecting
         work = Task {
             do {
-                let found = try await MailReader.fetch(["accounts"], as: [MailAccount].self)
+                let found = try await reader.fetch(["accounts"], as: [MailAccount].self)
                 try Task.checkCancellation()
                 accounts = found
-                selectedID = found.count == 1 ? found.first?.id : nil
                 phase = .choose
+                if found.count == 1 { chooseAccount(found[0].id) }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.error = error.localizedDescription
@@ -53,8 +59,40 @@ final class MailFinder {
         }
     }
 
+    func chooseAccount(_ id: String?) {
+        work?.cancel()
+        reader = MailReader()
+        let currentReader = reader
+        selectedID = id
+        mailboxes = []
+        unavailableFolders = 0
+        error = nil
+        checkingFolders = id != nil
+        guard let id else { return }
+        work = Task {
+            do {
+                let catalog = try await currentReader.fetch(["mailboxes", id], as: MailboxCatalog.self)
+                let selected = ScanMailbox.select(from: catalog.folders)
+                guard !selected.isEmpty else { throw FinderError("Apple Mail hasn’t exposed a searchable folder for this account yet.") }
+                // Validate the same references that will be used to read messages.
+                // This asks only for folder names and never starts the scan.
+                let names = try await currentReader.fetch(["checkFolders", id] + selected.map { String($0.handle) }, as: [String].self)
+                guard names == selected.map(\.label) else { throw FinderError("The folders changed in Apple Mail. Refresh the folder list.") }
+                try Task.checkCancellation()
+                unavailableFolders = catalog.unavailable
+                mailboxes = selected
+                Self.log.notice("Folder check complete. Available: \(catalog.folders.count). Selected: \(selected.count). Unavailable branches: \(catalog.unavailable).")
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+                Self.log.error("Folder check failed before message access.")
+            }
+            checkingFolders = false
+        }
+    }
+
     func scan() {
-        guard let id = selectedID else { return }
+        guard let id = selectedID, !checkingFolders, !mailboxes.isEmpty else { return }
         cancel()
         error = nil
         guard case .available = SystemLanguageModel.default.availability else {
@@ -66,22 +104,16 @@ final class MailFinder {
         let window = MailScanWindow(now: Date(), calendar: calendar)
         suggestions = []
         subjectCount = 0
-        mailboxes = []
         dateRange = window.label
         checked = 0
         total = 0
         skipped = 0
         phase = .scanning
-        detail = "Finding mailboxes in Apple Mail…"
+        detail = "Checking billing subjects…"
         Self.log.notice("Scan started. Range: \(Int(window.start.timeIntervalSince1970)) through \(Int(window.end.timeIntervalSince1970)).")
         let started = ContinuousClock.now
         work = Task {
             do {
-                let paths = try await MailReader.fetch(["mailboxes", id], as: [[String]].self)
-                try Task.checkCancellation()
-                mailboxes = ScanMailbox.select(from: paths)
-                guard !mailboxes.isEmpty else { throw FinderError("Apple Mail hasn’t exposed a mailbox to search for this account.") }
-                Self.log.notice("Selected \(self.mailboxes.count) mailboxes.")
                 var selector = BillingCandidate.Selector()
                 for period in window.months {
                     let month = period.start.formatted(.dateTime.month(.wide).year())
@@ -90,8 +122,8 @@ final class MailFinder {
                         try Task.checkCancellation()
                         detail = "Checking \(month) in \(box.label)…"
                         let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
-                        let args = ["headers", id] + bounds + box.path
-                        let headers = try await MailReader.fetch(args, as: [MailHeader].self)
+                        let args = ["headers", id] + bounds + [String(box.handle)]
+                        let headers = try await reader.fetch(args, as: [MailHeader].self)
                         try Task.checkCancellation()
                         subjectCount += headers.count
                         let fetched = Date()
@@ -124,8 +156,8 @@ final class MailFinder {
         detail = "Reading billing message \(ordinal) · \(month)…"
         Self.log.notice("Reading billing message \(ordinal).")
         do {
-            let args = ["message", accountID, candidate.header.id] + candidate.mailbox.path
-            let message = try await MailReader.fetch(args, as: BillingMessage.self)
+            let args = ["message", accountID, candidate.header.id, String(candidate.mailbox.handle)]
+            let message = try await reader.fetch(args, as: BillingMessage.self)
             try Task.checkCancellation()
             detail = "Analyzing billing message \(ordinal) · \(month)…"
             Self.log.notice("Analyzing billing message \(ordinal).")
@@ -156,6 +188,9 @@ final class MailFinder {
     func disconnect() {
         cancel()
         phase = .connect
+        reader = MailReader()
+        checkingFolders = false
+        mailboxes = []
         accounts = []
         selectedID = nil
         suggestions = []

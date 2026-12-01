@@ -27,42 +27,45 @@ struct BillingMessage: Decodable, Sendable {
     let source: String
 }
 
-enum MailReader {
+actor MailReader {
     private struct Failure: Decodable { let failure: Int }
+    private let scriptURL: URL?
+    private var loaded: OSAScript?
 
-    static func fetch<T: Decodable & Sendable>(_ args: [String], as: T.Type) async throws -> T {
-        guard let script = Bundle.main.url(forResource: "MailAccess", withExtension: "scpt") else {
-            throw FinderError("The Mail reader is missing from this build.")
-        }
-        let result = try await Task.detached(priority: .userInitiated) {
-            let data = try execute(script: script, arguments: args)
-            if let error = try? JSONDecoder().decode(Failure.self, from: data) {
-                throw mailError(error.failure)
-            }
-            return try JSONDecoder().decode(T.self, from: data)
-        }.value
-        try Task.checkCancellation()
-        return result
+    init(scriptURL: URL? = Bundle.main.url(forResource: "MailAccess", withExtension: "scpt")) {
+        self.scriptURL = scriptURL
     }
 
-    // Mail checks the sending process's entitlements in addition to the user's Automation grant.
-    // Run the bundled script inside the signed app, with one language instance per invocation.
-    static func execute(script url: URL, arguments: [String]) throws -> Data {
-        guard let language = OSALanguage(forName: "AppleScript") else {
-            throw FinderError("The AppleScript language is unavailable on this Mac.")
+    func fetch<T: Decodable & Sendable>(_ args: [String], as: T.Type) throws -> T {
+        try Task.checkCancellation()
+        let data = try execute(args)
+        try Task.checkCancellation()
+        if let failure = try? JSONDecoder().decode(Failure.self, from: data) {
+            throw Self.mailError(failure.failure, operation: args.first)
         }
-        let instance = OSALanguageInstance(language: language)
-        let script = try OSAScript(contentsOf: url, languageInstance: instance, using: [])
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    // One serialized script instance retains folder references from discovery through
+    // analysis and sends events under the signed application's Automation permission.
+    func execute(_ arguments: [String]) throws -> Data {
+        guard let scriptURL else { throw FinderError("The Mail reader is missing from this build.") }
+        if loaded == nil {
+            guard let language = OSALanguage(forName: "AppleScript") else {
+                throw FinderError("The AppleScript language is unavailable on this Mac.")
+            }
+            loaded = try OSAScript(contentsOf: scriptURL, languageInstance: OSALanguageInstance(language: language), using: [])
+        }
         var failure: NSDictionary?
-        guard let reply = script.executeHandler(withName: "readmail", arguments: [arguments], error: &failure),
+        guard let reply = loaded?.executeHandler(withName: "readmail", arguments: [arguments], error: &failure),
               let text = reply.stringValue else {
             let code = (failure?[OSAScriptErrorNumberKey] as? NSNumber)?.intValue
-            throw mailError(code)
+            throw Self.mailError(code, operation: arguments.first)
         }
         return Data(text.utf8)
     }
 
-    private static func mailError(_ code: Int?) -> FinderError {
+    private static func mailError(_ code: Int?, operation: String?) -> FinderError {
         switch code {
         case -1743:
             FinderError("macOS denied Mail access. In System Settings → Privacy & Security → Automation, allow Obolo Mail Preview to access Mail, then try again.")
@@ -72,8 +75,10 @@ enum MailReader {
             FinderError("Apple Mail’s message list changed while it was syncing. Let Mail finish syncing, then start a new scan.")
         case -1712:
             FinderError("Mail took too long to respond. Finish any setup in Apple Mail, then try again.")
-        case -1728:
-            FinderError("The account, inbox, or message is unavailable. Check that the account is enabled in Apple Mail.")
+        case -1728 where operation == "mailboxes" || operation == "checkFolders":
+            FinderError("Apple Mail couldn’t open the folder list for this account (−1728). Refresh the folder list to try again.")
+        case -1728, -27011:
+            FinderError("Apple Mail could no longer locate this folder or message. Refresh the folder list and try again.")
         case let code?:
             FinderError("Apple Mail returned error \(code). Open Mail and try again.")
         case nil:

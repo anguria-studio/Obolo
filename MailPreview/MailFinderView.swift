@@ -26,16 +26,26 @@ struct MailFinderView: View {
                 if finder.accounts.isEmpty {
                     Text("Apple Mail hasn’t returned any accounts. Add Google in Internet Accounts, enable Mail, and wait for your inbox to sync.")
                 } else {
-                    Picker("Mail account", selection: $finder.selectedID) {
+                    Picker("Mail account", selection: Binding(get: { finder.selectedID }, set: finder.chooseAccount)) {
                         Text("Select an account").tag(nil as String?)
                         ForEach(finder.accounts) { account in
                             Text(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)").tag(Optional(account.id))
                         }
                     }
+                    if finder.checkingFolders {
+                        HStack { ProgressView().controlSize(.small); Text("Checking folder access…") }
+                    } else if !finder.mailboxes.isEmpty {
+                        let scope = finder.mailboxes.count == 1 ? finder.mailboxes[0].label : "\(finder.mailboxes.count) folders"
+                        Label("Ready to search · \(scope)", systemImage: "checkmark.circle")
+                    } else if finder.selectedID != nil {
+                        Button("Refresh folder list") { finder.chooseAccount(finder.selectedID) }
+                    }
                     Text("Obolo checks the past 13 months of mail available in Apple Mail. It looks for billing subjects and reads matching messages and billing PDFs, newest first.")
+                    Text("If Mail is downloading messages, wait for it to finish to include older receipts.")
+                        .font(.callout).foregroundStyle(.secondary)
                     Button("Find subscriptions") { finder.scan() }
                         .buttonStyle(DSPrimaryButtonStyle(height: 34))
-                        .disabled(finder.selectedID == nil)
+                        .disabled(finder.checkingFolders || finder.mailboxes.isEmpty)
                 }
                 accountSetup
                 Button("Refresh accounts") { finder.connect() }
@@ -62,7 +72,7 @@ struct MailFinderView: View {
                                 Text(finder.scanSummary)
                             } else {
                                 Text(finder.phase == .stopped ? "Scan stopped" : "Scan incomplete").font(.headline)
-                                Text("\(finder.checked) of \(finder.total) billing messages processed")
+                                if finder.total > 0 { Text("\(finder.checked) of \(finder.total) billing messages processed") }
                             }
                         }
                         Spacer()
@@ -72,7 +82,9 @@ struct MailFinderView: View {
                 if finder.skipped > 0 {
                     Text(finder.skipped == 1 ? "1 message couldn’t be analyzed." : "\(finder.skipped) messages couldn’t be analyzed.").foregroundStyle(.secondary)
                 }
-                if finder.suggestions.isEmpty {
+                if finder.suggestions.isEmpty && finder.phase == .incomplete {
+                    Spacer()
+                } else if finder.suggestions.isEmpty {
                     Spacer()
                     Text(finder.phase == .scanning ? "Suggestions will appear here as they’re found." : "No subscription suggestions from the messages checked.")
                         .frame(maxWidth: .infinity).foregroundStyle(.secondary)
@@ -88,6 +100,10 @@ struct MailFinderView: View {
                         }
                     }
                 }
+            }
+            if finder.unavailableFolders > 0 {
+                Text("Some folders were unavailable in Apple Mail. You can refresh after Mail finishes syncing.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             if let error = finder.error {
                 Text(error).foregroundStyle(.primary).textSelection(.enabled)

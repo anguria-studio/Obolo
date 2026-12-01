@@ -27,25 +27,36 @@ struct MailScanWindow {
     }
 }
 
-struct ScanMailbox: Hashable {
+struct MailboxCatalog: Decodable, Sendable {
+    let folders: [ScanMailbox]
+    let unavailable: Int
+}
+
+struct ScanMailbox: Decodable, Hashable, Sendable {
     let path: [String]
+    let handle: Int
     var label: String { path.last ?? "" }
 
-    static func select(from paths: [[String]]) -> [Self] {
+    // Mail can expose "[Gmail]/All Mail" as a single name or as two levels.
+    private var displayComponents: [String] {
+        path.flatMap { $0.split(separator: "/").map { $0.lowercased() } }
+    }
+
+    static func select(from boxes: [Self]) -> [Self] {
         let allMailNames: Set<String> = ["all mail", "tutti i messaggi", "tous les messages", "alle nachrichten",
             "todos", "todos los correos", "todos os e-mails", "todas as mensagens", "alle e-mail", "すべてのメール", "所有邮件", "所有郵件"]
         let googleRoots: Set<String> = ["[gmail]", "[google mail]", "[googlemail]"]
         let excluded: Set<String> = ["sent", "sent mail", "sent items", "drafts", "outbox", "spam", "junk", "junk email",
             "trash", "bin", "deleted items", "posta inviata", "bozze", "cestino", "posta indesiderata", "messages envoyés",
             "éléments envoyés", "brouillons", "corbeille", "indésirables", "gesendet", "entwürfe", "papierkorb"]
-        let boxes = paths.filter { !$0.isEmpty }.map(Self.init(path:))
         let allMail = boxes.filter { box in
-            allMailNames.contains(box.label.lowercased()) &&
-            (box.path.count == 1 || box.path.dropLast().contains { googleRoots.contains($0.lowercased()) })
+            let components = box.displayComponents
+            guard let leaf = components.last else { return false }
+            return allMailNames.contains(leaf) && (components.count == 1 || components.dropLast().contains(where: googleRoots.contains))
         }
         if let archive = allMail.max(by: { $0.path.count < $1.path.count }) { return [archive] }
         return boxes.filter { box in
-            !googleRoots.contains(box.label.lowercased()) && !box.path.contains { excluded.contains($0.lowercased()) }
+            !googleRoots.contains(box.label.lowercased()) && !box.displayComponents.contains(where: excluded.contains)
         }
     }
 }

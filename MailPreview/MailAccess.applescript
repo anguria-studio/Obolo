@@ -6,27 +6,42 @@ on jsonText(value)
     return (current application's NSString's alloc()'s initWithData:jsonData encoding:4) as text
 end jsonText
 
-on mailboxPaths(parentRef, prefix)
-    set resultPaths to {}
-    tell application id "com.apple.mail" to set childrenNames to name of mailboxes of parentRef
-    repeat with childName in childrenNames
-        set boxName to contents of childName
-        set childPath to prefix & {boxName}
-        set end of resultPaths to childPath
-        tell application id "com.apple.mail" to set childRef to mailbox boxName of parentRef
-        set descendants to my mailboxPaths(childRef, childPath)
-        set resultPaths to resultPaths & descendants
-    end repeat
-    return resultPaths
-end mailboxPaths
+-- Keep Mail's object specifiers in this reader instance. A mailbox's display
+-- name can differ from its scripted address, particularly for Gmail labels.
+property folderRefs : {}
+property catalogAccount : missing value
+property unavailableFolders : 0
 
-on resolveMailbox(ac, components)
-    set parentRef to ac
-    repeat with component in components
-        tell application id "com.apple.mail" to set parentRef to mailbox (contents of component) of parentRef
+on collectFolders(parentRef, prefix)
+    set rows to {}
+    try
+        tell application id "com.apple.mail" to set children to get every mailbox of parentRef
+    on error errText number errCode
+        if errCode is not -1728 or prefix is {} then error errText number errCode
+        set my unavailableFolders to (my unavailableFolders) + 1
+        return rows
+    end try
+    repeat with child in children
+        set boxRef to contents of child
+        try
+            tell application id "com.apple.mail" to set boxName to name of boxRef as text
+            set childPath to prefix & {boxName}
+            set end of my folderRefs to boxRef
+            set end of rows to {|path|:childPath, |handle|:(count my folderRefs)}
+            set rows to rows & my collectFolders(boxRef, childPath)
+        on error errText number errCode
+            if errCode is not -1728 then error errText number errCode
+            set my unavailableFolders to (my unavailableFolders) + 1
+        end try
     end repeat
-    return parentRef
-end resolveMailbox
+    return rows
+end collectFolders
+
+on catalogMailbox(accountID, handleValue)
+    set n to handleValue as integer
+    if accountID is not my catalogAccount or n < 1 or n > (count my folderRefs) then error "Refresh folders" number -27011
+    return item n of my folderRefs
+end catalogMailbox
 
 on scanHeaders(boxRef, startDate, endDate)
     tell application id "com.apple.mail"
@@ -71,16 +86,25 @@ on readmail(argv)
                 end tell
             else
                 set accountID to item 2 of argv
-                tell application id "com.apple.mail" to set ac to first account whose id is accountID
                 if operation is "mailboxes" then
-                    set resultRows to my mailboxPaths(ac, {})
+                    set my catalogAccount to accountID
+                    set my folderRefs to {}
+                    set my unavailableFolders to 0
+                    tell application id "com.apple.mail" to set ac to first account whose id is accountID
+                    set folders to my collectFolders(ac, {})
+                    set resultRows to {|folders|:folders, |unavailable|:(my unavailableFolders)}
+                else if operation is "checkFolders" then
+                    repeat with rawHandle in (items 3 thru -1 of argv)
+                        set boxRef to my catalogMailbox(accountID, contents of rawHandle)
+                        tell application id "com.apple.mail" to set end of resultRows to name of boxRef as text
+                    end repeat
                 else if operation is "headers" then
-                    set boxRef to my resolveMailbox(ac, items 5 thru -1 of argv)
+                    set boxRef to my catalogMailbox(accountID, item 5 of argv)
                     set dateFrom to (current application's NSDate's dateWithTimeIntervalSince1970:(item 3 of argv as real)) as date
                     set dateUntil to (current application's NSDate's dateWithTimeIntervalSince1970:(item 4 of argv as real)) as date
                     set resultRows to my scanHeaders(boxRef, dateFrom, dateUntil)
                 else if operation is "message" then
-                    set boxRef to my resolveMailbox(ac, items 4 thru -1 of argv)
+                    set boxRef to my catalogMailbox(accountID, item 4 of argv)
                     set msgID to item 3 of argv as integer
                     tell application id "com.apple.mail"
                         set m to first message of boxRef whose id is msgID
