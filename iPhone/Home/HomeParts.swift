@@ -302,7 +302,7 @@ struct ChartSwitch: View {
                         .frame(height: 30)
                         .background {
                             if isOn {
-                                Capsule().fill(PhoneDS.Palette.bg300)
+                                PhoneSegmentOn()
                                     .matchedGeometryEffect(id: "pill", in: pill)
                             }
                         }
@@ -314,8 +314,8 @@ struct ChartSwitch: View {
             }
         }
         .padding(3)
-        .background(Capsule().fill(PhoneDS.Palette.bg100))
-        .overlay(Capsule().stroke(PhoneDS.Palette.line, lineWidth: 1))
+        .background(Capsule().fill(PhoneDS.Palette.segmentTrack))
+        .overlay(Capsule().stroke(PhoneDS.Palette.segmentTrackEdge, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chart")
     }

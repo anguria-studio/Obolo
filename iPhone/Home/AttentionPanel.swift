@@ -15,7 +15,7 @@ struct AttentionPill: View {
         .phoneLabel(color: PhoneDS.Palette.warning)
         .padding(.horizontal, 13)
         .frame(height: 32)
-        .overlay(Capsule().stroke(PhoneDS.Palette.warning.opacity(0.35), lineWidth: 1))
+        .overlay(Capsule().stroke(PhoneDS.Palette.attentionEdge, lineWidth: 1))
     }
 }
 
@@ -102,7 +102,7 @@ private struct AttentionPanel: View {
         .background(shape.fill(PhoneDS.Palette.bg200))
         .clipShape(shape)
         .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
-        .shadow(color: .black.opacity(0.6), radius: 25, y: 18)
+        .shadow(color: PhoneDS.Palette.panelShadow, radius: 25, y: 18)
         .contentShape(shape)
         .onTapGesture {}
         .accessibilityElement(children: .contain)

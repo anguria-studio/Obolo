@@ -183,7 +183,7 @@ struct HomeScreen: View {
         } actions: {
             Button("Try Again") { Task { await model.load() } }
                 .buttonStyle(.borderedProminent)
-                .tint(PhonePalette.actionFill)
+                .tint(PhoneDS.Palette.retry)
                 .disabled(model.isBusy)
         }
     }

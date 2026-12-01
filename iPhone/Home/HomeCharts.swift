@@ -462,6 +462,7 @@ struct RingChart: View, Equatable {
     let centre: Centre?
     /// The launch build's clockwise sweep, 0…1.
     var sweep = 1.0
+    @Environment(\.colorScheme) private var colorScheme
     var onSelect: (RingHit) -> Void = { _ in }
     /// A tap outside the ring.
     var onMiss: () -> Void = {}
@@ -544,7 +545,8 @@ struct RingChart: View, Equatable {
                 VStack(spacing: 0) {
                     Text(centre.name)
                         .font(PhoneDS.font(category == nil ? .sans : .sansMedium, 15))
-                        .foregroundStyle(category.map(color) ?? PhoneDS.Palette.inkMuted)
+                        // The category's colour is not read on the light ground.
+                        .foregroundStyle(category.map { colorScheme == .light ? PhoneDS.Palette.ink : color($0) } ?? PhoneDS.Palette.inkMuted)
                         .lineLimit(1)
                         .minimumScaleFactor(category == nil ? 1 : 0.75)
                         .frame(height: 22)
@@ -700,8 +702,8 @@ struct MonthsChart: View, Equatable {
                         case .current:
                             rect.fill(PhoneDS.Palette.accent.opacity(dimmed ? 0.3 : 1))
                         case .future:
-                            rect.fill(PhoneDS.Palette.bg400.opacity(dimmed ? 0.3 : 0.8))
-                                .overlay(rect.stroke(PhoneDS.Palette.inkDisabled, style: StrokeStyle(lineWidth: 1, dash: [2, 2])))
+                            rect.fill(PhoneDS.Palette.monthToCome.opacity(dimmed ? 0.3 : 0.8))
+                                .overlay(rect.stroke(PhoneDS.Palette.monthToComeEdge, style: StrokeStyle(lineWidth: 1, dash: [2, 2])))
                         }
                     }
                 }
