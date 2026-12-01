@@ -5,8 +5,16 @@ import UIKit
 struct OboloPhoneValidationApp: App {
     @UIApplicationDelegateAdaptor(PhoneValidationAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+
+    /// Each zone's own library, token and backups.
+    #if OBOLO_VALIDATION_5B
+    private static let folder = "OboloPhoneValidation5b"
+    #else
+    private static let folder = "OboloPhoneValidation"
+    #endif
+
     @State private var model = PhoneSyncModel(
-        rootDirectory: URL.applicationSupportDirectory.appending(path: "OboloPhoneValidation", directoryHint: .isDirectory)
+        rootDirectory: URL.applicationSupportDirectory.appending(path: Self.folder, directoryHint: .isDirectory)
     )
 
     var body: some Scene {

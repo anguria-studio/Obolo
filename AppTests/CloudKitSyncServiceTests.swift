@@ -7,7 +7,10 @@ import Testing
 struct CloudKitSyncServiceTests {
     @Test("The Mac sync codec accepts records only from its own zone")
     func zoneIdentity() {
-        #if OBOLO_SYNC_VALIDATION
+        #if OBOLO_SYNC_VALIDATION && OBOLO_VALIDATION_5B
+        let expectedZone = "OboloValidation5b"
+        let unrelatedZone = "OboloData"
+        #elseif OBOLO_SYNC_VALIDATION
         let expectedZone = "OboloValidation38"
         let unrelatedZone = "OboloData"
         #else

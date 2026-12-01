@@ -642,7 +642,9 @@ enum CloudKitRecordCodec {
         }
     }
 
-    #if OBOLO_SYNC_VALIDATION
+    #if OBOLO_SYNC_VALIDATION && OBOLO_VALIDATION_5B
+    static let zoneName = "OboloValidation5b"
+    #elseif OBOLO_SYNC_VALIDATION
     static let zoneName = "OboloValidation38"
     #elseif OBOLO_PHONE_DEV
     static let zoneName = "OboloPhoneDev"
