@@ -73,13 +73,25 @@ public enum SyncMerge {
         today: Date,
         calendar: Calendar
     ) throws -> SyncMergeResult {
+        try merge(base: base, local: local, remote: remote, today: today, calendar: calendar) { local, _ in local }
+    }
+
+    /// `joining` gives the local side to merge, from both sides as they are compared.
+    static func merge(
+        base: SyncedDocument,
+        local: SyncedDocument,
+        remote: SyncedDocument,
+        today: Date,
+        calendar: Calendar,
+        joining: (_ local: SyncedDocument, _ remote: SyncedDocument) -> SyncedDocument
+    ) throws -> SyncMergeResult {
         try validateSchema(base.schemaVersion)
         try validateSchema(local.schemaVersion)
         try validateSchema(remote.schemaVersion)
 
         let normalizedBase = normalize(base, today: today, calendar: calendar)
-        let normalizedLocal = normalize(local, today: today, calendar: calendar)
         let normalizedRemote = normalize(remote, today: today, calendar: calendar)
+        let normalizedLocal = joining(normalize(local, today: today, calendar: calendar), normalizedRemote)
         let baseRecords = normalizedBase.recordMap
         let localRecords = normalizedLocal.recordMap
         let remoteRecords = normalizedRemote.recordMap
