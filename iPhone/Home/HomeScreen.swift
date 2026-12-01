@@ -16,6 +16,13 @@ struct HomeScreen: View {
     @Binding var monthPanel: MonthPanelRequest?
     let onAttention: (CGRect) -> Void
     let onSettings: () -> Void
+    let reminders: PhoneReminders
+    let stage: Onboarding.Stage
+    /// Add or Settings is over it: a build waits.
+    let isCovered: Bool
+    let onImport: () -> Void
+    let onAdd: () -> Void
+    let onHome: () -> Void
 
     @State private var chart: HomeChart = .subs
     /// Home's one shared month, first day; `nil` is the current month. The top bar's
@@ -64,44 +71,55 @@ struct HomeScreen: View {
     private static let cardHeight: CGFloat = 128
     private static let switchHeight: CGFloat = 6 + 38 + 12
 
+    private var isSeen: Bool { isOnScreen && !isCovered }
     private var calendar: Calendar { model.calendar }
     private var currentMonth: Date { MonthRange.start(of: model.ledger.today, calendar: calendar) }
 
     var body: some View {
         let figures = memo.figures(model.ledger, month: pickedMonth)
         let monthsYear = memo.year(model.ledger, year: calendar.component(.year, from: figures.month))
-        GeometryReader { proxy in
-            let fixed = 44 + 128 + Self.switchHeight + Self.cardHeight + Self.bottomReserve
-            let chartHeight = min(ChartSpace.height, max(200, proxy.size.height - fixed))
-            VStack(spacing: 0) {
-                HomeTopBar(
-                    monthTitle: HomeText.monthAndYear(figures.month, calendar: calendar, abbreviated: true, locale: locale),
-                    isPanelOpen: monthPanel != nil,
-                    onMonths: openMonths,
-                    attentionCount: figures.attentionCount,
-                    onAttention: onAttention,
-                    onSettings: onSettings
-                )
-                if !model.isLoaded {
-                    // Nothing yet, rather than zeros: the first figures shown are real.
-                    Spacer()
-                } else if let error = model.loadError, model.document.subscriptions.isEmpty {
-                    loadFailure(error)
-                } else {
-                    content(figures, monthsYear: monthsYear, width: proxy.size.width, chartHeight: chartHeight)
+        Group {
+            switch stage {
+            case .home:
+                GeometryReader { proxy in
+                    let fixed = 44 + 128 + Self.switchHeight + Self.cardHeight + Self.bottomReserve
+                    let chartHeight = min(ChartSpace.height, max(200, proxy.size.height - fixed))
+                    VStack(spacing: 0) {
+                        HomeTopBar(
+                            monthTitle: HomeText.monthAndYear(figures.month, calendar: calendar, abbreviated: true, locale: locale),
+                            isPanelOpen: monthPanel != nil,
+                            onMonths: openMonths,
+                            attentionCount: figures.attentionCount,
+                            onAttention: onAttention,
+                            onSettings: onSettings
+                        )
+                        if !model.isLoaded {
+                            // Nothing yet, rather than zeros: the first figures shown are real.
+                            Spacer()
+                        } else if let error = model.loadError, model.document.subscriptions.isEmpty {
+                            loadFailure(error)
+                        } else {
+                            content(figures, monthsYear: monthsYear, width: proxy.size.width, chartHeight: chartHeight)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, max(0, proxy.safeAreaInsets.top - 2))
+                    .frame(width: proxy.size.width, height: proxy.size.height + proxy.safeAreaInsets.top, alignment: .top)
+                    // A tap on anything that does not take it itself (the readout, the card, the
+                    // background, empty chart space) dismisses the selection.
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismissSelection() }
+                    .simultaneousGesture(chartSwipe)
+                    .coordinateSpace(.named(Self.space))
+                    .ignoresSafeArea(edges: .top)
                 }
-                Spacer(minLength: 0)
+            case .empty, .first:
+                EmptyHome(
+                    model: model, reminders: reminders, first: stage.first, isOnScreen: isSeen,
+                    onSettings: onSettings, onImport: onImport, onAdd: onAdd, onHome: onHome
+                )
             }
-            .padding(.horizontal, 16)
-            .padding(.top, max(0, proxy.safeAreaInsets.top - 2))
-            .frame(width: proxy.size.width, height: proxy.size.height + proxy.safeAreaInsets.top, alignment: .top)
-            // A tap on anything that does not take it itself (the readout, the card, the
-            // background, empty chart space) dismisses the selection.
-            .contentShape(Rectangle())
-            .onTapGesture { dismissSelection() }
-            .simultaneousGesture(chartSwipe)
-            .coordinateSpace(.named(Self.space))
-            .ignoresSafeArea(edges: .top)
         }
         // The editor's keyboard must not resize the chart behind the sheet: it would be
         // seen growing back as the sheet closes.
@@ -142,7 +160,7 @@ struct HomeScreen: View {
             figures: MonthCardFigures(figures, locale: locale),
             // At launch, and for the month the panel chose.
             fills: !buildLog.hasPlayed(.ticks) || filledMonth == figures.month,
-            isOnScreen: isOnScreen,
+            isOnScreen: isSeen,
             settles: settles
         )
         .equatable()
@@ -286,7 +304,7 @@ struct HomeScreen: View {
             } else {
                 let slabs = memo.slabs(figures.breakdown)
                 let count = slabs.count
-                BuildStage(chart: .category, total: HomeBuild.categoryTotal(slabs: count), isOnScreen: isOnScreen, settles: settles) { build in
+                BuildStage(chart: .category, total: HomeBuild.categoryTotal(slabs: count), isOnScreen: isSeen, settles: settles) { build in
                     CubeChart(
                         slabs: slabs,
                         hot: cube.slab,
@@ -315,7 +333,7 @@ struct HomeScreen: View {
             if figures.railItems.isEmpty {
                 emptyChart("Add a subscription to see what each one costs.", figures: figures)
             } else {
-                BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, isOnScreen: isOnScreen, settles: settles) { build in
+                BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, isOnScreen: isSeen, settles: settles) { build in
                     RingChart(
                         ring: ring,
                         selected: rail.active,
@@ -611,7 +629,7 @@ struct HomeScreen: View {
             BuildStage(
                 chart: .months,
                 total: HomeBuild.monthsTotal(columns: monthsYear.columns.count, currentIndex: currentIndex),
-                isOnScreen: isOnScreen,
+                isOnScreen: isSeen,
                 settles: settles
             ) { build in
                 MonthsChart(

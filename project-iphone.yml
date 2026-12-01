@@ -30,6 +30,7 @@ targets:
     sources:
       - path: iPhone
       - path: Shared/HomeBuildLog.swift
+      - path: Shared/EmptySlabDrawing.swift
       - path: Shared/MonthSlide.swift
       - path: Shared/IsoScene.swift
       - path: Shared/SubscriptionReminderSwitch.swift
@@ -90,6 +91,7 @@ targets:
       - path: iPhone/Home/HomeFigures.swift
       - path: iPhone/Home/HomePlaces.swift
       - path: iPhone/Home/HomeBuild.swift
+      - path: iPhone/Home/Onboarding.swift
       - path: iPhone/All/AllModel.swift
       - path: iPhone/All/AllHeaderSlide.swift
       - path: iPhone/Calendar/CalendarModel.swift

@@ -21,7 +21,8 @@ struct PhoneRootView: View {
 
     @State private var section: Section = .home
     @State private var newSubscription: NewSubscription?
-    @State private var showsSettings = false
+    @State private var settings: SettingsRoute?
+    @State private var onboarding = Onboarding()
     @State private var monthPanel: MonthPanelRequest?
     @State private var attentionPanel: AttentionRequest?
     /// What is being fixed, from Home's ⚠ pill.
@@ -29,6 +30,7 @@ struct PhoneRootView: View {
     /// What a tapped reminder is about.
     @State private var reminded: RemindedRoute?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.homeBuildLog) private var buildLog
 
     var body: some View {
         TabView(selection: Binding(get: { section }, set: select)) {
@@ -37,7 +39,13 @@ struct PhoneRootView: View {
                     model: model,
                     monthPanel: $monthPanel,
                     onAttention: openAttention,
-                    onSettings: { showsSettings = true }
+                    onSettings: { settings = SettingsRoute() },
+                    reminders: reminders,
+                    stage: onboarding.stage(subscriptions),
+                    isCovered: newSubscription != nil || settings != nil,
+                    onImport: { settings = SettingsRoute(path: [.data]) },
+                    onAdd: presentAdd,
+                    onHome: endOnboarding
                 )
                 .lastTabAction(presentAdd)
             } label: {
@@ -77,12 +85,10 @@ struct PhoneRootView: View {
         .sheet(item: $reminded) { DetailSheet(model: model, id: $0.id) }
         .preferredColorScheme(.dark)
         .task(id: RemindedWait(id: ReminderRoute.shared.subscription, isLoaded: model.isLoaded)) { await openReminded() }
-        .sheet(item: $newSubscription) { route in
+        .sheet(item: $newSubscription, onDismiss: addClosed) { route in
             SubscriptionFormSheet(model: model, original: nil, draft: route.draft)
         }
-        .sheet(isPresented: $showsSettings) {
-            SettingsSheet(model: model, reminders: reminders)
-        }
+        .sheet(item: $settings) { SettingsSheet(model: model, reminders: reminders, path: $0.path) }
         #if DEBUG
         .onAppear {
             switch UserDefaults.standard.string(forKey: "tab") {
@@ -113,6 +119,7 @@ struct PhoneRootView: View {
     /// it; if it does, it opens the editor and leaves the bar on the tab it was on.
     private func select(_ next: Section) {
         guard next == .add else {
+            if next != section, onboarding.first != nil { endOnboarding() }
             section = next
             return
         }
@@ -134,7 +141,25 @@ struct PhoneRootView: View {
 
     private func presentAdd() {
         guard model.isLoaded, model.loadError == nil else { return }
+        if section == .home { onboarding.addOpened(subscriptions) }
         newSubscription = NewSubscription(draft: model.newDraft())
+    }
+
+    /// What the library has, cancelled ones too; `nil` while it is not read.
+    private var subscriptions: [Subscription.ID]? {
+        model.isLoaded && model.loadError == nil ? model.document.subscriptions.map(\.id) : nil
+    }
+
+    private func addClosed() {
+        let wasFirst = onboarding.first != nil
+        onboarding.addClosed(subscriptions)
+        if wasFirst, onboarding.first == nil { buildLog.startOver() }
+    }
+
+    /// Home builds as on a first showing.
+    private func endOnboarding() {
+        buildLog.startOver()
+        onboarding.end()
     }
 
     /// A tapped reminder's subscription, once the library is there and nothing is open over it.
@@ -145,7 +170,7 @@ struct PhoneRootView: View {
             ReminderRoute.shared.subscription = nil
             return
         }
-        showsSettings = false
+        settings = nil
         monthPanel = nil
         attentionPanel = nil
         ReminderRoute.shared.roomWanted += 1
@@ -155,6 +180,11 @@ struct PhoneRootView: View {
         } while ReminderRoute.depth > 0
         ReminderRoute.shared.subscription = nil
         if model.subscription(id) != nil { reminded = RemindedRoute(id: id) }
+    }
+
+    private struct SettingsRoute: Identifiable {
+        let id = UUID()
+        var path: [SettingsSheet.Page] = []
     }
 
     private struct RemindedRoute: Identifiable { let id: Subscription.ID }

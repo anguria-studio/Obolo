@@ -11,10 +11,16 @@ struct SettingsSheet: View {
     let model: PhoneLibrary
     let reminders: PhoneReminders
 
-    @State private var path: [Page] = []
+    @State private var path: [Page]
     @State private var problem: String?
     @State private var notes = DataNotes()
     @Environment(\.dismiss) private var dismiss
+
+    init(model: PhoneLibrary, reminders: PhoneReminders, path: [Page] = []) {
+        self.model = model
+        self.reminders = reminders
+        _path = State(initialValue: path)
+    }
 
     var body: some View {
         NavigationStack(path: $path) {

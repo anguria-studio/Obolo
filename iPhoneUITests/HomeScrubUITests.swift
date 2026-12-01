@@ -196,7 +196,7 @@ final class HomeScrubUITests: XCTestCase {
 
         let empty = launch("category", fixture: "empty")
         XCTAssertFalse(empty.descendants(matching: .any)["home-rail"].exists)
-        XCTAssertTrue(empty.staticTexts["Add a subscription to see where the money goes."].exists)
+        XCTAssertTrue(empty.staticTexts["Nothing stacked up yet"].exists)
     }
 
     /// The sample's slabs, bottom to top, with the middle of each one's left face at

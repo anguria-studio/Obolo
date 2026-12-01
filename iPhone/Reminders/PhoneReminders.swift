@@ -71,6 +71,14 @@ final class PhoneReminders {
         _ = await center.ask()
         permission = await center.status()
     }
+
+    /// The switch. Turned on, it asks iOS the first time, and only then.
+    func turn(_ on: Bool, in model: PhoneLibrary) async throws {
+        if on, permission == .notAsked { await ask() }
+        try await model.setNotificationsEnabled(on)
+        // The permission may be new where the setting was not.
+        model.refreshLedger()
+    }
 }
 
 /// The real one.

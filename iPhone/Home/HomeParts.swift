@@ -426,6 +426,25 @@ struct MonthCardFigures: Equatable {
 
 // MARK: - Top bar
 
+/// The gear.
+struct HomeSettingsButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 17, weight: .light))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(PhoneDS.Palette.bg200))
+                .overlay(Circle().stroke(PhoneDS.Palette.line, lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Settings")
+    }
+}
+
 /// The month pill names Home's one shared month and opens the panel that picks it.
 struct HomeTopBar: View {
     let monthTitle: String
@@ -478,17 +497,7 @@ struct HomeTopBar: View {
                 .accessibilityLabel("\(attentionCount) \(attentionCount == 1 ? "subscription needs" : "subscriptions need") attention")
             }
 
-            Button(action: onSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .light))
-                    .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(PhoneDS.Palette.bg200))
-                    .overlay(Circle().stroke(PhoneDS.Palette.line, lineWidth: 1))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Settings")
+            HomeSettingsButton(action: onSettings)
         }
         .frame(height: 44)
         .padding(.horizontal, 2)

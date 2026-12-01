@@ -57,11 +57,7 @@ struct RemindersSection: View {
         }
         write {
             defer { animate { tapped = nil } }
-            // This tap only, and the first time only.
-            if on, reminders.permission == .notAsked { await reminders.ask() }
-            try await model.setNotificationsEnabled(on)
-            // The permission may be new where the setting was not.
-            model.refreshLedger()
+            try await reminders.turn(on, in: model)
         }
     }
 
@@ -131,11 +127,17 @@ struct RemindersSection: View {
         }
     }
 
-    private var timeText: String {
-        let date = PhoneTimeWheels.date(time ?? settings.notificationTime, calendar: model.calendar)
+    private var timeText: String { Self.text(time ?? settings.notificationTime, calendar: model.calendar, locale: locale) }
+
+    private static func text(_ time: DateComponents, calendar: Calendar, locale: Locale) -> String {
         var style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale)
-        style.timeZone = model.calendar.timeZone
-        return date.formatted(style)
+        style.timeZone = calendar.timeZone
+        return PhoneTimeWheels.date(time, calendar: calendar).formatted(style)
+    }
+
+    /// "2 days before, at 09:00".
+    static func summary(_ settings: OboloCore.Settings, calendar: Calendar, locale: Locale) -> String {
+        "\(words(settings.defaultReminderLeadDays)), at \(text(settings.notificationTime, calendar: calendar, locale: locale))"
     }
 
     private func fold() { animate { time = nil } }

@@ -398,7 +398,6 @@ struct NowHalo: View {
     let since: Date
     let isRunning: Bool
 
-    private static let cycle: TimeInterval = 3.6
     private static let peak = 0.55
 
     var body: some View {
@@ -407,22 +406,10 @@ struct NowHalo: View {
                 .fill(DS.Palette.accent)
                 .padding(-2)
                 .blur(radius: 6)
-                .opacity(isRunning ? Self.peak * Self.breath(at: context.date.timeIntervalSince(since)) : 0)
+                .opacity(isRunning ? Self.peak * HaloBreath.at(context.date.timeIntervalSince(since)) : 0)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-
-    /// 0…1 over one cycle: in until 25%, out until 55%, then nothing.
-    static func breath(at elapsed: TimeInterval) -> Double {
-        guard elapsed > 0 else { return 0 }
-        let phase = elapsed.truncatingRemainder(dividingBy: cycle) / cycle
-        func smooth(_ x: Double) -> Double { x * x * (3 - 2 * x) }
-        switch phase {
-        case ..<0.25: return smooth(phase / 0.25)
-        case ..<0.55: return 1 - smooth((phase - 0.25) / 0.30)
-        default: return 0
-        }
     }
 }
 

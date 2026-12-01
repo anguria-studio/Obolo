@@ -17,6 +17,12 @@ final class HomeBuildLog: @unchecked Sendable {
     /// Claims the build for `chart`: true the first time, false after.
     func claim(_ chart: Chart) -> Bool { played.insert(chart).inserted }
 
+    /// Everything builds again: Home starts over.
+    func startOver() {
+        played = []
+        ticksMonth = nil
+    }
+
     /// The month the tick strip last filled for.
     private var ticksMonth: Date?
 
