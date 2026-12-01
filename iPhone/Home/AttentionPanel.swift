@@ -57,7 +57,6 @@ private struct AttentionPanelPresenter: ViewModifier {
                 }
             }
             .presentationBackground(.clear)
-            .preferredColorScheme(.dark)
         }
     }
 }

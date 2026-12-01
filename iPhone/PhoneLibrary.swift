@@ -416,6 +416,10 @@ final class PhoneLibrary {
         if isOn { Task { await refreshRates(force: true) } }
     }
 
+    func setAppearance(_ appearance: AppearanceSetting) async throws {
+        try await change { $0.settings.appearance = appearance }
+    }
+
     func setNotificationsEnabled(_ isOn: Bool) async throws {
         try await change { $0.settings.notificationsEnabled = isOn }
     }

@@ -30,7 +30,6 @@ extension View {
                 PhonePanels.withoutAnimation { panel.wrappedValue = nil }
             }
             .presentationBackground(.clear)
-            .preferredColorScheme(.dark)
         }
     }
 }

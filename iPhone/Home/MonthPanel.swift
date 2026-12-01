@@ -21,7 +21,6 @@ extension View {
                 PhonePanels.withoutAnimation { request.wrappedValue = nil }
             }
             .presentationBackground(.clear)
-            .preferredColorScheme(.dark)
         }
     }
 }

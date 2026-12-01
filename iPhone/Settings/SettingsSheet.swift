@@ -83,6 +83,23 @@ private struct SettingsRootPage: View {
                 }
             }
             RemindersSection(model: model, reminders: reminders, write: write)
+            SettingsSection(title: "App") {
+                HStack(spacing: 12) {
+                    Text("Theme")
+                        .font(PhoneDS.font(.sans, 15))
+                        .foregroundStyle(PhoneDS.Palette.ink)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 8)
+                    FormSegments(
+                        options: [(AppearanceSetting.dark, "Dark"), (.light, "Light"), (.auto, "Auto")],
+                        selection: model.document.settings.appearance, label: "Theme"
+                    ) { theme in
+                        write { try await model.setAppearance(theme) }
+                    }
+                    .frame(width: 200)
+                }
+                .formRow()
+            }
             SettingsSection(title: "Your data") {
                 SettingsLinkRow(label: "Import & export", value: "") { path.append(.data) }
             }

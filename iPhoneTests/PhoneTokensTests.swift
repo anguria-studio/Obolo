@@ -1,3 +1,5 @@
+import Foundation
+import OboloCore
 import Testing
 
 @Suite("Colours in both themes")
@@ -45,5 +47,17 @@ struct PhoneTokensTests {
         for (token, hex) in spec { #expect(token.light == hex && token.lightAlpha == 1) }
         #expect(PhoneTokens.scrim.lightAlpha == 0.22 && PhoneTokens.panelShadow.lightAlpha == 0.18)
         #expect(PhoneTokens.sheetEdge.lightAlpha == 0.06 && PhoneTokens.segmentShadow.lightAlpha == 0.08)
+    }
+
+    @Test("Each setting's theme, and the last one until the library is read")
+    func theme() {
+        #expect(PhoneTheme(.dark) == .dark && PhoneTheme(.light) == .light && PhoneTheme(.auto) == .system)
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        // A first launch is dark, as a new library is.
+        #expect(PhoneTheme.shown(nil, defaults: defaults) == .dark && Settings(baseCurrency: "EUR").appearance == .dark)
+        PhoneTheme.light.remember(in: defaults)
+        #expect(PhoneTheme.shown(nil, defaults: defaults) == .light)
+        // The library's own wins: one that says dark is dark.
+        #expect(PhoneTheme.shown(.dark, defaults: defaults) == .dark && PhoneTheme.shown(.auto, defaults: defaults) == .system)
     }
 }

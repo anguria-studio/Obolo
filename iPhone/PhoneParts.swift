@@ -24,7 +24,6 @@ extension View {
         .presentationDragIndicator(.hidden)
         .presentationCornerRadius(PhoneSheet.radius)
         .presentationBackground(PhoneDS.Palette.bg100)
-        .preferredColorScheme(.dark)
     }
 
     /// A small card: a group of facts.

@@ -76,7 +76,10 @@ enum PhoneFixture: String, CaseIterable {
         let url = folder.appending(path: DocumentStore.fileName, directoryHint: .notDirectory)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try DocumentStore.encode(fixture.document).write(to: url, options: .atomic)
+            var document = fixture.document
+            // `-theme light`.
+            if let theme = UserDefaults.standard.string(forKey: "theme").flatMap(AppearanceSetting.init) { document.settings.appearance = theme }
+            try DocumentStore.encode(document).write(to: url, options: .atomic)
         } catch {
             assertionFailure("Couldn’t write the fixture: \(error)")
         }

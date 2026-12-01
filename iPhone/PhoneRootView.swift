@@ -83,7 +83,10 @@ struct PhoneRootView: View {
             SubscriptionFormSheet(model: model, original: route.original, draft: route.draft, marksMissing: true)
         }
         .sheet(item: $reminded) { DetailSheet(model: model, id: $0.id) }
-        .preferredColorScheme(.dark)
+        .phoneTheme(PhoneTheme.shown(theme, defaults: .standard))
+        .onChange(of: theme, initial: true) { _, theme in
+            if let theme { PhoneTheme(theme).remember(in: .standard) }
+        }
         .task(id: RemindedWait(id: ReminderRoute.shared.subscription, isLoaded: model.isLoaded)) { await openReminded() }
         .sheet(item: $newSubscription, onDismiss: addClosed) { route in
             SubscriptionFormSheet(model: model, original: nil, draft: route.draft)
@@ -143,6 +146,11 @@ struct PhoneRootView: View {
         guard model.isLoaded, model.loadError == nil else { return }
         if section == .home { onboarding.addOpened(subscriptions) }
         newSubscription = NewSubscription(draft: model.newDraft())
+    }
+
+    /// The library's theme; `nil` while it is not read.
+    private var theme: AppearanceSetting? {
+        model.isLoaded && model.loadError == nil ? model.document.settings.appearance : nil
     }
 
     /// What the library has, cancelled ones too; `nil` while it is not read.

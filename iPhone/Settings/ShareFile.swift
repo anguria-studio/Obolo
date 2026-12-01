@@ -5,7 +5,6 @@ import UIKit
 enum ShareFile {
     static func present(_ url: URL, onCompleted: @escaping () -> Void = {}) {
         let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        sheet.overrideUserInterfaceStyle = .dark
         sheet.completionWithItemsHandler = { _, completed, _, _ in
             MainActor.assumeIsolated {
                 if completed { onCompleted() }

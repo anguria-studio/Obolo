@@ -150,7 +150,6 @@ extension View {
                 panel(shown, close)
             }
             .presentationBackground(.clear)
-            .preferredColorScheme(.dark)
         }
     }
 }
@@ -172,7 +171,6 @@ extension View {
                 panel(shown, close)
             }
             .presentationBackground(.clear)
-            .preferredColorScheme(.dark)
         }
     }
 }
@@ -197,7 +195,6 @@ private struct MenuPanelPresenter: ViewModifier {
                 }
             }
             .presentationBackground(.clear)
-            .preferredColorScheme(.dark)
         }
     }
 }
