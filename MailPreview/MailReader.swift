@@ -27,6 +27,42 @@ struct BillingMessage: Decodable, Sendable {
     let source: String
     // Gmail supplies its MIME sections separately. Apple Mail supplies the body and source.
     var receiptSections: [String]? = nil
+    var internetMessageID: String? = nil
+}
+
+enum MailSourceLink {
+    private static let dotAtom = #"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"#
+
+    static func gmail(messageID: String, account: String?) -> URL? {
+        guard let account, account.range(of: #"\A\#(dotAtom)@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z"#,
+                                         options: .regularExpression) != nil,
+              messageID.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil,
+              let encodedAccount = account.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
+        var link = URLComponents()
+        link.scheme = "https"
+        link.host = "mail.google.com"
+        link.path = "/mail/u/"
+        link.percentEncodedQuery = "authuser=\(encodedAccount)"
+        link.fragment = "all/\(messageID)"
+        return link.url
+    }
+
+    static func appleMail(messageID: String?, discoveredID: String) -> URL? {
+        guard let messageID, let fetched = rfcMessageID(messageID) else { return nil }
+        if !discoveredID.isEmpty, rfcMessageID(discoveredID) != fetched { return nil }
+        let safeCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~@")
+        guard let encoded = fetched.addingPercentEncoding(withAllowedCharacters: safeCharacters) else { return nil }
+        return URL(string: "message://%3C\(encoded)%3E")
+    }
+
+    private static func rfcMessageID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let bare = trimmed.hasPrefix("<") && trimmed.hasSuffix(">") ?
+            String(trimmed.dropFirst().dropLast()) : trimmed
+        let pattern = #"\A\#(dotAtom)@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\z"#
+        guard bare.utf8.count <= 998, bare.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        return bare
+    }
 }
 
 actor MailReader {

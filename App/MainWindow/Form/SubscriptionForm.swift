@@ -92,9 +92,6 @@ struct SubscriptionForm: View {
             var template = model.newSubscriptionTemplate()
             // Logo mode by default: the quiet initial until a logo arrives.
             template.icon = .initial
-            // The first payment starts empty: today is almost never the
-            // first payment, and a plausible default gets accepted and loses the history
-            // before it. The draft already leaves it unset for a new row.
             draft = SubscriptionDraft(template, isNew: true, prefill: prefill, calendar: model.calendar)
         case .edit(let subscription, _):
             draft = SubscriptionDraft(subscription, isNew: false, calendar: model.calendar)
@@ -679,8 +676,6 @@ struct SubscriptionForm: View {
             HStack {
                 FormLabel("First payment", isFocused: false)
                 Spacer()
-                // Empty until picked; a subscription may be added without one and then
-                // shows "–" (no renewal date) in the lists.
                 DatePill(
                     date: $draft.anchorDate,
                     isSet: $draft.hasAnchor,
@@ -692,6 +687,15 @@ struct SubscriptionForm: View {
             }
             .frame(height: 46)
             .formRow()
+            if case .add(let prefill) = mode, prefill.usesPurchaseEmailDate,
+               draft.hasAnchor, draft.anchorDate == prefill.anchorDate {
+                Text("Suggested from your purchase confirmation email.")
+                    .font(.callout)
+                    .foregroundStyle(DS.Palette.inkMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 10)
+                    .formRow()
+            }
         }
     }
 

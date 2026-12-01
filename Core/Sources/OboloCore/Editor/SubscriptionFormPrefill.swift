@@ -7,6 +7,8 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
     public var currency: String?
     public var cycle: BillingCycle?
     public var anchorDate: BillingDay?
+    /// The proposed first payment is the local day of a purchase confirmation email.
+    public var usesPurchaseEmailDate = false
     public var website: String?
     /// Dated rates from the earliest observed rate through the current one.
     public var priceTimeline: [PriceChange]

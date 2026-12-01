@@ -287,6 +287,11 @@ struct MailFinderView: View {
                 Text(label(item.event)).font(.caption).foregroundStyle(.secondary)
             }
             Text(item.subject).font(.callout)
+            if let sourceURL = finding.sourceURL {
+                Link("Open email", destination: sourceURL)
+                    .font(.callout)
+                    .accessibilityHint(Text(item.subject))
+            }
             Text("“\(item.excerpt)”")
                 .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }

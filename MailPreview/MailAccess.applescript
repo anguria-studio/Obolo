@@ -110,6 +110,11 @@ on readmail(argv)
                         set m to first message of boxRef whose id is msgID
                         set messageSubject to subject of m as text
                         set messageSender to sender of m as text
+                        set internetID to ""
+                        try
+                            set fetchedID to message id of m
+                            if fetchedID is not missing value then set internetID to fetchedID as text
+                        end try
                         set bodyText to content of m as text
                         set hasInvoice to false
                         repeat with att in mail attachments of m
@@ -120,7 +125,7 @@ on readmail(argv)
                         end repeat
                         set rawSource to ""
                         if hasInvoice and (message size of m) < 8000000 then set rawSource to source of m as text
-                        set resultRows to {|subject|:messageSubject, |sender|:messageSender, |body|:bodyText, |source|:rawSource}
+                        set resultRows to {|subject|:messageSubject, |sender|:messageSender, |body|:bodyText, |source|:rawSource, |internetMessageID|:internetID}
                     end tell
                 end if
             end if

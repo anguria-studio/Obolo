@@ -102,8 +102,11 @@ enum MailAnalysis {
                         accountIdentifier: account, workspaceIdentifier: workspace, subscriptionIdentifier: subscription)
         }
         if let facts, facts.isSubscriptionReceipt, !confirmsCancellation(message.subject) {
-            let item = MailSuggestion(name: facts.name, event: .ongoing, excerpt: facts.excerpt,
+            var item = MailSuggestion(name: facts.name, event: .ongoing, excerpt: facts.excerpt,
                                       subject: message.subject, date: date, canPrefillPrice: false)
+            if !facts.isAdjusted && !facts.hasAdditionalItems {
+                item.paidQuote = MailReceiptFacts.settledSubscriptionPayment(in: visibleText)
+            }
             return [finding(item, facts: facts)]
         }
         let items = try await analyze(cleaned, date: date)
@@ -202,7 +205,7 @@ enum MailAnalysis {
                                         subject: subject, date: date, canPrefillPrice: false)
         guard suggestion.event == .ongoing else { return suggestion }
         suggestion.priceQuote = MailReceiptFacts.recurringQuote(for: name, in: text, allowAdjacent: singleService)
-        if suggestion.priceQuote == nil, singleService {
+        if singleService {
             suggestion.paidQuote = MailReceiptFacts.settledSubscriptionPayment(in: text)
         }
         if let proof = (suggestion.priceQuote ?? suggestion.paidQuote)?.evidence, !excerpt.contains(proof) {

@@ -199,6 +199,7 @@ final class MailFinder {
     }
 
     func scanGmail(_ reader: GmailReader, window: MailScanWindow) async throws {
+        let account = gmailAddress
         var seen = Set<String>()
         for period in window.months {
             let month = period.start.formatted(.dateTime.month(.wide).year())
@@ -221,7 +222,8 @@ final class MailFinder {
                         if date >= window.start && date <= window.end {
                             detail = "Analyzing message \(checked + 1) on this Mac · \(month)…"
                             do {
-                                try await collect(message, date: date, messageID: match.id)
+                                let sourceURL = MailSourceLink.gmail(messageID: match.id, account: account)
+                                try await collect(message, date: date, messageID: match.id, sourceURL: sourceURL)
                             } catch {
                                 try Task.checkCancellation()
                                 recordSkip(error)
@@ -274,11 +276,15 @@ final class MailFinder {
         }
     }
 
-    private func collect(_ message: BillingMessage, date: Date, messageID: String) async throws {
+    private func collect(_ message: BillingMessage, date: Date, messageID: String, sourceURL: URL?) async throws {
         let observations = try await MailAnalysis.findings(in: message, date: date, messageID: messageID)
         try Task.checkCancellation()
         guard !observations.isEmpty else { return }
-        findings.append(contentsOf: observations)
+        findings.append(contentsOf: observations.map { observation in
+            var linked = observation
+            linked.sourceURL = sourceURL
+            return linked
+        })
         suggestions = MailProductHistory.group(findings)
     }
 
@@ -293,7 +299,9 @@ final class MailFinder {
             detail = "Analyzing billing message \(ordinal) · \(month)…"
             Self.log.notice("Analyzing billing message \(ordinal).")
             let key = candidate.header.identity.isEmpty ? "\(candidate.mailbox.handle)/\(candidate.header.id)" : candidate.header.identity
-            try await collect(message, date: candidate.date, messageID: key)
+            let sourceURL = MailSourceLink.appleMail(messageID: message.internetMessageID,
+                                                    discoveredID: candidate.header.identity)
+            try await collect(message, date: candidate.date, messageID: key, sourceURL: sourceURL)
         } catch {
             try Task.checkCancellation()
             recordSkip(error)

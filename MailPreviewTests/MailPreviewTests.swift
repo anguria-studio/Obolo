@@ -136,7 +136,9 @@ struct MailPreviewTests {
     }
 
     @Test func paymentConfirmationAndCancellationInReview() throws {
-        let when = Date()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let when = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 29, hour: 0, minute: 5)))
         let subject = "Orange - Conferma acquisto abbonamento"
         let proof = "Il tuo abbonamento è stato acquistato con successo. Il pagamento di 39,90 € è andato a buon fine."
         func assessed(_ text: String, single: Bool = true) -> MailSuggestion {
@@ -148,6 +150,13 @@ struct MailPreviewTests {
         let form = try #require(MailProductHistory.group([finding]).first?.prefill)
         #expect(form.price == Decimal(string: "39.90") && form.currency == "EUR")
         #expect(form.reviewLastPayment && form.cycle == nil && form.priceTimeline.isEmpty)
+        let receiptDay = BillingDay(isoDate: "2026-10-29")
+        #expect(form.usesPurchaseEmailDate && form.anchorDate == receiptDay)
+        let template = Subscription(name: "", categoryID: Category.unknown.id, price: 0, currency: "EUR", cycle: .monthly)
+        var draft = SubscriptionDraft(template, isNew: true, prefill: form, calendar: calendar)
+        #expect(draft.hasAnchor && draft.subscription()?.anchorDate == receiptDay)
+        draft.hasAnchor = false
+        #expect(draft.subscription()?.anchorDate == nil)
         #expect(assessed(proof, single: false).paidQuote == nil)
         #expect(assessed(proof + " Una tantum: €3.").paidQuote == nil)
 

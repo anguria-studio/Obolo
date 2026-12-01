@@ -9,6 +9,7 @@ struct MailFinding: Identifiable {
     var accountIdentifier: String? = nil
     var workspaceIdentifier: String? = nil
     var subscriptionIdentifier: String? = nil
+    var sourceURL: URL? = nil
 
     var id: String {
         [messageID, MailProductHistory.normalized(plan), suggestion.event.rawValue].joined(separator: "\u{1F}")
@@ -43,6 +44,18 @@ struct MailProductHistory: Identifiable {
 
     var prefill: SubscriptionFormPrefill {
         var prefill = SubscriptionFormPrefill(name: currentPlan ?? name, website: website?.host)
+        // A later upgrade can also generate a purchase confirmation. Use the date
+        // only if the earliest payment we found includes a purchase confirmation.
+        if latestEvent?.suggestion.event == .ongoing {
+            let payments = findings.filter { $0.suggestion.event == .ongoing && ($0.isPayment || $0.suggestion.paidQuote != nil) }
+            if let firstDay = payments.map({ BillingDay($0.suggestion.date, calendar: .current) }).min(),
+               payments.contains(where: {
+                   $0.suggestion.paidQuote != nil && BillingDay($0.suggestion.date, calendar: .current) == firstDay
+               }) {
+                prefill.anchorDate = firstDay
+                prefill.usesPurchaseEmailDate = true
+            }
+        }
         let planKey = currentPlan.map(Self.planIdentity)
         let evidence = findings.compactMap(BillingEvidence.init).sorted { $0.date < $1.date }
         let matching = evidence.filter { $0.plan == planKey }

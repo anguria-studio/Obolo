@@ -82,6 +82,20 @@ private final class FixtureGmail: URLProtocol, @unchecked Sendable {
 }
 
 struct GmailTests {
+    @Test func sourceLinksIdentifyTheAccountAndMessage() throws {
+        let account = "o'brien+test@example.org"
+        let gmail = try #require(MailSourceLink.gmail(messageID: "18f0123abc", account: account))
+        let url = try #require(URLComponents(url: gmail, resolvingAgainstBaseURL: false))
+        #expect(url.host == "mail.google.com")
+        #expect(url.queryItems == [URLQueryItem(name: "authuser", value: account)])
+        #expect(url.fragment == "all/18f0123abc")
+        #expect(MailSourceLink.gmail(messageID: "18f0123abc", account: nil) == nil)
+
+        let mail = try #require(MailSourceLink.appleMail(messageID: "<one/two@sender.test>", discoveredID: "one/two@sender.test"))
+        #expect(mail.absoluteString.removingPercentEncoding == "message://<one/two@sender.test>")
+        #expect(MailSourceLink.appleMail(messageID: "123", discoveredID: "") == nil)
+    }
+
     private func reader() -> GmailReader {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureGmail.self]
