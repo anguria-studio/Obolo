@@ -100,6 +100,33 @@ struct CalendarTotal: Equatable {
     }
 }
 
+/// Where a swipe on the days comes to rest.
+enum CalendarPaging {
+    /// How far a release coasts per point-per-second, as on the Mac: a scroll view's normal
+    /// deceleration.
+    static let coast: CGFloat = 0.998 / (1 - 0.998) / 1000
+    /// A finger's ordinary flick is faster than two on a trackpad: below this it turns one
+    /// month at most.
+    static let hardFlick: CGFloat = 3000
+    /// The most one fling can turn.
+    static let most = 12
+
+    /// How many months to turn: the one nearest to where the days would coast, forward above 0.
+    static func pages(offset: CGFloat, velocity: CGFloat, width: CGFloat) -> Int {
+        guard width > 0 else { return 0 }
+        let most = abs(velocity) < hardFlick ? 1 : most
+        let pages = min(most, max(-most, Int((-(offset + velocity * coast) / width).rounded())))
+        // Thrown back the way it came, it comes back to where it was, and no further.
+        return offset * velocity < 0 ? (offset < 0 ? max(0, pages) : min(0, pages)) : pages
+    }
+
+    /// The pages, in months from the one on screen, that are in view at `offset`.
+    static func visible(offset: CGFloat, width: CGFloat) -> [Int] {
+        let first = Int(((-offset - width) / width).rounded(.down)), last = Int(((-offset + width) / width).rounded(.up))
+        return (first...last).filter { abs(CGFloat($0) * width + offset) < width - 0.5 }
+    }
+}
+
 /// The month on screen and the picked day.
 struct CalendarPick: Equatable {
     /// First day of the month.

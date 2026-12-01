@@ -40,7 +40,7 @@ struct PhoneRootView: View {
             .accessibilityIdentifier("tab-home")
 
             Tab(value: Section.calendar) {
-                CalendarScreen(model: model)
+                CalendarScreen(model: model, monthPanel: $monthPanel)
             } label: {
                 tabLabel("Calendar", symbol: "calendar")
             }

@@ -5,14 +5,27 @@ import UIKit
 /// A month of payments: its days, its key, and under them the picked day's payments.
 struct CalendarScreen: View {
     let model: PhoneLibrary
+    /// The month panel, which the app's shell shows over everything.
+    @Binding var monthPanel: MonthPanelRequest?
 
     @State private var pick: CalendarPick
+    /// Where the days sit, on their own clock: a press or a finger picks up from exactly there.
+    @State private var slide = MonthSlide()
+    @State private var pageWidth: CGFloat = 402
+    /// Which way the title last moved: 1 a later month, -1 an earlier one.
+    @State private var titleDirection = 1
+    @State private var titleFrame: CGRect = .zero
     @State private var memo = CalendarMemo()
     @State private var detail: DetailRoute?
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(model: PhoneLibrary) {
+    /// The title's move, as on the Mac.
+    private static let titleCurve = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.3)
+
+    init(model: PhoneLibrary, monthPanel: Binding<MonthPanelRequest?>) {
         self.model = model
+        _monthPanel = monthPanel
         _pick = State(initialValue: CalendarPick(today: model.ledger.today, calendar: model.calendar))
     }
 
@@ -78,17 +91,103 @@ struct CalendarScreen: View {
         }
     }
 
+    // MARK: Moving between months
+
+    /// Changes the month with `change`, sliding the days by one page in `direction`. A press
+    /// while they still slide takes the next month from wherever they are.
+    private func move(_ direction: Int, _ change: () -> Void) {
+        guard direction != 0 else { return change() }
+        titleDirection = direction
+        if reduceMotion {
+            withAnimation(.easeOut(duration: 0.2)) { change() }
+            return
+        }
+        let from = slide.current
+        withAnimation(Self.titleCurve) { change() }
+        // The month that was showing is now one page back: it stays where it is, and all of
+        // them ease home from there.
+        slide.settle(from: from + CGFloat(direction) * pageWidth, velocity: 0, kind: .curve)
+    }
+
+    private func step(_ direction: Int) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        show(MonthRange.start(of: pick.month, offsetByMonths: direction, calendar: calendar))
+    }
+
+    private func show(_ month: Date) {
+        move(month > pick.month ? 1 : month < pick.month ? -1 : 0) { pick.show(month) }
+    }
+
+    private func showToday() {
+        let month = MonthRange.start(of: model.ledger.today, calendar: calendar)
+        move(month > pick.month ? 1 : month < pick.month ? -1 : 0) { pick.showToday() }
+    }
+
+    private func openMonths() {
+        PhonePanels.withoutAnimation {
+            monthPanel = MonthPanelRequest(
+                anchor: titleFrame,
+                // As far ahead as the Mac's.
+                model: MonthPickerModel(ledger: model.ledger, picked: pick.month, yearsAhead: 5),
+                onPick: show
+            )
+        }
+    }
+
+    /// The days follow the finger, and on release coast on with its speed to the nearest month.
+    private func swipe(_ phase: CalendarSwipe.Phase) {
+        switch phase {
+        case .began:
+            if !reduceMotion { slide.hold() }
+        case .changed(let dx):
+            if !reduceMotion { slide.drag(by: dx, limit: pageWidth * CGFloat(CalendarPaging.most)) }
+        case .ended(let dx, let velocity):
+            let offset = reduceMotion ? dx : slide.current
+            let pages = CalendarPaging.pages(offset: offset, velocity: velocity, width: pageWidth)
+            if pages != 0 {
+                tick(abs(pages))
+                titleDirection = pages > 0 ? 1 : -1
+                let month = MonthRange.start(of: pick.month, offsetByMonths: pages, calendar: calendar)
+                withAnimation(reduceMotion ? .easeOut(duration: 0.2) : Self.titleCurve) { pick.show(month) }
+            }
+            if !reduceMotion { slide.settle(from: offset + CGFloat(pages) * pageWidth, velocity: velocity, kind: .spring) }
+        }
+    }
+
+    /// A tick for each month that goes by.
+    private func tick(_ months: Int) {
+        let haptic = UISelectionFeedbackGenerator()
+        haptic.selectionChanged()
+        guard months > 1 else { return }
+        Task { @MainActor in
+            for _ in 1..<months {
+                try? await Task.sleep(for: .milliseconds(60))
+                haptic.selectionChanged()
+            }
+        }
+    }
+
     // MARK: Header
 
     private var header: some View {
         HStack(spacing: 6) {
-            Text(title)
-                .font(PhoneDS.font(.sansMedium, 26))
-                .tracking(-0.26)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("calendar-title")
-            Spacer(minLength: 0)
+            // Too narrow for all of it, the year goes first.
+            ViewThatFits(in: .horizontal) {
+                titleButton(withYear: true)
+                titleButton(withYear: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !pick.isThisMonth {
+                Button("Today", action: showToday)
+                    .buttonStyle(FormPillStyle())
+                    .accessibilityLabel(Text(verbatim: "Today"))
+                    .accessibilityIdentifier("calendar-today")
+                    .transition(.opacity)
+            }
+            HStack(spacing: -2) {
+                arrow("chevron.left", "Previous month", "calendar-previous") { step(-1) }
+                arrow("chevron.right", "Next month", "calendar-next") { step(1) }
+            }
         }
         .padding(.leading, 4)
         .frame(height: 44)
@@ -96,10 +195,69 @@ struct CalendarScreen: View {
         .padding(.top, -2)
     }
 
-    private var title: AttributedString {
+    private func titleButton(withYear: Bool) -> some View {
+        let isOpen = monthPanel != nil
+        return Button(action: openMonths) {
+            HStack(spacing: 8) {
+                ZStack(alignment: .leading) {
+                    Text(title(withYear: withYear))
+                        .font(PhoneDS.font(.sansMedium, 26))
+                        .tracking(-0.26)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .id(pick.month)
+                        .transition(titleTransition)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .rotationEffect(.degrees(isOpen ? -180 : 0))
+                    .animation(reduceMotion ? nil : PhonePanels.animation, value: isOpen)
+            }
+            .frame(height: 44)
+            .contentShape(Rectangle())
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { titleFrame = $0 }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "Month, \(HomeText.monthAndYear(pick.month, calendar: calendar, locale: locale))"))
+        .accessibilityHint("Choose another month.")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: step(1)
+            case .decrement: step(-1)
+            @unknown default: break
+            }
+        }
+        .accessibilityIdentifier("calendar-title")
+    }
+
+    private func arrow(_ symbol: String, _ label: LocalizedStringKey, _ identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var titleTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let shift = CGFloat(titleDirection) * 8
+        return .asymmetric(
+            insertion: .offset(x: shift).combined(with: .opacity), removal: .offset(x: -shift).combined(with: .opacity)
+        )
+    }
+
+    private func title(withYear: Bool) -> AttributedString {
         let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
         var name = AttributedString(pick.month.formatted(style.month(.wide)))
         name.foregroundColor = PhoneDS.Palette.ink
+        guard withYear else { return name }
         var year = AttributedString(" " + pick.month.formatted(style.year()))
         year.foregroundColor = PhoneDS.Palette.inkMuted
         year.font = PhoneDS.font(.sans, 26)
@@ -120,8 +278,53 @@ struct CalendarScreen: View {
 
     // MARK: Days
 
+    /// Only the days move; the weekdays and the key stay. The pages run to the screen's edges.
     private func days(_ month: CalendarMonth) -> some View {
-        CalendarGrid(month: month, picked: pick.day, calendar: calendar, onPick: tap)
+        // The room there is, whatever the pages take: they are as wide as it is.
+        Color.clear
+            .frame(height: CalendarGridSpace.height)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = max(1, $0) }
+            .overlay { pages(month) }
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(CalendarSwipe(onPhase: swipe))
+    }
+
+    @ViewBuilder
+    private func pages(_ month: CalendarMonth) -> some View {
+        if reduceMotion {
+            ZStack {
+                grid(month, picked: pick.day)
+                    .id(month.month)
+                    .transition(.opacity)
+            }
+        } else {
+            // Read here, so that a finger or a new slide redraws the pages.
+            let isSliding = slide.isAnimating
+            let _ = slide.resting
+            TimelineView(.animation(paused: !isSliding)) { context in
+                let offset = slide.value(at: context.date)
+                ZStack {
+                    ForEach(CalendarPaging.visible(offset: offset, width: pageWidth), id: \.self) { page in
+                        let shown = page == 0 ? month : memo.month(
+                            MonthRange.start(of: month.month, offsetByMonths: page, calendar: calendar), ledger: model.ledger, locale: locale
+                        )
+                        grid(shown, picked: page == 0 ? pick.day : nil)
+                            .frame(width: pageWidth)
+                            .offset(x: CGFloat(page) * pageWidth + offset)
+                            .transition(.identity)
+                            .id(shown.month)
+                            .allowsHitTesting(page == 0)
+                            .accessibilityHidden(page != 0)
+                    }
+                }
+                .animation(nil, value: month.month)
+            }
+        }
+    }
+
+    private func grid(_ month: CalendarMonth, picked: Date?) -> some View {
+        CalendarGrid(month: month, picked: picked, calendar: calendar, onPick: tap)
             .equatable()
             .padding(.horizontal, CalendarGridSpace.margin)
     }
@@ -169,7 +372,7 @@ private struct CalendarKey: View {
         // Side by side; on a narrow phone closer together, and then on two lines.
         ViewThatFits(in: .horizontal) {
             row(spacing: 16)
-            row(spacing: 10)
+            row(spacing: 8)
             VStack(alignment: .leading, spacing: 8) {
                 cycles(spacing: 16)
                 figures.lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: .infinity, alignment: .trailing)
@@ -179,9 +382,9 @@ private struct CalendarKey: View {
     }
 
     private func row(spacing: CGFloat) -> some View {
-        HStack(spacing: spacing) {
+        HStack(spacing: 0) {
             cycles(spacing: spacing)
-            Spacer(minLength: 0)
+            Spacer(minLength: spacing)
             figures.fixedSize()
         }
     }

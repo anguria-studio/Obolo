@@ -179,6 +179,45 @@ struct CalendarModelTests {
         #expect(same.day == Self.day(2026, 11, 2))
     }
 
+    // MARK: Changing month
+
+    @Test("An ordinary swipe turns one month, a hard flick several, and a short one none")
+    func paging() {
+        func pages(_ offset: CGFloat, _ velocity: CGFloat) -> Int { CalendarPaging.pages(offset: offset, velocity: velocity, width: 402) }
+        #expect(pages(0, 0) == 0 && pages(-120, 0) == 0 && pages(60, 0) == 0)
+        // Past halfway, or carried there.
+        #expect(pages(-210, 0) == 1 && pages(210, 0) == -1 && pages(-60, -500) == 1 && pages(60, 500) == -1)
+        // As fast as a finger usually goes.
+        #expect(pages(-150, -1200) == 1 && pages(-200, -2400) == 1 && pages(180, 2600) == -1)
+        #expect(pages(-200, -4000) == 5 && pages(200, 4000) == -5)
+        #expect(pages(-200, -40_000) == 12 && pages(200, 40_000) == -12)
+        // Dragged past halfway, then taken back.
+        #expect(pages(-260, 150) == 0 && pages(-380, 2000) == 0)
+        #expect(CalendarPaging.pages(offset: -100, velocity: -900, width: 0) == 0)
+    }
+
+    @Test("Only the pages in view are drawn")
+    func visiblePages() {
+        #expect(CalendarPaging.visible(offset: 0, width: 402) == [0])
+        #expect(CalendarPaging.visible(offset: -100, width: 402) == [0, 1] && CalendarPaging.visible(offset: 100, width: 402) == [-1, 0])
+        #expect(CalendarPaging.visible(offset: 402, width: 402) == [-1] && CalendarPaging.visible(offset: 1300, width: 402) == [-4, -3])
+    }
+
+    @Test("The panel reaches five years ahead, and the shown month's year; Home's stays")
+    func panel() {
+        let ledger = Self.ledger([Self.plan("A", on: Self.day(2025, 8, 14))])
+        #expect(MonthPickerModel(ledger: ledger, picked: nil).years == 2025...2027)
+        let here = MonthPickerModel(ledger: ledger, picked: Self.day(2026, 11, 1), yearsAhead: 5)
+        #expect(here.years == 2025...2031)
+        let december = here.cells(year: 2027)[11]
+        #expect(december.isAvailable && december.month == Self.day(2027, 12, 1))
+        let before = here.cells(year: 2025).filter(\.isAvailable).map(\.month).first
+        #expect(before == Self.day(2025, 8, 1))
+        let far = MonthPickerModel(ledger: ledger, picked: Self.day(2040, 3, 1), yearsAhead: 5)
+        #expect(far.years == 2025...2040 && far.openingYear == 2040 && far.canReturn)
+        #expect(MonthPickerModel(ledger: ledger, picked: Self.day(2020, 3, 1), yearsAhead: 5).years == 2020...2031)
+    }
+
     // MARK: The day's line
 
     private func line(_ date: Date, _ subscriptions: [Subscription] = []) -> CalendarDayText {

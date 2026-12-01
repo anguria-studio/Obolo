@@ -25,9 +25,18 @@ struct MonthPickerModel: Equatable {
     /// The first month with a record, or this month when it has none before.
     let earliest: Date
 
-    init(ledger: Ledger, picked: Date?) {
+    /// With `yearsAhead` it reaches that many years past this one, and the picked month's own
+    /// year wherever that is: Calendar's months have no end.
+    init(ledger: Ledger, picked: Date?, yearsAhead: Int? = nil) {
         calendar = ledger.calendar
-        years = MonthsYear.years(ledger: ledger)
+        let reached = MonthsYear.years(ledger: ledger)
+        if let yearsAhead {
+            let current = ledger.calendar.component(.year, from: ledger.today)
+            let shown = picked.map { ledger.calendar.component(.year, from: $0) } ?? current
+            years = min(reached.lowerBound, shown)...max(current + yearsAhead, shown)
+        } else {
+            years = reached
+        }
         current = MonthRange.start(of: ledger.today, calendar: ledger.calendar)
         self.picked = picked.map { MonthRange.start(of: $0, calendar: ledger.calendar) } ?? current
         earliest = min(ledger.recordBegins.map { MonthRange.start(of: $0, calendar: ledger.calendar) } ?? current, current)

@@ -2,7 +2,7 @@ import OboloCore
 import SwiftUI
 import UIKit
 
-/// Home asked for the month panel under its pill.
+/// The month panel, asked for under Home's pill or Calendar's title.
 struct MonthPanelRequest: Identifiable {
     let id = UUID()
     /// The pill, in the screen's coordinates.
