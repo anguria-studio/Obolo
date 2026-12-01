@@ -145,7 +145,8 @@ struct FormCurrencyPanel: View {
     var note: String?
     let onPick: (String) -> Void
     let onClose: () -> Void
-    @Environment(\.locale) private var locale
+
+    private static let width: CGFloat = 280
 
     var body: some View {
         FormPanelBox(title: "Currency", identifier: "currency-panel", onClose: onClose) {
@@ -156,27 +157,65 @@ struct FormCurrencyPanel: View {
                         .foregroundStyle(PhoneDS.Palette.inkMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
-                        .frame(width: 240, height: 40)
+                        .frame(width: Self.width, height: 40)
                         .overlay(alignment: .bottom) { PhoneDS.Palette.line.frame(height: 1) }
                 }
                 ScrollViewReader { reader in
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(choices, id: \.self) { code in
-                                PanelRow(
-                                    title: code, detail: SubscriptionDraft.symbol(of: code, locale: locale),
-                                    isCurrent: code == current, hasLine: code != choices.first, picks: true
-                                ) { onPick(code) }
-                                    .accessibilityLabel(Text(verbatim: locale.localizedString(forCurrencyCode: code) ?? code))
+                                CurrencyRow(code: code, isCurrent: code == current, hasLine: code != choices.first) { onPick(code) }
                                     .id(code)
                             }
                         }
                     }
                     .onAppear { reader.scrollTo(current, anchor: .center) }
                 }
-                .frame(width: 240, height: min(48 * 8, 48 * CGFloat(choices.count)))
+                .frame(width: Self.width, height: min(48 * 8, 48 * CGFloat(choices.count)))
             }
         }
+    }
+}
+
+/// A currency: its code and its name.
+private struct CurrencyRow: View {
+    let code: String
+    let isCurrent: Bool
+    let hasLine: Bool
+    let action: () -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let name = locale.localizedString(forCurrencyCode: code)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(verbatim: code)
+                    .font(PhoneDS.font(.mono, 16))
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .fixedSize()
+                Text(verbatim: name ?? "")
+                    .font(PhoneDS.font(.sans, 15))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(PhoneDS.Palette.accent)
+                    .opacity(isCurrent ? 1 : 0)
+                    .frame(width: 18)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 48)
+            .overlay(alignment: .top) {
+                if hasLine { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelRowStyle())
+        .accessibilityLabel(Text(verbatim: name.map { "\($0), \(code)" } ?? code))
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityIdentifier("panel-\(code)")
     }
 }
 

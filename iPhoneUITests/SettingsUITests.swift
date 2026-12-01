@@ -31,6 +31,9 @@ final class SettingsUITests: XCTestCase {
         app.buttons["settings-Base currency"].tap()
         XCTAssertTrue(app.buttons["panel-USD"].waitForExistence(timeout: 3))
         app.buttons["panel-USD"].tap()
+        let change = app.alerts.buttons["Change"]
+        XCTAssertTrue(change.waitForExistence(timeout: 3))
+        change.tap()
         sleep(1)
         XCTAssertEqual(app.buttons["settings-Base currency"].value as? String, "USD")
         // Home follows behind it.

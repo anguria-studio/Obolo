@@ -62,6 +62,10 @@ private struct SettingsRootPage: View {
 
     @State private var currencyFrame: CGRect = .zero
     @State private var currencies: CurrencyRoute?
+    /// The base picked, until it is confirmed. It stays while the alert goes, which names it.
+    @State private var base: String?
+    @State private var asksBase = false
+    @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
 
     private static let privacy = URL(string: "https://anguria.studio/obolo/privacy/")
@@ -109,11 +113,28 @@ private struct SettingsRootPage: View {
             FormCurrencyPanel(
                 choices: model.currencyChoices, current: model.document.settings.baseCurrency, note: "Totals are in this currency."
             ) { code in
-                write { try await model.setBaseCurrency(code) }
                 close()
+                guard code != model.document.settings.baseCurrency else { return }
+                // Once the panel has gone, the alert can come.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    base = code
+                    asksBase = true
+                }
             } onClose: { close() }
         }
+        .alert(
+            "Use \(base.map(currencyName) ?? "") for your totals?",
+            isPresented: $asksBase, presenting: base
+        ) { code in
+            Button("Cancel", role: .cancel) {}
+            Button("Change") { write { try await model.setBaseCurrency(code) } }
+        } message: { _ in
+            Text("Obolo gets new exchange rates. Prices without one stay out of your totals until they have it. Your subscriptions don’t change.")
+        }
     }
+
+    private func currencyName(_ code: String) -> String { locale.localizedString(forCurrencyCode: code) ?? code }
 
     private var footer: some View {
         VStack(spacing: 10) {

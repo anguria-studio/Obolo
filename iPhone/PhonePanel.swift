@@ -291,7 +291,7 @@ struct PanelRow: View {
     }
 }
 
-private struct PanelRowStyle: ButtonStyle {
+struct PanelRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.background(configuration.isPressed ? PhoneDS.Palette.bg300 : .clear)
     }
