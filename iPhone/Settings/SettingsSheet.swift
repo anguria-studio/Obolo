@@ -56,7 +56,7 @@ private struct SettingsRootPage: View {
     @State private var currencies: CurrencyRoute?
     @Environment(\.openURL) private var openURL
 
-    private static let privacy = URL(string: "https://github.com/anguria-studio/Obolo/blob/main/docs/privacy.md")
+    private static let privacy = URL(string: "https://anguria.studio/obolo/privacy/")
 
     var body: some View {
         SettingsPage("Settings", onClose: onClose) {
