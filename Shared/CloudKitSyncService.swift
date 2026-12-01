@@ -455,11 +455,14 @@ enum CloudSyncActiveFetch {
 
 /// One engine in place of another.
 enum CloudSyncEngineSwap {
-    /// Lets go of `old` and makes the next one.
-    static func replace<Engine: AnyObject>(
+    /// Cancels `old` before the next one is made. `CKSyncEngine` is documented for several
+    /// engines in a process only where each has a database of its own.
+    static func replace<Engine: AnyObject & Sendable>(
+        isolation: isolated (any Actor)? = #isolation,
         _ old: Engine?, cancel: (Engine) async -> Void, make: () -> Engine?
     ) async -> Engine? {
-        make()
+        if let old { await cancel(old) }
+        return make()
     }
 }
 
@@ -829,6 +832,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     private var firstFetchTask: Task<Void, Never>?
     private var firstFetchError: (any Error)?
     private var isRunning = false
+    /// Moves when a session starts, stops or changes account: an engine asked for by an
+    /// earlier one is not made.
+    private var sessionNumber = 0
 
     init(
         stateStore: CloudSyncStateStore,
@@ -851,6 +857,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     ) async {
         guard syncEngine == nil else { return }
         isRunning = true
+        sessionNumber += 1
         firstSyncBatchID = UUID()
         firstFetchError = nil
         self.receiveRemoteChanges = receiveRemoteChanges
@@ -928,6 +935,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
     func stop() async {
         isRunning = false
+        sessionNumber += 1
         firstFetchTask?.cancel()
         firstFetchTask = nil
         remoteReplayTask?.cancel()
@@ -1062,6 +1070,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     func approveCurrentAccount(localDocument: SyncedDocument) async {
         guard isRunning else { return }
         isRunning = false
+        sessionNumber += 1
         firstFetchTask?.cancel()
         firstFetchTask = nil
         remoteReplayTask?.cancel()
@@ -1399,7 +1408,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         #endif
     }
 
-    private func markInitialMergeCompleted() throws {
+    private func markInitialMergeCompleted() async throws {
         guard var mergedState = self.state,
               !mergedState.initialMergeCompleted,
               mergedState.pendingRemoteDocument == nil,
@@ -1411,7 +1420,27 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         firstFetchTask = nil
         // The first engine only fetched. Resume automatic sync with the saved
         // tokens and expose the upload queue after installing the reviewed changes.
-        initializeEngine()
+        //
+        // It is let go before the next one is made. `cancelOperations` is documented as
+        // asynchronous, so events of its may still come: `handleEvent` drops them, as
+        // `syncEngine` is another engine's or nil. That loses nothing:
+        // - a token or a batch dropped here was in neither the state nor its file, so the
+        //   next engine, made from the last token in the state, fetches from before it;
+        //   what it fetches twice merges to the same;
+        // - it had nothing to send: records wait for the merge that has only now been saved,
+        //   and its zone and record queues are filled only by `initializeEngine` and
+        //   `refreshEnginePendingChanges`, for the next engine;
+        // - an account change is told again: the next engine compares the account with the
+        //   one in the serialized state it starts from.
+        let session = sessionNumber
+        let first = syncEngine
+        syncEngine = nil
+        _ = await CloudSyncEngineSwap.replace(first) { await $0.cancelOperations() } make: { () -> CKSyncEngine? in
+            // Stopped, or on another account, while the first one was let go.
+            guard isRunning, sessionNumber == session, syncEngine == nil else { return nil }
+            initializeEngine()
+            return syncEngine
+        }
         refreshEnginePendingChanges()
     }
 
@@ -1478,7 +1507,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     /// Release queued uploads and stamp success only after the local merge commits.
     private func finishAppliedReplay() async throws {
         if state?.replayCompletesInitialMerge == true {
-            try markInitialMergeCompleted()
+            try await markInitialMergeCompleted()
         }
         try markSyncSuccessful()
     }
