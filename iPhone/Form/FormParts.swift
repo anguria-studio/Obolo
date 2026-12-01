@@ -189,7 +189,7 @@ struct FormSegments<Value: Hashable>: View {
                         .padding(.horizontal, 4)
                         .frame(maxWidth: .infinity)
                         .frame(height: height)
-                        .background(Capsule().fill(isOn ? PhoneDS.Palette.bg300 : .clear))
+                        .background { if isOn { PhoneSegmentOn() } }
                         .frame(height: 44)
                         .contentShape(Rectangle())
                 }
@@ -200,8 +200,8 @@ struct FormSegments<Value: Hashable>: View {
         }
         .padding(.horizontal, 3)
         .background {
-            Capsule().fill(PhoneDS.Palette.bg100)
-                .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+            Capsule().fill(PhoneDS.Palette.segmentTrack)
+                .overlay(Capsule().strokeBorder(PhoneDS.Palette.segmentTrackEdge, lineWidth: 1))
                 .frame(height: height + 6)
         }
         .accessibilityElement(children: .contain)

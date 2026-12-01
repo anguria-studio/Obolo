@@ -37,7 +37,7 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
     var body: some View {
         GeometryReader { screen in
             ZStack(alignment: Alignment(horizontal: edge, vertical: .top)) {
-                PhoneDS.Palette.bg000.opacity(0.5)
+                PhoneDS.Palette.scrim
                     .contentShape(Rectangle())
                     .onTapGesture(perform: close)
                     .accessibilityHidden(true)
@@ -228,7 +228,7 @@ private struct MenuPanel: View {
         .background(shape.fill(PhoneDS.Palette.bg200))
         .clipShape(shape)
         .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
-        .shadow(color: .black.opacity(0.6), radius: 25, y: 18)
+        .shadow(color: PhoneDS.Palette.panelShadow, radius: 25, y: 18)
         .contentShape(shape)
         .onTapGesture {}
         .accessibilityElement(children: .contain)

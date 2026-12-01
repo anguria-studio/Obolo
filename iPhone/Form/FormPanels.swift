@@ -115,7 +115,7 @@ struct FormPanelBox<Content: View>: View {
             .background(shape.fill(PhoneDS.Palette.bg200))
             .clipShape(shape)
             .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
-            .shadow(color: .black.opacity(0.6), radius: 25, y: 18)
+            .shadow(color: PhoneDS.Palette.panelShadow, radius: 25, y: 18)
             .contentShape(shape)
             .onTapGesture {}
             .accessibilityElement(children: .contain)
@@ -263,7 +263,7 @@ private struct FormIconPanel: View {
                 } label: {
                     Text(verbatim: PhoneIcon.letter(of: draft.name))
                         .font(PhoneDS.font(.mono, 16))
-                        .foregroundStyle(PhoneDS.Palette.accentInk)
+                        .foregroundStyle(PhoneDS.letterInk(color))
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
                         .background(shape.fill(PhoneDS.letter(color)))
