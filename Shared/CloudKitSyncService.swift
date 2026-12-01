@@ -330,19 +330,20 @@ struct CloudSyncStateFile: Codable, Sendable {
         return true
     }
 
-    // STUB: today's behaviour.
-    mutating func finishRemoteMerge(
-        with result: SyncMergeResult, merged: SyncedDocument, localDocument: SyncedDocument, iconFingerprints: [String: String]
-    ) { finishRemoteMerge(with: result, localDocument: localDocument, iconFingerprints: iconFingerprints) }
-
     /// The merge decides which payloads still need sending. The queue also carries icon
     /// changes that can have the same payload as the base and so are absent from the diff.
+    ///
+    /// `merged` is the remote state that the app merged. One that has grown since keeps
+    /// waiting, on the merged one as its base: taken for merged, the records that came in
+    /// between would read as deleted here.
     mutating func finishRemoteMerge(
         with result: SyncMergeResult,
+        merged: SyncedDocument? = nil,
         localDocument: SyncedDocument,
         iconFingerprints: [String: String]
     ) {
-        guard let remote = pendingRemoteDocument else { return }
+        guard let pending = pendingRemoteDocument else { return }
+        let remote = merged ?? pending
         let localRecords = localDocument.recordMap
         let remoteRecords = remote.recordMap
         var conflictsByID: [SyncRecordID: SyncConflict] = [:]
@@ -368,13 +369,14 @@ struct CloudSyncStateFile: Codable, Sendable {
             conflictsByID[$0.recordID] == nil
         }).changes
         baseDocument = remote
+        localIconFingerprints = iconFingerprints
+        guard remote == pending else { return }
         pendingRemoteDocument = nil
         pendingRemoteRecordIDs = nil
         let conflictNames = Set(conflicts.map {
             CloudKitRecordCodec.recordID(for: $0.recordID).recordName
         })
         pendingRemoteAssets = pendingRemoteAssets.filter { conflictNames.contains($0.key) }
-        localIconFingerprints = iconFingerprints
     }
 
     /// A fetched remote batch that the app has not applied yet.
@@ -1434,10 +1436,13 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         let task = Task {
             defer { remoteReplayTask = nil }
             guard let merge = await receiveRemoteChanges(base, remote, firstSync) else { return false }
-            return try await self.finishRemoteReplay(merge)
+            return try await self.finishRemoteReplay(merge, of: remote)
         }
         remoteReplayTask = task
-        return try await task.value
+        guard try await task.value else { return false }
+        // More came while that one merged: its own merge follows.
+        guard self.state?.canReplayRemoteChanges == true else { return true }
+        return try await replayRemoteChangesIfNeeded(approving: reviewID)
     }
 
     private func waitForRemoteReplay() async {
@@ -1446,7 +1451,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         }
     }
 
-    private func finishRemoteReplay(_ merge: CloudSyncAppliedMerge) async throws -> Bool {
+    private func finishRemoteReplay(_ merge: CloudSyncAppliedMerge, of merged: SyncedDocument) async throws -> Bool {
         guard isRunning, !Task.isCancelled,
               let currentState = self.state,
               !currentState.accountNeedsApproval,
@@ -1460,6 +1465,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
               let local = latestLocalSnapshot?.document else { return false }
         latestState.finishRemoteMerge(
             with: merge.result,
+            merged: merged,
             localDocument: local,
             iconFingerprints: iconFingerprints(in: local)
         )
