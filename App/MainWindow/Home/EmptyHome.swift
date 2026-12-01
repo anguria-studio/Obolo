@@ -147,16 +147,28 @@ private struct EmptySpendPanel: View {
 /// "Add subscription" and "Import CSV", the two ways into an empty list: on Home and
 /// on All.
 struct EmptyStateActions: View {
+    #if OBOLO_MAIL_PREVIEW
+    @Environment(\.openWindow) private var openWindow
+    #endif
     let model: AppModel
 
     var body: some View {
         HStack(spacing: 8) {
+            #if OBOLO_MAIL_PREVIEW
+            Button("Find subscriptions") { openWindow(id: "mail-finder") }
+                .buttonStyle(DSPrimaryButtonStyle(height: 32))
+                .dsFocusRing(Capsule())
+            Button("Add manually") { model.presentAdd() }
+                .buttonStyle(DSSecondaryButtonStyle(height: 32))
+                .dsFocusRing(Capsule())
+            #else
             Button("Add subscription") { model.presentAdd() }
                 .buttonStyle(DSPrimaryButtonStyle(height: 32))
                 .dsFocusRing(Capsule())
             Button("Import CSV") { ImportCoordinator.chooseAndPreview(model: model) }
                 .buttonStyle(DSSecondaryButtonStyle(height: 32))
                 .dsFocusRing(Capsule())
+            #endif
         }
         .fixedSize()
     }

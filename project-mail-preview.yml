@@ -1,0 +1,85 @@
+name: OboloMailPreview
+options:
+  deploymentTarget:
+    macOS: "26.0"
+packages:
+  OboloCore:
+    path: Core
+targets:
+  OboloMailPreview:
+    type: application
+    platform: macOS
+    info:
+      path: build/MailPreviewInfo.plist
+      properties:
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: studio.anguria.obolo.mailpreview.intent
+            CFBundleURLSchemes: [studio.anguria.obolo.mailpreview]
+    sources:
+      - path: App
+        excludes: [Info.plist]
+      - Shared
+      - path: MailPreview
+        excludes: ["*.entitlements", "*.applescript"]
+    postBuildScripts:
+      - name: Compile Mail reader
+        inputFiles:
+          - $(SRCROOT)/MailPreview/MailAccess.applescript
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MailAccess.scpt
+        script: |
+          /usr/bin/osacompile -o "$SCRIPT_OUTPUT_FILE_0" "$SCRIPT_INPUT_FILE_0"
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+      - sdk: CloudKit.framework
+    settings:
+      base:
+        PRODUCT_NAME: Obolo Mail Preview
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.mailpreview
+        MARKETING_VERSION: 1.0.1
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_MAIL_PREVIEW"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.finance
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: "Find subscriptions reads billing messages from the Mail account you choose and analyzes them on this Mac."
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: "Obolo can add subscription payments to your calendar if you enable calendar sync."
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: MailPreview/Preview.entitlements
+        CODE_SIGN_IDENTITY: "Apple Development"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: L2P2KC4C69
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS: YES
+  MailPreviewTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - MailPreviewTests
+      - MailPreview/MailReader.swift
+      - MailPreview/MailAnalysis.swift
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.mailpreview.tests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: ""
+schemes:
+  Obolo Mail Preview:
+    build:
+      targets:
+        OboloMailPreview: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - MailPreviewTests

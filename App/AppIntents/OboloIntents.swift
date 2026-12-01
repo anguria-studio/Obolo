@@ -140,7 +140,11 @@ enum OboloIntentLink: Equatable, Sendable {
     case upcoming
     case addSubscription(SubscriptionFormPrefill)
 
+    #if OBOLO_MAIL_PREVIEW
+    private static let scheme = "studio.anguria.obolo.mailpreview"
+    #else
     private static let scheme = "studio.anguria.obolo"
+    #endif
     private static let host = "intent"
 
     /// A link with no destination behind it. Opening it only makes SwiftUI build the

@@ -20,12 +20,16 @@ struct OboloApp: App {
     init() {
         let storeURL: URL
         let deviceStateURL: URL
+        #if !OBOLO_MAIL_PREVIEW
         let cloudSyncStateURL: URL
+        #endif
         let iconsDirectory: URL
         do {
             storeURL = try AppPaths.storeURL()
             deviceStateURL = try AppPaths.deviceStateURL()
+            #if !OBOLO_MAIL_PREVIEW
             cloudSyncStateURL = try AppPaths.cloudSyncStateURL()
+            #endif
             iconsDirectory = try AppPaths.iconsDirectory()
         } catch {
             preconditionFailure(
@@ -34,10 +38,14 @@ struct OboloApp: App {
         }
 
         LogoStore.configureSharedDirectory(iconsDirectory)
+        #if OBOLO_MAIL_PREVIEW
+        let cloudSyncService = DisabledCloudSyncService()
+        #else
         let cloudSyncService = CloudKitSyncService(
             stateStore: CloudSyncStateStore(url: cloudSyncStateURL),
             iconsDirectory: iconsDirectory
         )
+        #endif
         let model = AppModel(
             store: DocumentStore(url: storeURL),
             deviceStateStore: DeviceStateStore(url: deviceStateURL),
@@ -100,6 +108,14 @@ struct OboloApp: App {
         .handlesExternalEvents(matching: ["intent"])
         .commands { commands }
 
+        #if OBOLO_MAIL_PREVIEW
+        Window("Find subscriptions", id: "mail-finder") {
+            MailFinderView(model: model)
+        }
+        .defaultSize(width: 560, height: 515)
+        .defaultLaunchBehavior(.suppressed)
+        #endif
+
         Settings {
             // `model:` because the Categories & currencies and Data panes edit the
             // document rather than the settings.
@@ -148,6 +164,9 @@ struct OboloApp: App {
 
         CommandGroup(replacing: .importExport) {
             Group {
+                #if OBOLO_MAIL_PREVIEW
+                Button("Find subscriptions…") { openWindow(id: "mail-finder") }
+                #endif
                 Button("Import CSV") { importCSV() }
                     .keyboardShortcut("i")
                 Button("Export CSV") { exportCSV() }
