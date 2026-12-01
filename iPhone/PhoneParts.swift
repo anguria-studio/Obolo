@@ -1,12 +1,12 @@
 import SwiftUI
 
 extension View {
-    /// A large sheet in the app's own look: a grab handle, the near-black ground and a
+    /// A large sheet in the app's own look: a grab handle, the app's ground and a
     /// faint top edge.
     func phoneSheet() -> some View {
         VStack(spacing: 0) {
             Capsule()
-                .fill(PhoneDS.Palette.bg400)
+                .fill(PhoneDS.Palette.grab)
                 .frame(width: 38, height: 5)
                 .padding(.top, 8)
                 .accessibilityHidden(true)
@@ -14,7 +14,7 @@ extension View {
         }
         .background {
             UnevenRoundedRectangle(topLeadingRadius: PhoneSheet.radius, topTrailingRadius: PhoneSheet.radius, style: .continuous)
-                .stroke(PhoneDS.Palette.ink.opacity(0.08), lineWidth: 2)
+                .stroke(PhoneDS.Palette.sheetEdge, lineWidth: 2)
                 // Only the top edge: it fades before the sides.
                 .mask(alignment: .top) { Rectangle().frame(height: PhoneSheet.radius) }
                 .ignoresSafeArea()
@@ -37,6 +37,16 @@ extension View {
 
 enum PhoneSheet {
     static let radius: CGFloat = 38
+}
+
+/// A switch's picked option: a white pill in light, where `bg300` would vanish on the track.
+struct PhoneSegmentOn: View {
+    var body: some View {
+        Capsule()
+            .fill(PhoneDS.Palette.segmentOn)
+            .shadow(color: PhoneDS.Palette.segmentShadow, radius: 1.5, y: 1)
+            .overlay(Capsule().strokeBorder(PhoneDS.Palette.segmentOnEdge, lineWidth: 1))
+    }
 }
 
 /// A 40 pt circle on a sheet's top row.

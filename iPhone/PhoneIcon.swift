@@ -10,26 +10,29 @@ struct PhoneIcon: View {
     /// A logo that was fetched but is not saved yet.
     var unsaved: FormLogo.Found?
 
+    @Environment(\.colorScheme) private var colorScheme
+
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: (size / 4).rounded(), style: .continuous) }
 
     var body: some View {
         Group {
-            if let logo {
-                // The site's own dark icon sits on the tile; any other logo on white.
+            if let logo = logo?.image(isDark: colorScheme == .dark) {
+                // In dark the site's own dark icon sits on the tile; any other logo on white,
+                // with an edge in light, where white is the ground too.
                 Image(uiImage: logo.image)
                     .resizable()
                     .interpolation(.high)
-                    .aspectRatio(contentMode: logo.isDark ? .fit : .fill)
-                    .padding(logo.isDark ? size * 0.14 : 0)
+                    .aspectRatio(contentMode: logo.isOnTile ? .fit : .fill)
+                    .padding(logo.isOnTile ? size * 0.14 : 0)
                     .frame(width: size, height: size)
-                    .background(logo.isDark ? PhoneDS.Palette.bg300 : .white)
+                    .background(logo.isOnTile ? PhoneDS.Palette.bg300 : .white)
                     .clipShape(shape)
-                    .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: logo.isDark ? 1 : 0))
+                    .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: logo.isOnTile || colorScheme == .light ? 1 : 0))
             } else if case .letter(let color) = subscription.icon {
                 // Picked on purpose: the colour, as on the Mac.
                 Text(verbatim: Self.letter(of: subscription.name))
                     .font(PhoneDS.font(.monoMedium, (size * 0.37).rounded()))
-                    .foregroundStyle(PhoneDS.Palette.accentInk)
+                    .foregroundStyle(PhoneDS.letterInk(color))
                     .frame(width: size, height: size)
                     .background(shape.fill(PhoneDS.letter(color)))
             } else {
@@ -73,9 +76,16 @@ struct PhoneIcon: View {
 @Observable
 final class PhoneLogos {
     struct Logo {
-        let image: UIImage
+        let light: UIImage?
         /// The site's own dark-mode version.
-        let isDark: Bool
+        let dark: UIImage?
+
+        /// The Mac's choice: in dark the dark one, if there is one. In light only the light
+        /// one; without it, the letter.
+        func image(isDark: Bool) -> (image: UIImage, isOnTile: Bool)? {
+            if isDark, let dark { return (dark, true) }
+            return light.map { ($0, false) }
+        }
     }
 
     static let shared = PhoneLogos()
@@ -95,15 +105,17 @@ final class PhoneLogos {
     }
 
     static func logo(_ found: FormLogo.Found) -> Logo? {
-        found.dark.flatMap(UIImage.init(data:)).map { Logo(image: $0, isDark: true) }
-            ?? UIImage(data: found.logo).map { Logo(image: $0, isDark: false) }
+        logo(light: UIImage(data: found.logo), dark: found.dark.flatMap(UIImage.init(data:)))
+    }
+
+    private static func logo(light: UIImage?, dark: UIImage?) -> Logo? {
+        light == nil && dark == nil ? nil : Logo(light: light, dark: dark)
     }
 
     func logo(named name: String) -> Logo? {
         _ = revision
         if let known = cache[name] { return known }
-        let logo = read(files.darkURL(besideLogo: name)).map { Logo(image: $0, isDark: true) }
-            ?? read(files.url(name)).map { Logo(image: $0, isDark: false) }
+        let logo = Self.logo(light: read(files.url(name)), dark: read(files.darkURL(besideLogo: name)))
         cache[name] = .some(logo)
         return logo
     }
