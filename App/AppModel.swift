@@ -1750,9 +1750,7 @@ final class AppModel {
     /// Re-points the table at a new base. Downloaded rates go — they answered a
     /// question nobody is asking any more — and typed ones stay.
     private func rebaseRates(to newBase: String) {
-        let code = Subscription.normalizedCurrency(newBase)
-        let kept = document.rates.rates.filter { $0.key != code && $0.value.source == .manual }
-        document.rates = RateTable(base: code, rates: kept)
+        document.rates = document.rates.rebased(to: newBase)
         rateRefreshState = .idle
     }
 

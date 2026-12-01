@@ -118,6 +118,13 @@ public struct RateTable: Codable, Hashable, Sendable {
         rates.removeValue(forKey: Subscription.normalizedCurrency(currency))
     }
 
+    /// The table for a new base. Downloaded rates go: they answered a question nobody is
+    /// asking any more. Typed ones stay.
+    public func rebased(to newBase: String) -> RateTable {
+        let code = Subscription.normalizedCurrency(newBase)
+        return RateTable(base: code, rates: rates.filter { $0.key != code && $0.value.source == .manual })
+    }
+
     // MARK: - Automatic rates
 
     /// Folds a downloaded set of rates in, leaving every hand-entered one alone.

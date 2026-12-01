@@ -103,7 +103,7 @@ private struct FormPanelLayer: View {
 // MARK: - Panels
 
 /// What every panel of the form is drawn on.
-private struct FormPanelBox<Content: View>: View {
+struct FormPanelBox<Content: View>: View {
     let title: String
     let identifier: String
     let onClose: () -> Void
@@ -139,31 +139,44 @@ private struct FormListPanel<Rows: View>: View {
     }
 }
 
-private struct FormCurrencyPanel: View {
+struct FormCurrencyPanel: View {
     let choices: [String]
     let current: String
+    /// A line over the list.
+    var note: String?
     let onPick: (String) -> Void
     let onClose: () -> Void
     @Environment(\.locale) private var locale
 
     var body: some View {
         FormPanelBox(title: "Currency", identifier: "currency-panel", onClose: onClose) {
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(choices, id: \.self) { code in
-                            PanelRow(
-                                title: code, detail: SubscriptionDraft.symbol(of: code, locale: locale),
-                                isCurrent: code == current, hasLine: code != choices.first, picks: true
-                            ) { onPick(code) }
-                                .accessibilityLabel(Text(verbatim: locale.localizedString(forCurrencyCode: code) ?? code))
-                                .id(code)
+            VStack(spacing: 0) {
+                if let note {
+                    Text(verbatim: note)
+                        .font(PhoneDS.font(.sans, 13))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .frame(width: 240, height: 40)
+                        .overlay(alignment: .bottom) { PhoneDS.Palette.line.frame(height: 1) }
+                }
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(choices, id: \.self) { code in
+                                PanelRow(
+                                    title: code, detail: SubscriptionDraft.symbol(of: code, locale: locale),
+                                    isCurrent: code == current, hasLine: code != choices.first, picks: true
+                                ) { onPick(code) }
+                                    .accessibilityLabel(Text(verbatim: locale.localizedString(forCurrencyCode: code) ?? code))
+                                    .id(code)
+                            }
                         }
                     }
+                    .onAppear { reader.scrollTo(current, anchor: .center) }
                 }
-                .onAppear { reader.scrollTo(current, anchor: .center) }
+                .frame(width: 240, height: min(48 * 8, 48 * CGFloat(choices.count)))
             }
-            .frame(width: 240, height: min(48 * 8, 48 * CGFloat(choices.count)))
         }
     }
 }

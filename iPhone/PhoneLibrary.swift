@@ -41,6 +41,17 @@ final class PhoneLibrary {
     @ObservationIgnored private var isWritingRates = false
     private(set) var loadError: String?
 
+    /// What Settings says about the last refresh of the rates.
+    enum RateRefreshState: Equatable {
+        case idle, refreshing
+        case failed(String)
+    }
+
+    private(set) var rateRefreshState = RateRefreshState.idle
+
+    /// When an answer last came, whatever it said.
+    var ratesCheckedAt: Date? { [document.rates.lastCheckedAt, lastUnchangedCheck].compactMap { $0 }.max() }
+
     /// What one refresh of the rates asks for.
     private struct RateRequest: Equatable {
         let base: String
@@ -319,14 +330,20 @@ final class PhoneLibrary {
         let base = document.settings.baseCurrency
         let symbols = document.rates.currenciesNeedingRates(in: document)
         inFlightRateRequest = RateRequest(base: base, symbols: symbols)
-        guard let result = try? await rateService.fetch(base: base, symbols: symbols) else { return }
-        await storeRates(result.ratesToBase, asOf: result.asOf, base: base)
+        rateRefreshState = .refreshing
+        do {
+            let result = try await rateService.fetch(base: base, symbols: symbols)
+            await storeRates(result.ratesToBase, asOf: result.asOf, base: base)
+            rateRefreshState = .idle
+        } catch {
+            rateRefreshState = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        }
     }
 
     private func shouldRefreshRates(force: Bool) -> Bool {
         guard document.settings.autoUpdateRates else { return false }
         return RateRefreshPolicy.shouldRefresh(
-            lastCheckedAt: [document.rates.lastCheckedAt, lastUnchangedCheck].compactMap { $0 }.max(),
+            lastCheckedAt: ratesCheckedAt,
             automaticAsOf: document.rates.automaticAsOf,
             now: now(),
             force: force,
@@ -361,6 +378,56 @@ final class PhoneLibrary {
         next.rates = rates
         guard (try? await store.save(next)) != nil else { return }
         apply(next)
+    }
+
+    // MARK: Settings
+
+    /// A change of the settings, the rates or the categories, in a write of its own. It waits
+    /// for one under way: two taps in a row are two changes, not a refusal.
+    private func change(_ edit: (inout StoreDocument) -> Void) async throws {
+        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
+        let latest = try await beginWrite()
+        defer { isBusy = false }
+        var next = latest
+        edit(&next)
+        guard next != latest else { return }
+        try await store.save(next)
+        apply(next)
+    }
+
+    /// The Mac's change of base: typed rates stay, downloaded ones go and are asked for again.
+    func setBaseCurrency(_ currency: String) async throws {
+        let code = Subscription.normalizedCurrency(currency)
+        guard code.count == 3, code != document.settings.baseCurrency else { return }
+        try await change {
+            $0.settings.baseCurrency = code
+            $0.rates = $0.rates.rebased(to: code)
+        }
+        rateRefreshState = .idle
+        Task { await refreshRates(force: true) }
+    }
+
+    func setAutoUpdateRates(_ isOn: Bool) async throws {
+        guard isOn != document.settings.autoUpdateRates else { return }
+        try await change { $0.settings.autoUpdateRates = isOn }
+        if isOn { Task { await refreshRates(force: true) } }
+    }
+
+    /// A typed rate. One that is not above zero keeps the old.
+    func setRate(_ value: Decimal, for currency: String) async throws {
+        guard value > 0 else { return }
+        let updated = DocumentStore.storedDate(now())
+        try await change { $0.rates.setRate(value, for: currency, updatedAt: updated) }
+    }
+
+    func removeRate(for currency: String) async throws {
+        try await change { $0.rates.removeRate(for: currency) }
+    }
+
+    /// Gives a typed rate up for the next downloaded one.
+    func useAutomaticRate(for currency: String) async throws {
+        try await removeRate(for: currency)
+        Task { await refreshRates(force: true) }
     }
 
     /// A currency with nothing to convert it is worth a request of its own.

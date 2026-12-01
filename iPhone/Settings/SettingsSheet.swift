@@ -1,0 +1,104 @@
+import OboloCore
+import SwiftUI
+
+/// Settings, over Home. Every change applies at once.
+struct SettingsSheet: View {
+    enum Page: Hashable { case rates }
+
+    let model: PhoneLibrary
+
+    @State private var path: [Page] = []
+    @State private var problem: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            SettingsRootPage(model: model, path: $path, write: write, onClose: { dismiss() })
+                .navigationDestination(for: Page.self) { page in
+                    switch page {
+                    case .rates: RatesPage(model: model, write: write)
+                    }
+                }
+        }
+        .phoneSheet()
+        .alert("Couldn’t save", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(problem ?? "")
+        }
+    }
+
+    private func write(_ change: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do { try await change() } catch { problem = error.localizedDescription }
+        }
+    }
+}
+
+/// How a page changes the library.
+typealias SettingsWrite = (@escaping @MainActor () async throws -> Void) -> Void
+
+private struct SettingsRootPage: View {
+    let model: PhoneLibrary
+    @Binding var path: [SettingsSheet.Page]
+    let write: SettingsWrite
+    let onClose: () -> Void
+
+    @State private var currencyFrame: CGRect = .zero
+    @State private var currencies: CurrencyRoute?
+    @Environment(\.openURL) private var openURL
+
+    private static let privacy = URL(string: "https://github.com/anguria-studio/Obolo/blob/main/docs/privacy.md")
+
+    var body: some View {
+        SettingsPage("Settings", onClose: onClose) {
+            SettingsSection(title: "Money") {
+                SettingsLinkRow(
+                    label: "Base currency", value: model.document.settings.baseCurrency, isMono: true, isPanel: true,
+                    onFrame: { currencyFrame = $0 }
+                ) {
+                    PhonePanels.withoutAnimation { currencies = CurrencyRoute(anchor: currencyFrame) }
+                }
+                SettingsLinkRow(label: "Exchange rates", value: model.document.settings.autoUpdateRates ? "Automatic" : "Off") {
+                    path.append(.rates)
+                }
+            }
+            footer
+        }
+        .phonePanel($currencies, anchor: \.anchor, edge: .trailing) { _, close in
+            FormCurrencyPanel(
+                choices: model.currencyChoices, current: model.document.settings.baseCurrency, note: "Totals are in this currency."
+            ) { code in
+                write { try await model.setBaseCurrency(code) }
+                close()
+            } onClose: { close() }
+        }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 10) {
+            if let privacy = Self.privacy {
+                Button("Privacy") { openURL(privacy) }
+                    .font(PhoneDS.font(.sans, 15))
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .frame(minHeight: 44)
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens in the browser")
+            }
+            Text(verbatim: Self.version)
+                .font(PhoneDS.font(.mono, 12))
+                .foregroundStyle(PhoneDS.Palette.inkDisabled)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private static let version: String = {
+        let info = Bundle.main.infoDictionary
+        return "Obolo \(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
+    }()
+
+    private struct CurrencyRoute: Identifiable {
+        let id = UUID()
+        let anchor: CGRect
+    }
+}

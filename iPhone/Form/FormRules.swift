@@ -258,8 +258,11 @@ struct FormRate: Equatable {
     }
 
     /// What was typed, as a rate: above zero, as on the Mac.
-    func value(_ currency: String) -> Decimal? {
-        let text = self[currency].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+    func value(_ currency: String) -> Decimal? { Self.parse(self[currency]) }
+
+    /// A typed rate, by either decimal mark; `nil` for what is not one.
+    static func parse(_ text: String) -> Decimal? {
+        let text = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
         guard !text.isEmpty, text.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }), text.filter({ $0 == "." }).count <= 1,
               let value = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), value > 0
         else { return nil }

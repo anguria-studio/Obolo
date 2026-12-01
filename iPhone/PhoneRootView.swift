@@ -76,7 +76,7 @@ struct PhoneRootView: View {
             SubscriptionFormSheet(model: model, original: nil, draft: route.draft)
         }
         .sheet(isPresented: $showsSettings) {
-            PlaceholderSheet(title: "Settings", text: "Settings arrive in a later build.")
+            SettingsSheet(model: model)
         }
         #if DEBUG
         .onAppear {
@@ -156,29 +156,5 @@ struct PhoneRootView: View {
     private struct NewSubscription: Identifiable {
         let id = UUID()
         let draft: SubscriptionDraft
-    }
-}
-
-private struct PlaceholderSheet: View {
-    let title: LocalizedStringKey
-    let text: LocalizedStringKey
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Text(text)
-                .font(PhoneDS.font(.sans, 15))
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(PhoneDS.Palette.bg100)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }
-                    }
-                }
-        }
-        .presentationDetents([.medium])
     }
 }

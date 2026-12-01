@@ -90,6 +90,7 @@ targets:
       - path: iPhone/Calendar/CalendarModel.swift
       - path: iPhone/Detail/DetailFigures.swift
       - path: iPhone/Form/FormRules.swift
+      - path: iPhone/Settings/RatesModel.swift
       - path: Shared/IsoScene.swift
       - path: Shared/LogoFetcher.swift
       - path: Shared/LogoRaster.swift
