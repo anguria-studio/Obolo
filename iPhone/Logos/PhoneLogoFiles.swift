@@ -9,6 +9,9 @@ struct PhoneLogoFiles: Sendable {
     /// Posted when a logo was written or removed.
     static let changed = Notification.Name("PhoneLogoFilesChanged")
 
+    /// Posted when one came through iCloud: its `id`, and the `directory`.
+    static let arrived = Notification.Name("PhoneLogoFilesArrived")
+
     static let standard: PhoneLogoFiles = {
         #if DEBUG
         // A fixture's logos stay away from the library's.
@@ -35,6 +38,20 @@ struct PhoneLogoFiles: Sendable {
         if let darkPNG = dark.flatMap(PhoneLogoPixels.png) { _ = write(darkPNG, to: darkURL) }
         NotificationCenter.default.post(name: Self.changed, object: nil)
         return name
+    }
+
+    func has(_ filename: String) -> Bool {
+        url(filename).map { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) } ?? false
+    }
+
+    func hasDark(besideLogo filename: String) -> Bool {
+        darkURL(besideLogo: filename).map { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) } ?? false
+    }
+
+    /// A dark version found after its logo.
+    func storeDark(_ data: Data, besideLogo filename: String) {
+        guard let url = darkURL(besideLogo: filename), let png = PhoneLogoPixels.png(data), write(png, to: url) else { return }
+        NotificationCenter.default.post(name: Self.changed, object: nil)
     }
 
     static func filename(for id: UUID) -> String { "\(id.uuidString).png" }

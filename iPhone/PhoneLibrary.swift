@@ -25,7 +25,7 @@ final class PhoneLibrary {
 
     let calendar: Calendar
     private let store: DocumentStore
-    private let logos: PhoneLogoFiles
+    let logos: PhoneLogoFiles
     /// Looks logos up for the form.
     let logoFetcher: any LogoFetching
     private let rateService: any RateFetching
@@ -73,6 +73,7 @@ final class PhoneLibrary {
         rateService: any RateFetching = RateService(),
         defaults: UserDefaults = .standard,
         calendar: Calendar = .autoupdatingCurrent,
+        sync: PhoneSync? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.store = store
@@ -82,7 +83,14 @@ final class PhoneLibrary {
         self.defaults = defaults
         self.calendar = calendar
         self.now = now
+        self.sync = sync
         ledger = Ledger(document: .initial(), today: now(), calendar: calendar)
+        sync?.library = self
+        guard sync != nil else { return }
+        NotificationCenter.default.addObserver(forName: PhoneLogoFiles.arrived, object: nil, queue: .main) { [weak self, directory = logos.directory] note in
+            guard let id = note.userInfo?["id"] as? UUID, note.userInfo?["directory"] as? URL == directory else { return }
+            MainActor.assumeIsolated { self?.logoDidArrive(for: id) }
+        }
     }
 
     func load() async {
@@ -97,6 +105,7 @@ final class PhoneLibrary {
             apply(try await readDocument())
             // After the first figures, never before them.
             Task { await refreshRates() }
+            if let sync { Task { await sync.libraryDidLoad() } }
         } catch {
             // readDocument records the error and leaves the last readable snapshot intact.
         }
@@ -228,18 +237,20 @@ final class PhoneLibrary {
             next.upsert(subscription)
             next.rates = rates
             do {
-                try await store.save(next)
+                try await commit(next)
             } catch {
                 // A new one that was not written leaves no logo behind.
                 if stored == nil, let filename = subscription.icon.imageFilename { logos.delete(filename) }
                 throw error
             }
-            apply(next)
             // An edit that dropped the logo leaves a file nothing names. One fetched again
             // keeps its name, and has already replaced it.
             if let previous = stored?.icon.imageFilename, previous != subscription.icon.imageFilename {
                 logos.delete(previous)
             }
+        } else if logo != nil {
+            // The same name, and another picture: sync looks at the file.
+            sync?.didSave(latest)
         }
         refreshRatesForNewCurrencies()
         return subscription
@@ -257,12 +268,13 @@ final class PhoneLibrary {
               let filename = logos.store(logo.logo, dark: logo.dark, for: id)
         else { return false }
         // The file it already names, back in its place.
-        guard subscription.icon != .image(filename) else { return true }
+        guard subscription.icon != .image(filename) else {
+            sync?.didSave(next)
+            return true
+        }
         subscription.icon = .image(filename)
         next.upsert(subscription)
-        guard (try? await store.save(next)) != nil else { return false }
-        apply(next)
-        return true
+        return (try? await commit(next)) != nil
     }
 
     /// Marks a subscription cancelled: it stops charging today, and its access runs to
@@ -275,8 +287,7 @@ final class PhoneLibrary {
         subscription.billingStoppedOn = BillingDay(now(), calendar: calendar)
         subscription.endsOn = endsOn
         next.upsert(subscription)
-        try await store.save(next)
-        apply(next)
+        try await commit(next)
     }
 
     /// Removes a subscription, and its logo after it. Sync needs nothing more: it finds a
@@ -286,8 +297,7 @@ final class PhoneLibrary {
         defer { isBusy = false }
         guard let index = next.subscriptions.firstIndex(where: { $0.id == id }) else { throw WriteError.missingSubscription }
         let removed = next.subscriptions.remove(at: index)
-        try await store.save(next)
-        apply(next)
+        try await commit(next)
         if let filename = removed.icon.imageFilename { logos.delete(filename) }
     }
 
@@ -379,8 +389,7 @@ final class PhoneLibrary {
         }
         rates.lastCheckedAt = checked
         next.rates = rates
-        guard (try? await store.save(next)) != nil else { return }
-        apply(next)
+        try? await commit(next)
     }
 
     // MARK: Settings
@@ -394,8 +403,7 @@ final class PhoneLibrary {
         var next = latest
         edit(&next)
         guard next != latest else { return }
-        try await store.save(next)
-        apply(next)
+        try await commit(next)
     }
 
     /// The Mac's change of base: typed rates stay, downloaded ones go and are asked for again.
@@ -468,10 +476,7 @@ final class PhoneLibrary {
         var next = latest
         let result = CSVImporter.apply(preview.keeping(selected), to: &next, createMissingCategories: createMissingCategories)
         if result.inserted > 0 { next.settings.hasCompletedFirstRun = true }
-        if next != latest {
-            try await store.save(next)
-            apply(next)
-        }
+        if next != latest { try await commit(next) }
         refreshRatesForNewCurrencies()
         return result
     }
@@ -508,6 +513,8 @@ final class PhoneLibrary {
         // Read as any library is, with an older one's rows brought up to date.
         apply(try await readDocument())
         isLoaded = true
+        // As any other edit, by the Mac's rule.
+        sync?.didSave(document)
         rateRefreshState = .idle
         // Missing rates are asked for at once, older ones by the usual day.
         let missing = document.rates.currenciesNeedingRates(in: document).contains { !document.rates.hasRate(for: $0) }
@@ -680,7 +687,7 @@ final class PhoneLibrary {
     /// elsewhere is visible and a file which no longer decodes is left intact. The caller
     /// gives it back (`isBusy`).
     private func beginWrite() async throws -> StoreDocument {
-        while isBusy, isWritingRates { try? await Task.sleep(for: .milliseconds(10)) }
+        while isBusy, isWritingRates || isMerging { try? await Task.sleep(for: .milliseconds(10)) }
         guard !isBusy else { throw WriteError.busy }
         guard isLoaded, loadError == nil else { throw WriteError.notLoaded }
         isBusy = true
@@ -688,6 +695,7 @@ final class PhoneLibrary {
             let latest = try await readDocument()
             if latest != document {
                 apply(latest)
+                sync?.didSave(latest)
                 // Changed elsewhere, it can bring a currency of its own.
                 refreshRatesForNewCurrencies()
             }
@@ -715,6 +723,88 @@ final class PhoneLibrary {
             loadError = error.localizedDescription
             throw error
         }
+    }
+
+    /// Writes a document that a write has claimed, and tells sync, in that order.
+    private func commit(_ next: StoreDocument) async throws {
+        try await store.save(next)
+        apply(next)
+        sync?.didSave(next)
+    }
+
+    // MARK: Sync
+
+    /// `nil` in a fixture, or under a held clock.
+    let sync: PhoneSync?
+
+    /// What comes from iCloud is being written: a form's Save waits for it.
+    @ObservationIgnored private var isMerging = false
+
+    /// Puts what is shown on disk, and a safety copy beside it: what a session starts from.
+    func writeForSync(backingUp: Bool) async throws {
+        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
+        _ = try await beginWrite()
+        defer { isBusy = false }
+        // An older library's rows may have been brought up to date as it was read.
+        if try await store.load() != document { try await store.save(document) }
+        guard backingUp else { return }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        let name = "Obolo before iCloud \(formatter.string(from: now())) \(UUID().uuidString.prefix(8)).json"
+        try await store.backup(
+            to: store.url.deletingLastPathComponent()
+                .appending(path: AppPaths.cloudSyncBackupsDirectoryName, directoryHint: .isDirectory)
+                .appending(path: name, directoryHint: .notDirectory)
+        )
+    }
+
+    /// One merge, in a write of its own: against the newest library, with nothing between.
+    /// `merge` gives the document to write, if any, and what became of it.
+    func mergeForSync<Outcome>(
+        _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (document: StoreDocument?, outcome: Outcome)?
+    ) async throws -> Outcome? {
+        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
+        isMerging = true
+        defer { isMerging = false }
+        let latest = try await beginWrite()
+        defer { isBusy = false }
+        guard let (next, outcome) = merge(latest, now(), calendar) else { return nil }
+        guard let next else { return outcome }
+        if next != latest { try await store.save(next) }
+        sync?.didMerge()
+        apply(next)
+        refreshRatesForNewCurrencies()
+        return outcome
+    }
+
+    @ObservationIgnored private var arrivedLogos: [Subscription.ID] = []
+    @ObservationIgnored private(set) var arrivedLogosTask: Task<Void, Never>?
+
+    /// A logo came through iCloud, which doesn't carry its dark version: its site is asked for
+    /// one, one site at a time.
+    func logoDidArrive(for id: Subscription.ID) {
+        guard !arrivedLogos.contains(id) else { return }
+        arrivedLogos.append(id)
+        guard arrivedLogosTask == nil else { return }
+        arrivedLogosTask = Task { [weak self] in
+            while let self, !self.arrivedLogos.isEmpty { await self.fetchDarkVersion(for: self.arrivedLogos.removeFirst()) }
+            self?.arrivedLogosTask = nil
+        }
+    }
+
+    private func fetchDarkVersion(for id: Subscription.ID) async {
+        guard let subscription = subscription(id), let filename = subscription.icon.imageFilename,
+              logos.has(filename), !logos.hasDark(besideLogo: filename),
+              // Its own website only: an account page is never asked.
+              let domain = Subscription.normalizedDomain(subscription.website),
+              let dark = await logoFetcher.fetchDarkVersion(domain: domain),
+              // It may have changed while the site answered.
+              let current = self.subscription(id), current.icon == subscription.icon,
+              Subscription.normalizedDomain(current.website) == domain, !logos.hasDark(besideLogo: filename)
+        else { return }
+        logos.storeDark(dark, besideLogo: filename)
     }
 
     /// Called whenever the library, the day or what it holds may have changed.

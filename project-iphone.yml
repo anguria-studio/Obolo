@@ -16,10 +16,13 @@ targetTemplates:
     dependencies:
       - package: OboloCore
         product: OboloCore
+      - sdk: CloudKit.framework
     settings:
       base:
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
+        # OBOLO_PHONE_DEV: iCloud only in the Development environment, in a zone of its own.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_PHONE OBOLO_PHONE_DEV"
 
 targets:
   OboloiPhone:
@@ -43,6 +46,8 @@ targets:
       - path: Shared/BackupLibrary.swift
       - path: Shared/ReminderWords.swift
       - path: Shared/AppPaths.swift
+      - path: Shared/CloudSyncService.swift
+      - path: Shared/CloudKitSyncService.swift
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
       - path: App/Resources/Fonts
@@ -110,6 +115,9 @@ targets:
       - path: Shared/BackupLibrary.swift
       - path: Shared/ReminderWords.swift
       - path: Shared/AppPaths.swift
+      - path: Shared/CloudSyncService.swift
+      - path: Shared/CloudKitSyncService.swift
+      - path: iPhone/Sync
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift
       - path: iPhone/PhoneTokens.swift

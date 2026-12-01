@@ -1,0 +1,344 @@
+import Foundation
+import Observation
+import OboloCore
+
+/// iCloud sync on this phone: whether it is on, what it says, and the session behind it.
+///
+/// Every write of the library comes here in the order it reached the disk; what comes from
+/// iCloud goes into the library by the library's own write path. While it is off, nothing is
+/// asked of iCloud, not even for its account.
+@MainActor
+@Observable
+final class PhoneSync {
+    private(set) var isOn = false
+    private(set) var status: CloudSyncSnapshot = .disabled
+    private(set) var review: FirstSyncReview?
+    /// What went wrong here, rather than in the service.
+    private(set) var localError: String?
+    /// A batch from iCloud that did not go into the library.
+    private(set) var remoteError: String?
+    /// An action is under way.
+    private(set) var isActing = false
+
+    /// The environment and zone, in a build that may sync; the pages are hidden in another.
+    let environment: CloudEnvironment?
+
+    @ObservationIgnored weak var library: PhoneLibrary?
+    @ObservationIgnored private let deviceStore: DeviceStateStore
+    @ObservationIgnored private let makeService: @MainActor () -> any CloudSyncService
+    /// Asks for silent pushes, once sync is on.
+    @ObservationIgnored private let onStart: @MainActor () -> Void
+    @ObservationIgnored private var service: (any CloudSyncService)?
+    /// `nil` while what this phone has on file can't be read.
+    @ObservationIgnored private var deviceState: DeviceState?
+    @ObservationIgnored private var session: UUID?
+    @ObservationIgnored private var remoteRevision = 0
+    @ObservationIgnored private var replaysAfterSave = false
+    @ObservationIgnored private var hasLoaded = false
+    @ObservationIgnored private var isStarting = false
+    @ObservationIgnored private let actions = SerialQueue()
+    @ObservationIgnored private let calls = SerialQueue()
+
+    init(
+        environment: CloudEnvironment?, deviceStore: DeviceStateStore,
+        makeService: @escaping @MainActor () -> any CloudSyncService, onStart: @escaping @MainActor () -> Void = {}
+    ) {
+        self.environment = environment
+        self.deviceStore = deviceStore
+        self.makeService = makeService
+        self.onStart = onStart
+    }
+
+    /// The last of the safety backups.
+    var backup: BackupEntry? { library?.keptBackups.first }
+
+    // MARK: The library
+
+    /// It was read: sync goes on where it was on.
+    func libraryDidLoad() async {
+        await actions.enqueue { [self] in
+            if !hasLoaded {
+                hasLoaded = true
+                do {
+                    let state = try await deviceStore.load()
+                    deviceState = state
+                    isOn = state.cloudSyncEnabled
+                } catch {
+                    localError = "Obolo cannot read the settings for this iPhone. \(error.localizedDescription)"
+                }
+            }
+            guard isOn, session == nil else { return }
+            await begin()
+        }.value
+    }
+
+    /// `document` is on disk.
+    func didSave(_ document: StoreDocument) {
+        guard isOn else { return }
+        guard let session else {
+            // Nothing to go on from before: the library has only now been read.
+            Task { await libraryDidLoad() }
+            return
+        }
+        let snapshot = CloudSyncLocalSnapshot(document: SyncedDocument(document: document), remoteRevision: remoteRevision)
+        send(in: session) { await $0.localDocumentDidSave(snapshot) }
+        if replaysAfterSave, status.phase != .paused, status.phase != .disabled, !status.requiresAccountApproval {
+            replaysAfterSave = false
+            send(in: session) { await $0.replayRemoteChanges(approving: nil) }
+        }
+    }
+
+    /// Waits for the calls made so far: for tests.
+    func settle() async { await calls.enqueue {}.value }
+
+    // MARK: Actions
+
+    /// A backup first, then it is on.
+    func turnOn() async {
+        await act { [self] in
+            guard !isOn, environment != nil, let library else { return }
+            guard var state = deviceState else {
+                fail("Obolo cannot turn on iCloud sync because it cannot read the settings for this iPhone.")
+                return
+            }
+            do {
+                try await library.writeForSync(backingUp: true)
+                state.cloudSyncEnabled = true
+                try await deviceStore.save(state)
+                deviceState = state
+                isOn = true
+                localError = nil
+            } catch {
+                fail("Obolo did not turn on iCloud sync. \(error.localizedDescription)")
+                return
+            }
+            startSession()
+        }
+    }
+
+    /// What is here and what is in iCloud both stay.
+    func turnOff() async { await turnOff(ifReviewing: nil) }
+
+    /// The review's Cancel.
+    func cancel(_ review: FirstSyncReview) async { await turnOff(ifReviewing: review.id) }
+
+    private func turnOff(ifReviewing id: UUID?) async {
+        // At once: nothing that comes from here on is of any session.
+        guard isOn, id == nil || review?.id == id else { return }
+        endSession()
+        await act { [self] in
+            guard isOn else { return }
+            endSession()
+            if var state = deviceState {
+                state.cloudSyncEnabled = false
+                do {
+                    try await deviceStore.save(state)
+                    deviceState = state
+                    localError = nil
+                } catch {
+                    // Off now, though it would be on at the next launch.
+                    localError = "Obolo cannot save the settings for this iPhone. \(error.localizedDescription)"
+                }
+            }
+            isOn = false
+            status = .disabled
+            await stop()
+        }
+    }
+
+    /// A start under way ends first: it would go on after it. Anything else is cut short. A
+    /// later start comes after it either way.
+    private func stop() async {
+        guard let service else { return }
+        if !isStarting { await service.stop() }
+        calls.enqueue { await service.stop() }
+    }
+
+    func retry() async {
+        await act { [self] in
+            guard isOn else { return }
+            endSession()
+            await stop()
+            await begin()
+        }
+    }
+
+    /// Goes on with another account, or another zone, after another backup.
+    func approveAccount() async {
+        await act { [self] in
+            guard let session, status.requiresAccountApproval, let library else { return }
+            do {
+                try await library.writeForSync(backingUp: true)
+            } catch {
+                localError = "Obolo did not continue iCloud sync. \(error.localizedDescription)"
+                return
+            }
+            guard self.session == session else { return }
+            localError = nil
+            review = nil
+            status = CloudSyncSnapshot(phase: .preparing)
+            let local = SyncedDocument(document: library.document)
+            send(in: session) { await $0.approveCurrentAccount(localDocument: local) }
+        }
+    }
+
+    /// The service fetches again, and asks again where anything has changed.
+    func confirm(_ review: FirstSyncReview) async {
+        guard let session, self.review?.id == review.id else { return }
+        isActing = true
+        defer { isActing = false }
+        await send(in: session) { await $0.replayRemoteChanges(approving: review.id) }.value
+    }
+
+    func resolve(_ id: SyncRecordID, _ choice: SyncConflictChoice) async {
+        guard let session, status.conflicts.contains(where: { $0.recordID == id }) else { return }
+        await send(in: session) { await $0.resolveConflict(id, choice: choice) }.value
+    }
+
+    private func act(_ work: @escaping @MainActor () async -> Void) async {
+        await actions.enqueue { [self] in
+            isActing = true
+            defer { isActing = false }
+            await work()
+        }.value
+    }
+
+    private func fail(_ message: String) {
+        status = CloudSyncSnapshot(phase: .failed, message: message)
+        localError = message
+    }
+
+    // MARK: The session
+
+    /// Starts from what is on disk.
+    private func begin() async {
+        guard environment != nil else {
+            fail("This build of Obolo cannot use iCloud.")
+            return
+        }
+        guard let library else { return }
+        do {
+            try await library.writeForSync(backingUp: false)
+        } catch {
+            fail("Obolo cannot start iCloud sync. \(error.localizedDescription)")
+            return
+        }
+        localError = nil
+        startSession()
+    }
+
+    private func startSession() {
+        guard let library, environment != nil, isOn, session == nil else { return }
+        let session = UUID()
+        self.session = session
+        remoteRevision = 0
+        status = CloudSyncSnapshot(phase: .preparing)
+        let service = service ?? makeService()
+        self.service = service
+        onStart()
+        let local = SyncedDocument(document: library.document)
+        send(in: session) { [weak self] service in
+            self?.isStarting = true
+            defer { self?.isStarting = false }
+            await service.start(
+                localDocument: local,
+                receiveRemoteChanges: { [weak self] base, remote, firstSync in
+                    await self?.receive(base: base, remote: remote, firstSync: firstSync, in: session)
+                },
+                reportStatus: { [weak self] snapshot in await self?.report(snapshot, in: session) }
+            )
+        }
+    }
+
+    private func endSession() {
+        session = nil
+        review = nil
+        remoteError = nil
+        replaysAfterSave = false
+    }
+
+    @discardableResult
+    private func send(in session: UUID, _ call: @escaping @MainActor (any CloudSyncService) async -> Void) -> Task<Void, Never> {
+        calls.enqueue { [self] in
+            guard self.session == session, let service else { return }
+            await call(service)
+        }
+    }
+
+    private func report(_ snapshot: CloudSyncSnapshot, in session: UUID) {
+        guard self.session == session else { return }
+        status = snapshot
+        if [.paused, .disabled, .failed].contains(snapshot.phase) { review = nil }
+    }
+
+    private enum Outcome {
+        case review(FirstSyncReview)
+        case merged(SyncMergeResult)
+        case unmergeable
+    }
+
+    private func receive(
+        base: SyncedDocument, remote: SyncedDocument, firstSync: FirstSyncBatch?, in session: UUID
+    ) async -> CloudSyncAppliedMerge? {
+        guard self.session == session, let library else { return nil }
+        let outcome: Outcome?
+        do {
+            outcome = try await library.mergeForSync { [self] latest, today, calendar in
+                // Turned off while it waited for its turn.
+                guard self.session == session else { return nil }
+                let local = SyncedDocument(document: latest)
+                guard let result = try? SyncMerge.merge(base: base, local: local, remote: remote, today: today, calendar: calendar) else {
+                    return (nil, .unmergeable)
+                }
+                if let review = firstSync?.requiredReview(for: result, local: local, remote: remote, previous: review) {
+                    return (nil, .review(review))
+                }
+                return (result.document.applying(to: latest), .merged(result))
+            }
+        } catch {
+            guard self.session == session else { return nil }
+            // The next save here that succeeds asks for it again.
+            replaysAfterSave = true
+            remoteError = "Obolo cannot save the iCloud changes on this iPhone. Obolo tries again when it saves your next change."
+            return nil
+        }
+        guard self.session == session, let outcome else { return nil }
+        switch outcome {
+        case .unmergeable:
+            review = nil
+            // A save cannot help this batch, so none asks for it again.
+            replaysAfterSave = false
+            remoteError = "Obolo cannot merge the iCloud changes. Update Obolo and try again."
+            return nil
+        case .review(let review):
+            self.review = review
+            remoteError = nil
+            return nil
+        case .merged(let result):
+            review = nil
+            remoteError = nil
+            replaysAfterSave = false
+            return CloudSyncAppliedMerge(result: result, remoteRevision: remoteRevision)
+        }
+    }
+
+    /// A merge is in the library, whose saves from here on include it.
+    func didMerge() { remoteRevision += 1 }
+}
+
+/// One after another, in the order they were asked for.
+@MainActor
+private final class SerialQueue {
+    private var tail: Task<Void, Never>?
+
+    @discardableResult
+    func enqueue(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = tail
+        let task = Task {
+            await previous?.value
+            await work()
+        }
+        tail = task
+        return task
+    }
+}
