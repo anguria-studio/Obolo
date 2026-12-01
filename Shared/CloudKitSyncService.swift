@@ -232,6 +232,56 @@ struct CloudSyncStateFile: Codable, Sendable {
         removePendingChange(for: change.recordID, when: change)
     }
 
+    /// Whether the engine's token may be saved now. Before the first merge, the last good one
+    /// stays after an error, so a retry fetches any unreadable page again.
+    func acceptsToken(firstFetchFailed: Bool) -> Bool {
+        !accountNeedsApproval && (initialMergeCompleted || !firstFetchFailed)
+    }
+
+    /// The zone's own fetch ended, with or without an error.
+    mutating func noteZoneFetch(error: CKError.Code?) {}
+
+    /// Takes in what a fetch brought. Returns whether there is anything to keep.
+    mutating func ingest(saved: [CKRecord], deleted: [CKRecord.ID]) throws -> Bool {
+        var changes: [SyncChange] = []
+        for record in saved {
+            guard record.recordID.zoneID == CloudKitRecordCodec.zoneID else { continue }
+            let decoded: CloudKitRecordCodec.DecodedRecord
+            do {
+                decoded = try CloudKitRecordCodec.decode(record)
+            } catch {
+                if !initialMergeCompleted, CloudKitRecordCodec.syncRecordID(for: record.recordID) != nil { throw error }
+                continue
+            }
+            changes.append(.save(decoded.record))
+            let name = record.recordID.recordName
+            recordSystemFields[name] = CloudKitRecordCodec.systemFields(for: record)
+            if let iconData = decoded.iconData {
+                pendingRemoteAssets[name] = iconData
+            } else if case .subscription = decoded.record {
+                pendingRemoteAssets.removeValue(forKey: name)
+            }
+        }
+        for recordID in deleted {
+            guard let id = CloudKitRecordCodec.syncRecordID(for: recordID) else { continue }
+            changes.append(.delete(id))
+            recordSystemFields.removeValue(forKey: recordID.recordName)
+            pendingRemoteAssets.removeValue(forKey: recordID.recordName)
+        }
+        guard !changes.isEmpty else { return false }
+        stageRemoteChanges(SyncChangeSet(changes: changes))
+        return true
+    }
+
+    // STUB: today's behaviour.
+    struct UnreadRecord: Codable, Sendable { var payload: Data? }
+    var unreadRecords: [String: UnreadRecord]? { get { nil } set {} }
+    var hasUnreadRecords: Bool { false }
+    mutating func readUnreadRecords() -> Bool { false }
+    mutating func finishRemoteMerge(
+        with result: SyncMergeResult, merged: SyncedDocument, localDocument: SyncedDocument, iconFingerprints: [String: String]
+    ) { finishRemoteMerge(with: result, localDocument: localDocument, iconFingerprints: iconFingerprints) }
+
     /// The merge decides which payloads still need sending. The queue also carries icon
     /// changes that can have the same payload as the base and so are absent from the diff.
     mutating func finishRemoteMerge(
@@ -302,6 +352,35 @@ struct CloudSyncStateFile: Codable, Sendable {
         if accountNeedsApproval { return .paused }
         if !initialMergeCompleted || hasUnappliedRemoteChanges { return .syncing }
         return pendingChanges.isEmpty ? .current : .syncing
+    }
+}
+
+/// Which zones a fetch may read. `isIsolated` is a test build, which reads its own zone only.
+struct CloudSyncFetchScope {
+    let scope: CKSyncEngine.FetchChangesOptions.Scope
+
+    init(asked: CKSyncEngine.FetchChangesOptions.Scope, needsApproval: Bool, isIsolated: Bool) {
+        let zoneID = CloudKitRecordCodec.zoneID
+        if isIsolated {
+            scope = .zoneIDs(!needsApproval && asked.contains(zoneID) ? [zoneID] : [])
+        } else {
+            scope = needsApproval ? .allExcluding([zoneID]) : asked
+        }
+    }
+}
+
+// STUB
+enum CloudSyncActiveFetch {
+    static func isDue(_ state: CloudSyncStateFile?, last: Date?, now: Date) -> Bool { false }
+}
+
+/// One engine in place of another.
+enum CloudSyncEngineSwap {
+    /// Lets go of `old` and makes the next one.
+    static func replace<Engine: AnyObject>(
+        _ old: Engine?, cancel: (Engine) async -> Void, make: () -> Engine?
+    ) async -> Engine? {
+        make()
     }
 }
 
@@ -975,9 +1054,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         do {
             switch event {
             case .stateUpdate(let update):
-                guard var state, !state.accountNeedsApproval else { return }
-                // Keep the last good token so a retry fetches any unreadable page again.
-                if !state.initialMergeCompleted, firstFetchError != nil { return }
+                guard var state, state.acceptsToken(firstFetchFailed: firstFetchError != nil) else { return }
                 state.engineState = update.stateSerialization
                 try persist(state)
                 self.state = state
@@ -998,6 +1075,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                     try await pauseForRemovedZone(using: syncEngine)
                 } else if !state.initialMergeCompleted, !isMissingFreshValidationZone(error) {
                     firstFetchError = error
+                } else {
+                    var noted = state
+                    noted.noteZoneFetch(error: error.code)
+                    try persist(noted)
+                    self.state = noted
                 }
             case .didFetchChanges:
                 // The explicit first fetch also reports database-level failures,
@@ -1085,14 +1167,15 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     ) async -> CKSyncEngine.FetchChangesOptions {
         var options = context.options
         #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
-        let zoneID = CloudKitRecordCodec.zoneID
-        let allowed = state?.accountNeedsApproval != true && options.scope.contains(zoneID)
-        options.scope = .zoneIDs(allowed ? [zoneID] : [])
-        options.prioritizedZoneIDs = options.prioritizedZoneIDs.filter { allowed && $0 == zoneID }
+        let isIsolated = true
         #else
-        guard state?.accountNeedsApproval == true else { return options }
-        options.scope = .allExcluding([CloudKitRecordCodec.zoneID])
+        let isIsolated = false
         #endif
+        let scope = CloudSyncFetchScope(
+            asked: options.scope, needsApproval: state?.accountNeedsApproval == true, isIsolated: isIsolated
+        )
+        options.scope = scope.scope
+        if isIsolated { options.prioritizedZoneIDs = options.prioritizedZoneIDs.filter { scope.scope.contains($0) } }
         return options
     }
 
@@ -1124,46 +1207,10 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         _ event: CKSyncEngine.Event.FetchedRecordZoneChanges
     ) async throws {
         guard var state, !state.accountNeedsApproval else { return }
-        var changes: [SyncChange] = []
-
-        for modification in event.modifications {
-            guard modification.record.recordID.zoneID == CloudKitRecordCodec.zoneID else { continue }
-            let decoded: CloudKitRecordCodec.DecodedRecord
-            do {
-                decoded = try CloudKitRecordCodec.decode(modification.record)
-            } catch {
-                if !state.initialMergeCompleted,
-                   CloudKitRecordCodec.syncRecordID(for: modification.record.recordID) != nil {
-                    throw error
-                }
-                Self.log.error(
-                    "Cloud sync ignored an invalid record: \(error.localizedDescription, privacy: .public)"
-                )
-                continue
-            }
-            changes.append(.save(decoded.record))
-            let name = modification.record.recordID.recordName
-            state.recordSystemFields[name] = CloudKitRecordCodec.systemFields(
-                for: modification.record
-            )
-            if let iconData = decoded.iconData {
-                state.pendingRemoteAssets[name] = iconData
-            } else if case .subscription = decoded.record {
-                state.pendingRemoteAssets.removeValue(forKey: name)
-            }
-        }
-
-        for deletion in event.deletions {
-            guard let id = CloudKitRecordCodec.syncRecordID(for: deletion.recordID) else { continue }
-            changes.append(.delete(id))
-            let name = deletion.recordID.recordName
-            state.recordSystemFields.removeValue(forKey: name)
-            state.pendingRemoteAssets.removeValue(forKey: name)
-        }
-
-        guard !changes.isEmpty else { return }
+        guard try state.ingest(
+            saved: event.modifications.map(\.record), deleted: event.deletions.map(\.recordID)
+        ) else { return }
         if !state.initialMergeCompleted { firstSyncBatchID = UUID() }
-        state.stageRemoteChanges(SyncChangeSet(changes: changes))
         try keepRemoteChanges(state)
         try await replayRemoteChangesIfNeeded()
     }
