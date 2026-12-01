@@ -430,6 +430,52 @@ final class PhoneLibrary {
         Task { await refreshRates(force: true) }
     }
 
+    /// Trimmed; an empty name keeps the old.
+    func renameCategory(_ id: OboloCore.Category.ID, to name: String) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        try await changeCategory(id) { $0.name = name }
+    }
+
+    func setCategoryHue(_ hue: CategoryHue, of id: OboloCore.Category.ID) async throws {
+        try await changeCategory(id) { $0.tint = hue }
+    }
+
+    private func changeCategory(_ id: OboloCore.Category.ID, _ edit: (inout OboloCore.Category) -> Void) async throws {
+        try await change { document in
+            guard let index = document.categories.firstIndex(where: { $0.id == id }) else { return }
+            edit(&document.categories[index])
+        }
+    }
+
+    @discardableResult
+    func addCategory() async throws -> OboloCore.Category {
+        var added: OboloCore.Category?
+        try await change {
+            let new = $0.newCategory()
+            $0.categories.append(new)
+            added = new
+        }
+        return added ?? .unknown
+    }
+
+    /// From one place in the order to another, counted before the move.
+    func moveCategory(from source: Int, to destination: Int) async throws {
+        try await change {
+            guard $0.categories.indices.contains(source), (0...$0.categories.count).contains(destination) else { return }
+            $0.categories = $0.movingCategory(from: IndexSet(integer: source), to: destination)
+        }
+    }
+
+    /// Its subscriptions move to the fallback, as `StoreDocument.removeCategory` has it. `false`
+    /// where the document refuses.
+    @discardableResult
+    func deleteCategory(_ id: OboloCore.Category.ID) async throws -> Bool {
+        var isGone = false
+        try await change { isGone = $0.removeCategory(id: id) }
+        return isGone
+    }
+
     /// A currency with nothing to convert it is worth a request of its own.
     private func refreshRatesForNewCurrencies() {
         let missing = document.rates.currenciesNeedingRates(in: document).contains { !document.rates.hasRate(for: $0) }

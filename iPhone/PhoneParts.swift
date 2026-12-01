@@ -43,13 +43,18 @@ enum PhoneSheet {
 struct PhoneCircleButton: View {
     let symbol: String
     let label: LocalizedStringKey
+    let tint: Color
     let action: () -> Void
     /// Where it is, in the screen's coordinates.
     var onFrame: (CGRect) -> Void = { _ in }
 
-    init(symbol: String, label: LocalizedStringKey, onFrame: @escaping (CGRect) -> Void = { _ in }, action: @escaping () -> Void) {
+    init(
+        symbol: String, label: LocalizedStringKey, tint: Color = PhoneDS.Palette.inkMuted,
+        onFrame: @escaping (CGRect) -> Void = { _ in }, action: @escaping () -> Void
+    ) {
         self.symbol = symbol
         self.label = label
+        self.tint = tint
         self.onFrame = onFrame
         self.action = action
     }
@@ -58,7 +63,7 @@ struct PhoneCircleButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .foregroundStyle(tint)
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(PhoneDS.Palette.bg200))
                 .overlay(Circle().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))

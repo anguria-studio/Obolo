@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Settings, over Home. Every change applies at once.
 struct SettingsSheet: View {
-    enum Page: Hashable { case rates }
+    enum Page: Hashable { case rates, categories }
 
     let model: PhoneLibrary
 
@@ -17,6 +17,7 @@ struct SettingsSheet: View {
                 .navigationDestination(for: Page.self) { page in
                     switch page {
                     case .rates: RatesPage(model: model, write: write)
+                    case .categories: CategoriesPage(model: model, write: write)
                     }
                 }
         }
@@ -61,6 +62,9 @@ private struct SettingsRootPage: View {
                 }
                 SettingsLinkRow(label: "Exchange rates", value: model.document.settings.autoUpdateRates ? "Automatic" : "Off") {
                     path.append(.rates)
+                }
+                SettingsLinkRow(label: "Categories", value: "\(model.document.categories.count)", isMono: true) {
+                    path.append(.categories)
                 }
             }
             footer

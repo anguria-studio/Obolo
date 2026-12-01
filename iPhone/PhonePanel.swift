@@ -17,6 +17,8 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
 
     @State private var isShown = false
     @State private var size: CGSize = .zero
+    /// The keyboard's top, from the screen's bottom: a panel with a field keeps clear of it.
+    @State private var keyboard: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `spotlight` is drawn over the scrim where the button is, so that it stays bright.
@@ -58,14 +60,19 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
         .opacity(isShown ? 1 : 0)
         .ignoresSafeArea()
         .onAppear { withAnimation(PhonePanels.animation) { isShown = true } }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let screen = (note.object as? UIScreen)?.bounds.height ?? frame.maxY
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { keyboard = max(0, screen - frame.minY) }
+        }
     }
 
     /// Under its button where it fits, or else over it, or else as near as the screen lets.
     private func top(in height: CGFloat) -> CGFloat {
-        let under = anchor.maxY + gap, lowest = height - 34 - size.height
+        let under = anchor.maxY + gap, lowest = height - max(34, keyboard + 8) - size.height
         if under <= lowest { return under }
         let over = anchor.minY - gap - size.height
-        return over >= 62 ? over : max(62, lowest)
+        return over >= 62 ? max(62, min(over, lowest)) : max(62, lowest)
     }
 
     private func close() {
@@ -139,6 +146,28 @@ extension View {
         fullScreenCover(item: item) { shown in
             PhonePanelLayer(anchor: anchor(shown), edge: edge) {
                 PhonePanels.withoutAnimation { item.wrappedValue = nil }
+            } panel: { close in
+                panel(shown, close)
+            }
+            .presentationBackground(.clear)
+            .preferredColorScheme(.dark)
+        }
+    }
+}
+
+extension View {
+    /// Any panel under a row, which stays bright over the scrim.
+    func phonePanelWithSpotlight<Item: Identifiable, Spotlight: View, Panel: View>(
+        _ item: Binding<Item?>,
+        anchor: @escaping (Item) -> CGRect,
+        @ViewBuilder spotlight: @escaping (Item) -> Spotlight,
+        @ViewBuilder panel: @escaping (Item, _ close: @escaping () -> Void) -> Panel
+    ) -> some View {
+        fullScreenCover(item: item) { shown in
+            PhonePanelLayer(anchor: anchor(shown), gap: 6) {
+                PhonePanels.withoutAnimation { item.wrappedValue = nil }
+            } spotlight: {
+                spotlight(shown)
             } panel: { close in
                 panel(shown, close)
             }

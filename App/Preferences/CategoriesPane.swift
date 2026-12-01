@@ -15,9 +15,7 @@ struct CategoriesPane: View {
     /// opens ready to be named.
     @FocusState private var focusedCategory: OboloCore.Category.ID?
 
-    private var categories: [OboloCore.Category] {
-        model.document.categories.sorted { $0.sortOrder < $1.sortOrder }
-    }
+    private var categories: [OboloCore.Category] { model.document.orderedCategories }
 
     var body: some View {
         PrefPage(tab: .categories) {
@@ -66,7 +64,7 @@ struct CategoriesPane: View {
     // MARK: - Category edits
 
     private func count(in category: OboloCore.Category) -> Int {
-        model.document.subscriptions.count { $0.categoryID == category.id }
+        model.document.subscriptionCount(in: category)
     }
 
     private func rename(_ category: OboloCore.Category, to name: String) {
@@ -85,11 +83,7 @@ struct CategoriesPane: View {
 
     private func addCategory() {
         var list = categories
-        let new = OboloCore.Category(
-            name: "New category",
-            tint: CategoryHue.roundRobin(list.count),
-            sortOrder: (list.map(\.sortOrder).max() ?? -1) + 1
-        )
+        let new = model.document.newCategory()
         list.append(new)
         model.updateCategories(list)
         // Next turn of the run loop: the row has to exist before its field can take
@@ -102,30 +96,14 @@ struct CategoriesPane: View {
     }
 
     private func move(from offsets: IndexSet, to destination: Int) {
-        var list = categories
-        list.move(fromOffsets: offsets, toOffset: destination)
-        // `sortOrder` is a position, not an array index, so reordering rewrites it.
-        for index in list.indices { list[index].sortOrder = index }
-        model.updateCategories(list)
+        model.updateCategories(model.document.movingCategory(from: offsets, to: destination))
     }
 
-    /// The fallback bucket is where a deleted category's subscriptions go, so it cannot
-    /// itself be deleted — and neither can the last one standing.
-    ///
-    /// Both rules are `StoreDocument.removeCategory`'s, and this only has to agree with
-    /// them well enough to disable a button. By ID, never by name: the user may rename
-    /// the bucket, and a second category they happen to call "Other" is an ordinary one.
-    private func canDelete(_ category: OboloCore.Category) -> Bool {
-        category.id != OboloCore.Category.fallbackID
-            && category.id != model.document.fallbackCategoryID
-            && categories.count > 1
-    }
+    private func canDelete(_ category: OboloCore.Category) -> Bool { model.document.canDelete(category) }
 
     /// The delete button's tooltip, which for a category that has to stay says why.
     private func deleteHelp(_ category: OboloCore.Category) -> String {
-        if canDelete(category) { return "Delete “\(category.name)”" }
-        if categories.count <= 1 { return "The last category cannot be deleted." }
-        return "Subscriptions from a deleted category move here, so it cannot be deleted."
+        model.document.reasonToKeep(category) ?? "Delete “\(category.name)”"
     }
 
     private func requestDelete(_ category: OboloCore.Category) {
@@ -133,21 +111,10 @@ struct CategoriesPane: View {
         pendingCategoryDelete = category
     }
 
-    /// What the bucket is actually called. Read from the document rather than from the
-    /// constant, because the user may have renamed it and the alert has to name the place
-    /// their subscriptions are really going.
-    private var fallbackName: String {
-        model.document.category(id: model.document.fallbackCategoryID)?.name
-            ?? OboloCore.Category.fallbackName
-    }
+    private var fallbackName: String { model.document.fallbackCategoryName }
 
     private var deleteMessage: String {
-        guard let category = pendingCategoryDelete else { return "" }
-        let held = count(in: category)
-        guard held > 0 else { return "This category has no subscriptions." }
-        return held == 1
-            ? "Its 1 subscription moves to \(fallbackName)."
-            : "Its \(held) subscriptions move to \(fallbackName)."
+        pendingCategoryDelete.map { model.document.deleteMessage(for: $0) } ?? ""
     }
 
     private func deleteCategory(_ category: OboloCore.Category) {

@@ -148,4 +148,87 @@ struct SettingsTests {
         let failed = status(.failed("Obolo has no connection."), checked: day(4), asOf: day(3))
         #expect(failed.title == "Updated today, 08:12" && failed.detail == "Obolo has no connection." && failed.isFailure)
     }
+
+    // MARK: Categories
+
+    @Test("A category is renamed, trimmed, and an empty name keeps the old")
+    func rename() async throws {
+        let (library, store, root) = try await library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = Category.seeded[0].id
+        try await library.renameCategory(id, to: "  Films \n")
+        #expect(library.document.category(id: id)?.name == "Films")
+        try await library.renameCategory(id, to: "   ")
+        try await library.renameCategory(UUID(), to: "Nothing")
+        #expect(library.document.category(id: id)?.name == "Films" && library.document.categories.count == Category.seeded.count)
+        try await library.setCategoryHue(.lime, of: id)
+        #expect(library.document.category(id: id)?.tint == .lime && library.document.category(id: id)?.sortOrder == 0)
+        #expect(try await store.load() == library.document)
+        // What is drawn from it follows.
+        #expect(library.ledger.summaries.first { $0.name == "Euros" }?.category.name == "Films")
+    }
+
+    @Test("A new category comes last, with the next hue")
+    func add() async throws {
+        let (library, store, root) = try await library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let new = try await library.addCategory()
+        #expect(new.name == "New category" && new.tint == CategoryHue.roundRobin(Category.seeded.count))
+        #expect(library.document.orderedCategories.last == new && library.document.categories.count == Category.seeded.count + 1)
+        #expect(try await store.load() == library.document)
+    }
+
+    @Test("Moving rewrites every position")
+    func move() async throws {
+        let (library, _, root) = try await library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let names = Category.seeded.map(\.name)
+        func order() -> [String] { library.document.orderedCategories.map(\.name) }
+        // Down, as SwiftUI counts it: before the row that is there.
+        try await library.moveCategory(from: 0, to: 3)
+        #expect(order() == [names[1], names[2], names[0]] + names[3...])
+        try await library.moveCategory(from: 2, to: 0)
+        #expect(order() == names)
+        try await library.moveCategory(from: 11, to: 0)
+        #expect(order() == [names[11]] + names[..<11])
+        #expect(library.document.orderedCategories.map(\.sortOrder) == Array(0..<12))
+        // To where it is, or out of the list, changes nothing.
+        let before = library.document
+        try await library.moveCategory(from: 4, to: 4)
+        try await library.moveCategory(from: 4, to: 5)
+        try await library.moveCategory(from: 40, to: 0)
+        #expect(library.document == before)
+    }
+
+    @Test("A deleted category's subscriptions move to the fallback, whatever it is called")
+    func delete() async throws {
+        let (library, store, root) = try await library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let streaming = Category.seeded[0]
+        try await library.renameCategory(Category.fallbackID, to: "Misc")
+        #expect(library.document.canDelete(streaming) && library.document.reasonToKeep(streaming) == nil)
+        #expect(library.document.deleteMessage(for: streaming) == "Its 2 subscriptions move to Misc.")
+        #expect(library.document.deleteMessage(for: Category.seeded[1]) == "Its 1 subscription moves to Misc.")
+        #expect(library.document.deleteMessage(for: Category.seeded[2]) == "This category has no subscriptions.")
+        #expect(try await library.deleteCategory(streaming.id))
+        #expect(library.document.category(id: streaming.id) == nil)
+        #expect(library.document.subscriptions.map(\.categoryID) == [Category.fallbackID, Category.fallbackID, Category.seeded[1].id])
+        #expect(try await store.load() == library.document)
+    }
+
+    @Test("The fallback and the last one stay, with the Mac's reason")
+    func refusedDeletes() async throws {
+        let (library, _, root) = try await library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fallback = try #require(library.document.category(id: Category.fallbackID))
+        #expect(!library.document.canDelete(fallback))
+        #expect(library.document.reasonToKeep(fallback) == "Subscriptions from a deleted category move here, so it cannot be deleted.")
+        let before = library.document
+        #expect(try await !library.deleteCategory(fallback.id))
+        #expect(try await !library.deleteCategory(UUID()) || library.document == before)
+        #expect(library.document == before)
+        var alone = library.document
+        alone.categories = [Category(name: "Only", tint: .blue, sortOrder: 0)]
+        #expect(alone.reasonToKeep(alone.categories[0]) == "The last category cannot be deleted.")
+    }
 }
