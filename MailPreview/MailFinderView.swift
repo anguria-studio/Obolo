@@ -147,7 +147,7 @@ struct MailFinderView: View {
 
     private var searchExplanation: some View {
         DisclosureGroup("What did Obolo look for?") {
-            Text("Gmail matched billing words in subjects, billing filenames, and phrases in messages such as “billing period,” “amount paid” or “ChatGPT Plus.” Apple’s model checked those messages on this Mac for a paid plan, renewal, started trial or cancellation. Each card quotes the evidence. Multiple emails for the same name produce one suggestion.")
+            Text("Gmail matched billing words in subjects, attachment names and messages. Obolo checks the results on this Mac and groups related receipts and billing notices into a history for each service. Open the history to see the evidence for each event.")
                 .font(.callout).foregroundStyle(.secondary)
         }.font(.callout)
     }
@@ -163,30 +163,136 @@ struct MailFinderView: View {
         }
     }
 
-    private func card(_ item: MailSuggestion) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private func card(_ history: MailProductHistory) -> some View {
+        let matches = libraryMatches(history)
+        let name = MailProductHistory.canonicalProductName(history.name)
+        let hasOtherGroups = finder.suggestions.contains {
+            $0.id != history.id &&
+            MailProductHistory.canonicalProductName($0.name).localizedCaseInsensitiveCompare(name) == .orderedSame
+        }
+        let prefill = history.prefill
+        return VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(history.name).font(.headline)
+                if let plan = history.currentPlan, plan.localizedCaseInsensitiveCompare(history.name) != .orderedSame {
+                    Text(plan).font(.subheadline)
+                }
+                if let domain = Subscription.normalizedDomain(history.website?.absoluteString) {
+                    Text(domain).font(.callout).foregroundStyle(.secondary)
+                }
+                if let account = history.accountLabel {
+                    Text(account).font(.callout).foregroundStyle(.secondary)
+                } else if hasOtherGroups {
+                    Text("Account unconfirmed").font(.callout).foregroundStyle(.secondary)
+                }
+                if let event = history.latestEvent {
+                    Text(label(event.suggestion.event)).font(.caption).foregroundStyle(.secondary)
+                }
+                if let price = prefill.price, let currency = prefill.currency {
+                    let amount = MoneyFormatting.amount(price, currency: currency)
+                    let cadence = prefill.cycle.map { " \($0.perUnitSuffix)" } ?? ""
+                    Text("Recurring \(amount)\(cadence)").font(.callout)
+                } else if let cycle = prefill.cycle {
+                    Text(cycle.displayName).font(.callout)
+                }
+                if let payment = history.latestPayment, let facts = payment.facts {
+                    let amount = MoneyFormatting.amount(facts.amountPaid, currency: facts.currency)
+                    let date = payment.suggestion.date.formatted(date: .abbreviated, time: .omitted)
+                    Text("Last paid \(amount) · \(date)").font(.callout)
+                }
+                if let previous = history.findings.lazy.compactMap({ $0.facts?.previousPlan }).first {
+                    Text("Plan change from \(previous)").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            DisclosureGroup("Billing history (\(history.findings.count))") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(history.findings) { finding in
+                        Divider()
+                        historyRow(finding)
+                    }
+                }
+                .padding(.top, 6)
+            }
+            if !matches.isEmpty {
+                Text(matches.count == 1
+                     ? "Possible library match · \(matches[0].name)"
+                     : "\(matches.count) possible matches in your library")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             HStack {
-                Text(item.name).font(.headline)
+                if matches.count == 1, let match = matches.first {
+                    Button("Open existing…") { openExisting(match) }
+                } else if matches.count > 1 {
+                    Menu("Open existing…") {
+                        ForEach(matches) { match in
+                            Button {
+                                openExisting(match)
+                            } label: {
+                                let amount = MoneyFormatting.amount(match.price, currency: match.currency)
+                                Text("\(match.name) · \(amount)")
+                            }
+                        }
+                    }
+                }
+                if history.latestEvent?.suggestion.event != .cancelled {
+                    Button(matches.isEmpty && !hasOtherGroups ? "Review and add…" : "Review separate subscription…") {
+                        MainWindowPresenter.present { openWindow(id: OboloWindow.main) }
+                        model.presentAdd(prefill: prefill)
+                    }
+                }
+            }
+            .disabled(model.isFormPresented || !model.isLoaded)
+        }
+        .padding(14).dsPanel()
+    }
+
+    private func historyRow(_ finding: MailFinding) -> some View {
+        let item = finding.suggestion
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(finding.plan).font(.subheadline.weight(.medium))
                 Spacer()
                 Text(item.date, style: .date).font(.caption).foregroundStyle(.secondary)
             }
-            Text(item.subject).font(.subheadline)
-            Text("“\(item.excerpt)”").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-            HStack {
-                Text(label(item.event)).font(.caption)
-                Spacer()
-                if model.document.subscriptions.contains(where: { $0.name.localizedCaseInsensitiveCompare(item.name) == .orderedSame }) {
-                    Text("In your library").foregroundStyle(.secondary)
-                } else if item.event != .cancelled {
-                    Button("Review and add…") {
-                        MainWindowPresenter.present { openWindow(id: OboloWindow.main) }
-                        model.presentAdd(prefill: item.prefill)
-                    }
-                    .disabled(model.isFormPresented || !model.isLoaded)
+            if let facts = finding.facts {
+                Text("Paid \(MoneyFormatting.amount(facts.amountPaid, currency: facts.currency))")
+                    .font(.callout)
+                if let previous = facts.previousPlan {
+                    Text("Plan change from \(previous)").font(.caption).foregroundStyle(.secondary)
                 }
+                if facts.isAdjusted {
+                    Text("Includes a billing adjustment").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(label(item.event)).font(.caption).foregroundStyle(.secondary)
             }
+            Text(item.subject).font(.callout)
+            Text("“\(item.excerpt)”")
+                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
-        .padding(14).dsPanel()
+    }
+
+    private func libraryMatches(_ history: MailProductHistory) -> [Subscription] {
+        let names = Set(([history.name] + history.findings.map(\.plan)).map {
+            MailProductHistory.canonicalProductName($0).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        })
+        let domain = Subscription.normalizedDomain(history.website?.absoluteString)
+        return model.document.subscriptions.filter {
+            // A website can be shared by multiple products, so it only breaks ties between names.
+            names.contains(MailProductHistory.canonicalProductName($0.name).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current))
+        }.sorted {
+            let firstMatchesDomain = domain != nil && $0.effectiveDomain == domain
+            let secondMatchesDomain = domain != nil && $1.effectiveDomain == domain
+            if firstMatchesDomain != secondMatchesDomain {
+                return firstMatchesDomain
+            }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    private func openExisting(_ subscription: Subscription) {
+        MainWindowPresenter.present { openWindow(id: OboloWindow.main) }
+        model.presentEdit(subscription.id)
     }
 
     private func label(_ event: MailEvent) -> String {

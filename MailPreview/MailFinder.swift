@@ -24,7 +24,8 @@ final class MailFinder {
     var total = 0
     var skipped = 0
     private(set) var skipReasons: [String: Int] = [:]
-    var suggestions: [MailSuggestion] = []
+    @ObservationIgnored private var findings: [MailFinding] = []
+    private(set) var suggestions: [MailProductHistory] = []
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
     @ObservationIgnored private var work: Task<Void, Never>?
 
@@ -135,6 +136,7 @@ final class MailFinder {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let window = MailScanWindow(now: Date(), calendar: calendar)
+        findings = []
         suggestions = []
         subjectCount = 0
         dateRange = window.label
@@ -217,7 +219,7 @@ final class MailFinder {
                         if date >= window.start && date <= window.end {
                             detail = "Analyzing message \(checked + 1) on this Mac · \(month)…"
                             do {
-                                try await collect(message, date: date)
+                                try await collect(message, date: date, messageID: match.id)
                             } catch {
                                 try Task.checkCancellation()
                                 recordSkip(error)
@@ -254,16 +256,12 @@ final class MailFinder {
         Self.log.notice("Skipped message. Reason: \(reason, privacy: .public).")
     }
 
-    private func collect(_ message: BillingMessage, date: Date) async throws {
-        let items = try await MailAnalysis.analyze(message, date: date)
+    private func collect(_ message: BillingMessage, date: Date, messageID: String) async throws {
+        let observations = try await MailAnalysis.findings(in: message, date: date, messageID: messageID)
         try Task.checkCancellation()
-        for item in items {
-            if let index = suggestions.firstIndex(where: { $0.id == item.id }) {
-                if suggestions[index].date < item.date { suggestions[index] = item }
-            } else {
-                suggestions.append(item)
-            }
-        }
+        guard !observations.isEmpty else { return }
+        findings.append(contentsOf: observations)
+        suggestions = MailProductHistory.group(findings)
     }
 
     private func analyze(_ candidate: BillingCandidate, accountID: String, month: String) async throws {
@@ -276,7 +274,8 @@ final class MailFinder {
             try Task.checkCancellation()
             detail = "Analyzing billing message \(ordinal) · \(month)…"
             Self.log.notice("Analyzing billing message \(ordinal).")
-            try await collect(message, date: candidate.date)
+            let key = candidate.header.identity.isEmpty ? "\(candidate.mailbox.handle)/\(candidate.header.id)" : candidate.header.identity
+            try await collect(message, date: candidate.date, messageID: key)
         } catch {
             try Task.checkCancellation()
             recordSkip(error)
@@ -308,6 +307,7 @@ final class MailFinder {
         mailboxes = []
         accounts = []
         selectedID = nil
+        findings = []
         suggestions = []
         error = nil
     }

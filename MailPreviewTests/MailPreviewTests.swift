@@ -124,6 +124,41 @@ struct MailPreviewTests {
         #expect(MailReader.invoiceText(in: attachment.replacingOccurrences(of: "invoice.pdf", with: "photo.pdf")).isEmpty)
     }
 
+    @Test func claudeReceiptsProduceOneEditableSubscription() async throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let october = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 29)))
+        let november = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 29)))
+        let before = BillingMessage(subject: "Your receipt from Anthropic, PBC #9100-1000-0010", sender: "Anthropic <billing@example.test>",
+            body: "Receipt #9100-1000-0010 Oct 29–Nov 29, 2026 Max plan - 5x Qty 1 €90.00 Unused time on Claude Pro after 29 Oct Qty 1 -€0.82 Subtotal €89.18 VAT – Italy (22%) €19.62 Total €108.80 Amount paid €108.80",
+            source: "")
+        let after = BillingMessage(subject: "Your receipt from Anthropic, PBC #9100-1000-0011", sender: "Anthropic <billing@example.test>",
+            body: "Receipt #9100-1000-0011 Nov 29–Dec 29, 2026 Claude Max Qty 1 €90.00 Subtotal €90.00 Total excluding tax €90.00 VAT – Italy (22%) €19.80 Total €109.80 Amount paid €109.80 Download receipt (https://example.test/receipt/private-token)",
+            source: "")
+        let new = try await MailAnalysis.findings(in: after, date: november, messageID: "one")
+        let old = try await MailAnalysis.findings(in: before, date: october, messageID: "two")
+        let copy = try await MailAnalysis.findings(in: after, date: november, messageID: "copy")
+        let groups = MailProductHistory.group(new + old + copy)
+        let card = try #require(groups.first)
+        #expect(groups.count == 1 && card.findings.count == 2)
+        #expect(card.findings.first?.suggestion.date == november)
+        #expect(card.findings.last?.facts?.isAdjusted == true)
+        #expect(card.findings.last?.facts?.previousPlan?.localizedCaseInsensitiveContains("Pro") == true)
+        #expect(card.findings.last?.facts?.amountPaid == Decimal(string: "108.80"))
+        #expect(card.findings.allSatisfy { !$0.suggestion.excerpt.contains("private-token") })
+        #expect(card.prefill.name?.localizedCaseInsensitiveContains("Max") == true)
+        #expect(card.prefill.price == Decimal(string: "109.80"))
+        #expect(card.prefill.currency == "EUR" && card.prefill.cycle == .monthly)
+        #expect(card.prefill.website?.contains("claude.ai") == true && card.prefill.anchorDate == nil)
+        let teamReceipt = BillingMessage(subject: after.subject, sender: after.sender,
+            body: after.body + "\nWorkspace ID: team42", source: "")
+        let otherReceipt = BillingMessage(subject: after.subject, sender: after.sender,
+            body: after.body + "\nWorkspace ID: personal25", source: "")
+        let team = try await MailAnalysis.findings(in: teamReceipt, date: november, messageID: "work")
+        let personal = try await MailAnalysis.findings(in: otherReceipt, date: november, messageID: "home")
+        #expect(MailProductHistory.group(team + personal).count == 2)
+        #expect(MailProductHistory.group(old).first?.prefill.price == nil)
+    }
+
     @Test func modelReadsNamedPlansOnReceiptsAndExcludesUsageCredits() async throws {
         guard case .available = SystemLanguageModel.default.availability else { return }
         let receipts = [

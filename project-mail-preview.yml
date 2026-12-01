@@ -49,7 +49,7 @@ targets:
         PRODUCT_NAME: "$(OBOLO_PREVIEW_NAME)"
         PRODUCT_BUNDLE_IDENTIFIER: "$(OBOLO_PREVIEW_ID)"
         MARKETING_VERSION: 1.0.1
-        CURRENT_PROJECT_VERSION: 5
+        CURRENT_PROJECT_VERSION: 6
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_MAIL_PREVIEW"
@@ -73,6 +73,8 @@ targets:
       - MailPreviewTests
       - MailPreview/GmailAuthorization.swift
       - MailPreview/GmailReader.swift
+      - MailPreview/MailProductHistory.swift
+      - MailPreview/MailReceiptFacts.swift
       - MailPreview/MailFinder.swift
       - MailPreview/MailScanScope.swift
       - MailPreview/MailReader.swift
