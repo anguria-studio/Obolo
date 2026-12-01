@@ -78,11 +78,84 @@ final class AllUITests: XCTestCase {
         app.swipeUp()
         app.swipeUp()
         XCTAssertNotEqual(cards(app).first, first)
-        // The header stays: the sort is at hand wherever the list is.
+        // A little way up, the header is back: the sort is at hand wherever the list is.
+        app.swipeDown(velocity: .slow)
+        XCTAssertNotEqual(cards(app).first, first)
         pick(app, "Price")
+        XCTAssertTrue(app.staticTexts["All"].isHittable)
         pick(app, "Name")
         XCTAssertEqual(cards(app).first, first)
         pick(app, "Next payment")
+    }
+
+    /// Drags the list by `dy` with a finger that stops before it lifts.
+    private func drag(_ app: XCUIApplication, by dy: CGFloat) {
+        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 201, dy: dy < 0 ? 640 : 300))
+        from.press(forDuration: 0.02, thenDragTo: from.withOffset(CGVector(dx: 0, dy: dy)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        sleep(1)
+    }
+
+    func testTheHeaderGoesAndComesBack() {
+        let app = launch("hundred", ["-allSorting", "name"])
+        let sort = app.buttons["all-sort"], list = app.scrollViews["subscriptions-list"], field = app.textFields["all-search"]
+        XCTAssertTrue(sort.isHittable)
+        let top = sort.frame.minY
+        // A little, and it comes back: near the top it is always there.
+        drag(app, by: -60)
+        XCTAssertTrue(sort.isHittable)
+        XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
+        // Further, and it is gone, to a finger and to VoiceOver.
+        drag(app, by: -320)
+        XCTAssertFalse(sort.exists && sort.isHittable)
+        XCTAssertFalse(app.descendants(matching: .any)["all-total"].exists)
+        // The cards have its space: one can be opened there.
+        let high = list.buttons.allElementsBoundByIndex.first { $0.frame.minY > 66 && $0.frame.maxY < 170 }
+        guard let high else { return XCTFail("No card in the header's place") }
+        let place = high.frame.minY
+        high.tap()
+        XCTAssertTrue(app.staticTexts["detail-name"].waitForExistence(timeout: 3))
+        sleep(1)
+        app.buttons["detail-close"].tap()
+        XCTAssertTrue(app.staticTexts["detail-name"].waitForNonExistence(timeout: 4))
+        // As it was, and the list where it was.
+        XCTAssertFalse(app.descendants(matching: .any)["all-total"].exists)
+        XCTAssertEqual(high.frame.minY, place, accuracy: 1)
+        // Another tab and back too. The bar is minimised: a tap opens it.
+        app.buttons["All"].firstMatch.tap()
+        XCTAssertTrue(app.tabBars.buttons["Home"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertFalse(app.descendants(matching: .any)["all-total"].exists)
+        app.tabBars.buttons["Home"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["home-month"].waitForExistence(timeout: 3))
+        app.tabBars.buttons["All"].firstMatch.tap()
+        sleep(1)
+        XCTAssertFalse(app.descendants(matching: .any)["all-total"].exists)
+
+        // Back with a drag the other way, far from the top, and no search: that is the top's.
+        drag(app, by: 140)
+        XCTAssertTrue(sort.isHittable)
+        XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
+        XCTAssertFalse(field.exists)
+        // Less than half of it goes: it comes back.
+        drag(app, by: -50)
+        XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
+
+        // At the top, the pull reveals the search, and the header stays with it.
+        for _ in 0..<4 where !field.exists { drag(app, by: 400) }
+        XCTAssertTrue(field.waitForExistence(timeout: 2))
+        field.tap()
+        field.typeText("a")
+        sleep(1)
+        drag(app, by: -300)
+        XCTAssertTrue(field.isHittable)
+        app.buttons["Cancel"].firstMatch.tap()
+        sleep(1)
+        XCTAssertTrue(app.staticTexts["All"].isHittable)
+    }
+
+    func testAShortListKeepsItsHeader() {
+        let app = launch("single")
+        drag(app, by: -300)
+        XCTAssertTrue(app.buttons["all-sort"].isHittable)
     }
 
     func testFiltersAndEdgeCases() {

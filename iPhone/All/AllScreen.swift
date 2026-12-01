@@ -11,11 +11,14 @@ struct AllScreen: View {
     @State private var showsSearch = false
     @FocusState private var isTyping: Bool
     @State private var position = ScrollPosition(edge: .top)
+    /// Read only by the header itself, so that following a finger redraws nothing else.
+    @State private var headerState = AllHeaderState()
     @State private var sortPanel: MenuPanelRequest?
     @State private var detail: DetailRoute?
     @State private var editor: EditorRoute?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
 
     /// How far the list is pulled before the search field appears.
     private static let pull: CGFloat = 56
@@ -79,21 +82,50 @@ struct AllScreen: View {
         .accessibilityIdentifier("subscriptions-list")
         .scrollPosition($position)
         .scrollDismissesKeyboard(.immediately)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
-            scrolled(to: y)
+        .onScrollGeometryChange(for: AllHeaderSlide.Place.self) { geometry in
+            AllHeaderSlide.Place(
+                y: geometry.contentOffset.y + geometry.contentInsets.top,
+                // The container is what the insets leave of the list's own height.
+                end: geometry.contentSize.height - geometry.containerSize.height,
+                inset: geometry.contentInsets.top
+            )
+        } action: { old, new in
+            headerState.slide.scroll(from: old, to: new)
+            scrolled(to: new.y)
+        }
+        .onScrollPhaseChange { _, phase in
+            if phase == .idle { headerState.settle() }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            header(contents).background {
-                // Cards go behind it, fading out just under the pills.
-                VStack(spacing: 0) {
-                    PhoneDS.Palette.bg100
+            header(contents)
+                .background {
+                    // Cards go behind it, fading out just under the pills.
+                    VStack(spacing: 0) {
+                        PhoneDS.Palette.bg100
+                        LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 12)
+                    }
+                    .ignoresSafeArea(edges: .top)
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerState.slide.height = $0 }
+                // Only what is drawn moves: the room it leaves over the first card stays.
+                .modifier(AllHeaderSliding(state: headerState))
+                // Under the clock there is always the ground, and cards fade before they reach it.
+                .overlay(alignment: .top) {
                     LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
                         .frame(height: 12)
+                        .background(alignment: .top) {
+                            Color.clear.frame(height: 0).background(PhoneDS.Palette.bg100.ignoresSafeArea(edges: .top))
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                .ignoresSafeArea(edges: .top)
-            }
         }
-        .onChange(of: key) { _, _ in position.scrollTo(edge: .top) }
+        .onChange(of: showsSearch || sortPanel != nil || isVoiceOverOn, initial: true) { _, pinned in headerState.pin(pinned) }
+        .onChange(of: key) { _, _ in
+            headerState.show()
+            position.scrollTo(edge: .top)
+        }
         .onChange(of: contents.inactiveCount) { _, count in
             if count == 0 { filter = .active }
         }
@@ -323,6 +355,55 @@ struct AllScreen: View {
 }
 
 // MARK: - Parts
+
+/// Where the header is; what moves it is `AllHeaderSlide`.
+@MainActor @Observable
+private final class AllHeaderState {
+    var slide = AllHeaderSlide()
+
+    private static let animation = Animation.easeOut(duration: 0.25)
+
+    func settle() {
+        guard slide.rest != slide.hidden else { return }
+        withAnimation(Self.animation) { slide.settle() }
+    }
+
+    func show() {
+        guard slide.hidden > 0 else { return }
+        withAnimation(Self.animation) { slide.show() }
+    }
+
+    func pin(_ pinned: Bool) {
+        guard slide.hidden > 0 else { return slide.pin(pinned) }
+        withAnimation(Self.animation) { slide.pin(pinned) }
+    }
+}
+
+/// Moves with the list; with Reduce Motion it fades at the same points instead. Off the
+/// screen, it can be neither tapped nor read.
+private struct AllHeaderSliding: ViewModifier {
+    let state: AllHeaderState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let slide = state.slide
+        let isFaded = reduceMotion && slide.hidden > slide.height / 2
+        ZStack {
+            // Its place, whether it is there or not.
+            Color.clear.frame(height: slide.height)
+            // Not only hidden: what is only hidden can still be found by VoiceOver.
+            if !slide.isGone {
+                content
+                    .opacity(isFaded ? 0 : 1)
+                    .allowsHitTesting(!isFaded)
+                    .accessibilityHidden(isFaded)
+                    .transition(.identity)
+            }
+        }
+        .offset(y: reduceMotion ? 0 : -slide.hidden)
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : nil, value: isFaded)
+    }
+}
 
 /// The library could not be read.
 struct LibraryFailure: View {
