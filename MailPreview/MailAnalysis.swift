@@ -33,6 +33,7 @@ struct MailSuggestion: Identifiable {
     let date: Date
     var canPrefillPrice = true
     var priceQuote: MailReceiptFacts.RecurringQuote?
+    var paidQuote: MailReceiptFacts.RecurringQuote?
     var id: String { name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) }
 
     var prefill: SubscriptionFormPrefill {
@@ -48,7 +49,8 @@ struct MailSuggestion: Identifiable {
         guard event == .ongoing || event == .trial else { return prefill }
         let quote = priceQuote ?? (canPrefillPrice ? MailReceiptFacts.recurringQuote(for: name, in: excerpt,
                                                                                    trustedExcerpt: true) : nil)
-        if let quote {
+        if let quote = quote ?? paidQuote {
+            prefill.reviewLastPayment = priceQuote == nil && paidQuote != nil
             prefill.cycle = quote.cycle ?? prefill.cycle
             prefill.currency = quote.currency
             prefill.price = quote.price
@@ -90,7 +92,7 @@ enum MailAnalysis {
             return MailFinding(messageID: messageID, suggestion: suggestion, facts: facts, sender: message.sender,
                         accountIdentifier: account, workspaceIdentifier: workspace, subscriptionIdentifier: subscription)
         }
-        if let facts, facts.isSubscriptionReceipt {
+        if let facts, facts.isSubscriptionReceipt, !confirmsCancellation(message.subject) {
             let item = MailSuggestion(name: facts.name, event: .ongoing, excerpt: facts.excerpt,
                                       subject: message.subject, date: date, canPrefillPrice: false)
             return [finding(item, facts: facts)]
@@ -138,13 +140,31 @@ enum MailAnalysis {
             guard !name.isEmpty, (1...source.count).contains(service.line),
                   source.contains(where: { $0.localizedCaseInsensitiveContains(name) }) else { return nil }
             guard let excerpt = evidence(in: source, name: name, line: service.line, supportingLine: service.supportingLine) else { return nil }
-            let price = service.event == .ongoing ?
-                MailReceiptFacts.recurringQuote(for: name, in: billingText, allowAdjacent: result.services.count == 1) : nil
-            let quote = price.map { excerpt.contains($0.evidence) ? excerpt : excerpt + " … " + $0.evidence } ?? excerpt
-            return MailSuggestion(name: name, event: service.event, excerpt: quote, subject: message.subject, date: date,
-                                  canPrefillPrice: false, priceQuote: price)
+            return assessedSuggestion(name: name, event: service.event, excerpt: excerpt, subject: message.subject,
+                                      text: billingText, date: date, singleService: result.services.count == 1)
         }
         return assessed + receipts.filter { receipt in !assessed.contains { $0.id == receipt.id } }
+    }
+
+    static func assessedSuggestion(name: String, event: MailEvent, excerpt: String, subject: String,
+                                   text: String, date: Date, singleService: Bool) -> MailSuggestion {
+        let cancelled = confirmsCancellation(excerpt) || (singleService && confirmsCancellation(subject))
+        var suggestion = MailSuggestion(name: name, event: cancelled ? .cancelled : event, excerpt: excerpt,
+                                        subject: subject, date: date, canPrefillPrice: false)
+        guard suggestion.event == .ongoing else { return suggestion }
+        suggestion.priceQuote = MailReceiptFacts.recurringQuote(for: name, in: text, allowAdjacent: singleService)
+        if suggestion.priceQuote == nil, singleService {
+            suggestion.paidQuote = MailReceiptFacts.settledSubscriptionPayment(in: text)
+        }
+        if let proof = (suggestion.priceQuote ?? suggestion.paidQuote)?.evidence, !excerpt.contains(proof) {
+            suggestion.excerpt += " … " + proof
+        }
+        return suggestion
+    }
+
+    private static func confirmsCancellation(_ text: String) -> Bool {
+        let signal = #"(?i)\b(?:subscription (?:has been|was|is now) cancel(?:l)?ed|abbonamento (?:è stato|è) (?:annullato|cancellato|disdetto)|abonnement a été résilié)\b"#
+        return text.range(of: signal, options: .regularExpression) != nil
     }
 
     /// Structured receipts can name the purchased tier without saying "subscription".

@@ -244,21 +244,34 @@ final class MailFinder {
     }
 
     private func recordSkip(_ error: Error) {
-        let reason: String
-        switch error {
-        case let api as GmailAPIError where api.status == 404: reason = "Message or attachment unavailable"
-        case LanguageModelSession.GenerationError.exceededContextWindowSize: reason = "Too long for the model"
-        case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: reason = "Language unsupported by the model"
-        case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal: reason = "Declined by the model"
-        case LanguageModelSession.GenerationError.rateLimited: reason = "Model temporarily busy"
-        case LanguageModelSession.GenerationError.decodingFailure: reason = "Model response could not be read"
-        case LanguageModelSession.GenerationError.assetsUnavailable: reason = "On-device model unavailable"
-        default: reason = "Processing error"
-        }
+        let reason = Self.skipReason(error)
         skipped += 1
         skipReasons[reason, default: 0] += 1
         let underlying = error as NSError
         Self.log.notice("Skipped message. Reason: \(reason, privacy: .public). Error domain: \(underlying.domain, privacy: .public). Code: \(underlying.code).")
+    }
+
+    private static func skipReason(_ error: Error) -> String {
+        if #available(macOS 27.0, *), let failure = error as? LanguageModelError {
+            switch failure {
+            case .guardrailViolation, .refusal: return "Declined by the model"
+            case .contextSizeExceeded: return "Too long for the model"
+            case .unsupportedLanguageOrLocale: return "Language unsupported by the model"
+            case .rateLimited: return "Model temporarily busy"
+            case .timeout: return "Model timed out"
+            default: break
+            }
+        }
+        switch error {
+        case let api as GmailAPIError where api.status == 404: return "Message or attachment unavailable"
+        case LanguageModelSession.GenerationError.exceededContextWindowSize: return "Too long for the model"
+        case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: return "Language unsupported by the model"
+        case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal: return "Declined by the model"
+        case LanguageModelSession.GenerationError.rateLimited: return "Model temporarily busy"
+        case LanguageModelSession.GenerationError.decodingFailure: return "Model response could not be read"
+        case LanguageModelSession.GenerationError.assetsUnavailable: return "On-device model unavailable"
+        default: return "Processing error"
+        }
     }
 
     private func collect(_ message: BillingMessage, date: Date, messageID: String) async throws {

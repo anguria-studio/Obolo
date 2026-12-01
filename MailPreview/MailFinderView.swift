@@ -86,7 +86,13 @@ struct MailFinderView: View {
                 HStack {
                     if finder.phase == .scanning {
                         ProgressView().controlSize(.small)
-                        Text(finder.detail)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(finder.detail)
+                            if !finder.suggestions.isEmpty {
+                                Text("Older receipts may add price changes. Reopen a review after the scan to include them.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         Spacer()
                         Button("Stop") { finder.cancel() }
                     } else {
@@ -191,7 +197,11 @@ struct MailFinderView: View {
                 if let price = prefill.price, let currency = prefill.currency {
                     let amount = MoneyFormatting.amount(price, currency: currency)
                     let cadence = prefill.cycle.map { " \($0.perUnitSuffix)" } ?? ""
-                    Text("Recurring \(amount)\(cadence)").font(.callout)
+                    if prefill.reviewLastPayment {
+                        Text("Last paid \(amount) · confirm during review").font(.callout)
+                    } else {
+                        Text("Recurring \(amount)\(cadence)").font(.callout)
+                    }
                     if prefill.priceTimeline.count > 1 {
                         let changes = prefill.priceTimeline.count - 1
                         Text(changes == 1 ? "1 price change to review" : "\(changes) price changes to review")
@@ -244,7 +254,8 @@ struct MailFinderView: View {
                     }
                 }
                 if history.latestEvent?.suggestion.event != .cancelled {
-                    Button(matches.isEmpty && !hasOtherGroups ? "Review and add…" : "Review separate subscription…") {
+                    let reviewTitle = matches.isEmpty && !hasOtherGroups ? "Review and add…" : "Review separate subscription…"
+                    Button(finder.phase == .scanning && matches.isEmpty && !hasOtherGroups ? "Review results so far…" : reviewTitle) {
                         MainWindowPresenter.present { openWindow(id: OboloWindow.main) }
                         model.presentAdd(prefill: prefill)
                     }

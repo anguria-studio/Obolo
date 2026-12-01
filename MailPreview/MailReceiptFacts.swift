@@ -16,6 +16,7 @@ struct MailReceiptFacts {
     let isAdjusted: Bool
     let isSubscriptionReceipt: Bool
     var planLineAmount: Decimal? = nil
+    var observedPeriodicLineAmount: Decimal? = nil
 
     struct RecurringQuote {
         let price: Decimal
@@ -85,20 +86,67 @@ struct MailReceiptFacts {
         return RecurringQuote(price: money.amount, currency: money.currency, cycle: cycles.first, evidence: hit.evidence)
     }
 
+    /// The caller has already grounded exactly one ongoing service. A confirmed
+    /// purchase records its settled payment without establishing a recurring rate.
+    static func settledSubscriptionPayment(in text: String) -> RecurringQuote? {
+        let cleaned = text.replacingOccurrences(of: #"(?i)\(?https?://[^\s<>)]*\)?"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        let exclusions = #"(?i)\b(?:carrello|prodott[io] aggiuntiv[io]|acquisti multipli|(?:abbonamenti|subscriptions)|extra|bundle|scont[oi]|promozion\w*|buon[oi] sconto|(?<!carta di )credit[oi]|rimbor\w+|storn\w+|rifiutat\w*|annullat\w*|non (?:è|e) (?:andat\w+ a buon fine|stato completat\w+|riuscit\w+)|(?:payment|purchase) (?:was |has )?(?:not|unsuccessful|failed|pending)|(?:not|never) (?:been )?(?:successful|completed|processed)|refund\w*|credits?\b(?! cards?\b)|(?:multiple|[2-9]|[1-9]\d+) (?:items|products|articoli|prodotti)|(?:qty|quantity|quantità)\s*:?\s*(?:[2-9]|[1-9]\d+)\b)\b"#
+        guard firstMatch(exclusions, in: cleaned) == nil,
+              firstMatch(nonRecurring, in: cleaned) == nil,
+              firstMatch(adjustment, in: cleaned) == nil,
+              firstMatch(conflicts, in: cleaned) == nil else { return nil }
+
+        let purchase = #"(?i)\b(?:abbonamento[^.!?]{0,60}acquistato con successo|acquisto (?:del(?: tuo)?|di un) abbonamento[^.!?]{0,65}(?:confermato|completato|andato a buon fine)|subscription[^.!?]{0,60}(?:purchased successfully|purchase (?:was |is |has been )?(?:successful|confirmed|complete(?:d)?)|successfully purchased)|successfully purchased (?:your |a |the )?subscription|confirmed (?:your |the )?subscription purchase)\b"#
+        let success = #"(?i)\b(?:pagamento.{0,100}?(?:(?:è|e) andato a buon fine|(?:è|e) stato completato con successo|riuscito)|payment.{0,100}?(?:(?:was |is |has been )?successful|completed successfully|processed successfully|went through|succeeded)|successfully (?:processed|completed) (?:your |the )?payment)\b"#
+        let separator = #"(?<=[.!?])(?= |$)"#
+        let sentences = cleaned.replacingOccurrences(of: separator, with: "\n", options: .regularExpression)
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let declared = declaredCurrency(in: cleaned)
+        guard let payment = singleAmount(in: cleaned, declaredCurrency: declared),
+              payment.amount > 0, payment.currency != "$" else { return nil }
+        let proofs = sentences.indices.compactMap { index -> String? in
+            let sentence = sentences[index]
+            guard sentence.count <= 350, firstMatch(success, in: sentence) != nil,
+                  singleAmount(in: sentence, declaredCurrency: declared) == payment else { return nil }
+            if firstMatch(purchase, in: sentence) != nil { return sentence }
+            if index > 0, sentences[index - 1].count <= 350, firstMatch(purchase, in: sentences[index - 1]) != nil {
+                return sentences[index - 1] + " " + sentence
+            }
+            if index + 1 < sentences.count, sentences[index + 1].count <= 350,
+               firstMatch(purchase, in: sentences[index + 1]) != nil {
+                return sentence + " " + sentences[index + 1]
+            }
+            return nil
+        }
+        guard let proof = proofs.first else { return nil }
+        let cycles = Set(proofs.compactMap { explicitCycle(in: $0) })
+        return RecurringQuote(price: payment.amount, currency: payment.currency,
+                              cycle: cycles.count == 1 ? cycles.first : nil, evidence: proof)
+    }
+
     static func extract(in body: String, subject: String, sender: String, date: Date, expectedName: String? = nil) -> MailReceiptFacts? {
         guard firstMatch(conflicts, in: subject) == nil else { return nil }
         let lines = receiptLines(in: body, expectedName: expectedName)
         let declared = declaredCurrency(in: body)
-        let paidLines = lines.indices.compactMap { index -> (index: Int, money: Money, proof: String)? in
+        let paidLines = lines.indices.compactMap { index -> (index: Int, valueLine: Int, money: Money, proof: String)? in
             guard let match = firstMatch(settlement, in: lines[index]) else { return nil }
             let tail = String(lines[index].dropFirst(match[0].count))
             let valueLine = tail.isEmpty ? index + 1 : index
-            guard lines.indices.contains(valueLine), let amount = singleAmount(in: tail.isEmpty ? lines[valueLine] : tail, declaredCurrency: declared)
+            guard lines.indices.contains(valueLine), valueLine == index || isStandaloneAmount(lines[valueLine]),
+                  let amount = singleAmount(in: tail.isEmpty ? lines[valueLine] : tail, declaredCurrency: declared)
             else { return nil }
-            return (index, amount, valueLine == index ? lines[index] : lines[index] + " " + lines[valueLine])
+            return (index: index, valueLine: valueLine, money: amount,
+                    proof: valueLine == index ? lines[index] : lines[index] + " " + lines[valueLine])
         }
         guard let paid = paidLines.first, paid.money.amount > 0,
               paidLines.allSatisfy({ $0.money == paid.money }) else { return nil }
+
+        let paidRows = Set(paidLines.flatMap { [$0.index, $0.valueLine] })
+        let duplicatedPayment = repeatedPayments(in: lines, paid: paid.money, declaredCurrency: declared)
 
         let merchant = #"(?i)^(?:your )?(?:receipt from )?anthropic(?:,? pbc)?(?:\s*#\S+)?$"#
         let isAnthropic = firstMatch(#"(?i)@(?:[a-z0-9-]+\.)*anthropic\.com(?=$|[>\s,])"#, in: sender) != nil ||
@@ -133,9 +181,10 @@ struct MailReceiptFacts {
         // Item details end at the next adjustment or summary. A date printed on an
         // unused-time row describes the previous plan and cannot set the new cadence.
         let following = lines.indices.dropFirst(plan.index + 1).prefix(6).prefix(while: {
-            isItemDetail(lines[$0], near: date)
+            !duplicatedPayment.contains($0) && !paidRows.contains($0) && isItemDetail(lines[$0], near: date)
         })
-        let itemLines = [lines[plan.index]] + following.map { lines[$0] }
+        let itemRows = Set([plan.index] + Array(following))
+        let itemLines = itemRows.sorted().map { lines[$0] }
         let itemText = itemLines.joined(separator: " ")
         let preceding = plan.index > 0 ? lines[plan.index - 1] : ""
         let itemPeriod = servicePeriod(in: itemText, near: date)
@@ -144,7 +193,8 @@ struct MailReceiptFacts {
         let period = itemPeriod ?? beforeItem
         let explicit = explicitCycle(in: itemText)
         let serviceCycle = period.flatMap { cycle(between: $0.start, and: $0.end) } ?? explicit
-        let nearby = Array(lines[max(0, min(paid.index, plan.index) - 12)...min(lines.count - 1, max(paid.index, plan.index) + 10)])
+        let nearbyRows = max(0, min(paid.index, plan.index) - 12)...min(lines.count - 1, max(paid.index, plan.index) + 10)
+        let nearby = nearbyRows.map { lines[$0] }
         let adjustedLines = nearby.filter { firstMatch(adjustment, in: $0) != nil }
         let previous = adjustedLines.lazy.compactMap { line -> String? in
             guard let change = firstMatch(#"(?i)\bunused time on (Claude (?:Pro|Max|Team|Enterprise)|ChatGPT (?:Plus|Pro|Business|Team|Enterprise))\b"#, in: line),
@@ -153,23 +203,45 @@ struct MailReceiptFacts {
         }.first
         let isAdjusted = !adjustedLines.isEmpty || nearby.contains { amounts(in: $0).contains { $0.amount < 0 } }
         let itemPrice = singleAmount(in: itemText, declaredCurrency: declared)
-        let tax = labeledAmount(#"(?i)^(?:vat|tax|sales tax)\b"#, lines: nearby, declaredCurrency: declared)
-        let subtotal = labeledAmount(#"(?i)^subtotal\b"#, lines: nearby, declaredCurrency: declared)
-        let pretax = labeledAmount(#"(?i)^total excluding tax\b"#, lines: nearby, declaredCurrency: declared)
-        let quantity = firstMatch(#"(?i)\b(?:qty|quantity)\s*[:x]?\s*(\d+)\b"#, in: itemText)?[1]
+        let quantityLabel = #"(?i)\b(?:qty|quantity)\s*[:x]?\s*(\d+)\b"#
+        let quantities = matches(quantityLabel, in: itemText).map { $0[1] }
         let subscription = plan.known || serviceCycle != nil || itemPrice != nil
         let positiveLine = itemPrice.flatMap { value in
-            value.amount > 0 && value.currency == paid.money.currency && quantity.map { $0 == "1" } != false ? value : nil
+            value.amount > 0 && value.currency == paid.money.currency && quantities.allSatisfy { $0 == "1" } ? value : nil
         }
         let canUseReceiptTotal = itemPrice == nil && plan.known && candidates.count == 1 &&
             firstMatch(#"(?i)^item purchased\s*:?$"#, in: preceding) != nil &&
             paid.index == plan.index + 1
         let regularItem = positiveLine ?? (canUseReceiptTotal ? paid.money : nil)
-        let included = subscription && !isAdjusted && paid.money.currency != "$" &&
-            !nearby.contains(where: { firstMatch(receiptSummary, in: $0) == nil && firstMatch(nonRecurring, in: $0) != nil }) &&
-            subtotal.map { $0 == regularItem } != false && pretax.map { $0 == regularItem } != false &&
-            !hasUnassignedCharge(nearby, itemLines: itemLines) &&
-            (regularItem == paid.money || reconciles(regularItem, tax: tax, paid: paid.money))
+        let taxLabel = #"(?i)^(?:vat|tax|sales tax)\b"#
+        let summaryRows = Set(nearbyRows).subtracting(paidRows.union(duplicatedPayment))
+        let net = summaryAmounts(#"(?i)^(?:subtotal|total excluding tax)\b"#, in: lines,
+                                 rows: summaryRows, declaredCurrency: declared)
+        let gross = summaryAmounts(#"(?i)^total\b(?! excluding tax| paid)"#, in: lines,
+                                   rows: summaryRows, declaredCurrency: declared)
+        let tax = summaryAmounts(taxLabel, in: lines, rows: summaryRows, declaredCurrency: declared, allowsPercentage: true)
+        let claimed = itemRows.union(paidRows).union(duplicatedPayment).union(net.rows).union(gross.rows).union(tax.rows)
+        let hasAdditionalItems = nearbyRows.contains { index in
+            let line = lines[index]
+            return (!claimed.contains(index) && (!amounts(in: line).isEmpty ||
+                    firstMatch(quantityLabel, in: line) != nil)) ||
+                (firstMatch(receiptSummary, in: line) == nil && firstMatch(nonRecurring, in: line) != nil &&
+                    !duplicatedPayment.contains(index))
+        }
+        let balance = regularItem.map { paid.money.amount - $0.amount }
+        let taxConsistent = balance.map { difference in
+            tax.values.allSatisfy { $0.currency == paid.money.currency && $0.amount == difference } &&
+                tax.rates.allSatisfy { rate in
+                    regularItem.map { taxAmount(on: $0.amount, rate: rate) == difference } == true
+                }
+        } == true
+        let itemConsistent = subscription && !isAdjusted && paid.money.currency != "$" && !hasAdditionalItems &&
+            net.complete && gross.complete && tax.complete &&
+            net.values.allSatisfy { $0 == regularItem } && gross.values.allSatisfy { $0 == paid.money } &&
+            (balance ?? -1) >= 0 && taxConsistent
+        let included = itemConsistent && (balance == 0 || !tax.values.isEmpty || !tax.rates.isEmpty)
+        let observed = itemConsistent && candidates.count == 1 && quantities == ["1"] && period != nil
+            ? positiveLine?.amount : nil
         let invoice = identifier(#"(?i)^(?:invoice (?:number|no\.?|id|#)|invoice\s*#)\s*[:#]?\s*"#, lines: lines) ??
             identifier(#"(?i)^receipt\s*#\s*"#, lines: lines) ??
             firstMatch(#"(?i)\breceipt from [^#]+#([a-z0-9][a-z0-9_-]{2,79})\s*$"#, in: subject)?[1]
@@ -183,7 +255,8 @@ struct MailReceiptFacts {
                                 cycle: serviceCycle, amountPaid: paid.money.amount, currency: paid.money.currency,
                                 recurringPrice: included ? paid.money.amount : nil, previousPlan: previous,
                                 isAdjusted: isAdjusted, isSubscriptionReceipt: subscription,
-                                planLineAmount: subscription && paid.money.currency != "$" ? positiveLine?.amount : nil)
+                                planLineAmount: subscription && paid.money.currency != "$" ? positiveLine?.amount : nil,
+                                observedPeriodicLineAmount: observed)
     }
 
     private static func receiptLines(in body: String, expectedName: String?) -> [String] {
@@ -205,8 +278,7 @@ struct MailReceiptFacts {
         guard firstMatch(receiptSummary, in: line) == nil, firstMatch(adjustment, in: line) == nil,
               firstMatch(nonRecurring, in: line) == nil else { return false }
         let labelled = #"(?i)^(?:qty|quantity|unit price|billing period|service period|monthly subscription|annual subscription)\b"#
-        let amountOnly = #"(?i)^[−-]?(?:[A-Z]{1,3}\s*)?[$€£0-9][0-9 .,−$€£-]*?(?:\s*(?:USD|EUR|GBP|CAD|AUD|NZD|CHF))?$"#
-        return firstMatch(labelled, in: line) != nil || firstMatch(amountOnly, in: line) != nil ||
+        return firstMatch(labelled, in: line) != nil || isStandaloneAmount(line) ||
             servicePeriod(in: line, near: date)?.proof == line
     }
 
@@ -215,30 +287,84 @@ struct MailReceiptFacts {
         return text.isEmpty || firstMatch(#"(?i)^(?:plan\b|subscription\b|[-–— (]|qty\b|quantity\b|monthly\b|annual(?:ly)?\b|yearly\b|weekly\b|per\s|[$€£]|(?:USD|EUR|GBP|CAD|AUD|NZD|CHF)\s|(?:US|CA|A|NZ)\$|\d)"#, in: text) != nil
     }
 
-    private static func reconciles(_ item: Money?, tax: Money?, paid: Money) -> Bool {
-        guard let item, let tax, item.currency == paid.currency, tax.currency == paid.currency else { return false }
-        return item.amount + tax.amount == paid.amount
+    private static func isStandaloneAmount(_ text: String) -> Bool {
+        let pattern = #"(?i)^[−-]?(?:(?:USD|EUR|GBP|CAD|AUD|NZD|CHF|US|CA|A|NZ)\s*)?[$€£0-9][0-9 .,−$€£-]*?(?:\s*(?:USD|EUR|GBP|CAD|AUD|NZD|CHF))?$"#
+        return firstMatch(pattern, in: text) != nil && !amounts(in: text).isEmpty
     }
 
-    private static func hasUnassignedCharge(_ lines: [String], itemLines: [String]) -> Bool {
-        for index in lines.indices where !itemLines.contains(lines[index]) && !amounts(in: lines[index]).isEmpty {
+    private static func repeatedPayments(in lines: [String], paid: Money, declaredCurrency: String?) -> Set<Int> {
+        let marker = #"(?i)^(?:date paid|paid(?: on)?)\b"#
+        let dateLabel = #"(?i)^(?:paid(?: on)?|date paid)\s*:?$"#
+        let month = #"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"#
+        let date = #"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4}|(?:\d{1,2} \#(month)|\#(month) \d{1,2})(?:,? \d{4})?)\b"#
+        let item = #"(?i)\b(?:qty|quantity|unit price|subtotal|shipping|add[ -]on|fee)\b"#
+        let datedPayments = Set(lines.indices.filter { index in
             let line = lines[index]
-            if firstMatch(receiptSummary, in: line) != nil ||
-                (index > 0 && firstMatch(receiptSummary, in: lines[index - 1]) != nil) ||
-                firstMatch(#"(?i)\bpaid on\b"#, in: line) != nil { continue }
-            return true
-        }
-        return false
+            return firstMatch(marker, in: line) != nil && firstMatch("(?i)" + date, in: line) != nil &&
+                firstMatch(item, in: line) == nil && firstMatch(receiptSummary, in: line) == nil
+        })
+        return Set(lines.indices.filter { index in
+            let line = lines[index]
+            guard singleAmount(in: line, declaredCurrency: declaredCurrency) == paid else { return false }
+            if datedPayments.contains(index) { return true }
+            if let paidWord = line.range(of: #"(?i)\bpaid\b"#, options: .regularExpression),
+               isStandaloneAmount(String(line[..<paidWord.lowerBound]).trimmingCharacters(in: .whitespaces)) {
+                return true
+            }
+            guard isStandaloneAmount(line) else { return false }
+            return [-1, 1].contains { offset in
+                let other = index + offset
+                if datedPayments.contains(other) { return true }
+                let farther = other + offset
+                guard lines.indices.contains(other), lines.indices.contains(farther) else { return false }
+                let dateOnly = "(?i)^" + date + "$"
+                return (firstMatch(dateLabel, in: lines[other]) != nil && firstMatch(dateOnly, in: lines[farther]) != nil) ||
+                    (firstMatch(dateOnly, in: lines[other]) != nil && firstMatch(dateLabel, in: lines[farther]) != nil)
+            }
+        })
     }
 
-    private static func labeledAmount(_ label: String, lines: [String], declaredCurrency: String?) -> Money? {
-        let values = lines.indices.compactMap { index -> Money? in
-            guard firstMatch(label, in: lines[index]) != nil else { return nil }
-            return singleAmount(in: lines[index], declaredCurrency: declaredCurrency) ??
-                (lines.indices.contains(index + 1) ? singleAmount(in: lines[index + 1], declaredCurrency: declaredCurrency) : nil)
+    private struct SummaryAmounts {
+        var values: [Money] = []
+        var rates: [Decimal] = []
+        var rows: Set<Int> = []
+        var complete = true
+    }
+
+    private static func summaryAmounts(_ label: String, in lines: [String], rows: Set<Int>, declaredCurrency: String?,
+                                       allowsPercentage: Bool = false) -> SummaryAmounts {
+        let percentage = #"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*%"#
+        var summary = SummaryAmounts()
+        for index in rows.sorted() where firstMatch(label, in: lines[index]) != nil {
+            summary.rows.insert(index)
+            let line = lines[index]
+            let rates = allowsPercentage ? matches(percentage, in: line).compactMap {
+                Decimal(string: $0[1].replacingOccurrences(of: ",", with: "."), locale: Locale(identifier: "en_US_POSIX"))
+            } : []
+            summary.rates.append(contentsOf: rates)
+            let next = index + 1
+            if !amounts(in: line).isEmpty {
+                if let value = singleAmount(in: line, declaredCurrency: declaredCurrency) {
+                    summary.values.append(value)
+                } else {
+                    summary.complete = false
+                }
+            } else if rows.contains(next), isStandaloneAmount(lines[next]),
+                      let value = singleAmount(in: lines[next], declaredCurrency: declaredCurrency) {
+                summary.rows.insert(next)
+                summary.values.append(value)
+            } else if rates.isEmpty {
+                summary.complete = false
+            }
         }
-        guard let first = values.first, values.allSatisfy({ $0 == first }) else { return nil }
-        return first
+        return summary
+    }
+
+    private static func taxAmount(on net: Decimal, rate: Decimal) -> Decimal {
+        var raw = net * rate / 100
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &raw, 2, .plain)
+        return rounded
     }
 
     private static func identifier(_ label: String, lines: [String]) -> String? {

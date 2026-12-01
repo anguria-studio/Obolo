@@ -135,6 +135,28 @@ struct MailPreviewTests {
         #expect(facts.recurringPrice == Decimal(string: "12.20") && facts.currency == "EUR")
     }
 
+    @Test func paymentConfirmationAndCancellationInReview() throws {
+        let when = Date()
+        let subject = "Orange - Conferma acquisto abbonamento"
+        let proof = "Il tuo abbonamento è stato acquistato con successo. Il pagamento di 39,90 € è andato a buon fine."
+        func assessed(_ text: String, single: Bool = true) -> MailSuggestion {
+            MailAnalysis.assessedSuggestion(name: "Orange", event: .ongoing, excerpt: proof, subject: subject,
+                                            text: subject + "\n" + text, date: when, singleService: single)
+        }
+        let orange = assessed(proof)
+        let finding = MailFinding(messageID: "example-payment", suggestion: orange, facts: nil)
+        let form = try #require(MailProductHistory.group([finding]).first?.prefill)
+        #expect(form.price == Decimal(string: "39.90") && form.currency == "EUR")
+        #expect(form.reviewLastPayment && form.cycle == nil && form.priceTimeline.isEmpty)
+        #expect(assessed(proof, single: false).paidQuote == nil)
+        #expect(assessed(proof + " Una tantum: €3.").paidQuote == nil)
+
+        let cancelled = "Your Example Yearly subscription has been cancelled."
+        let event = MailAnalysis.assessedSuggestion(name: "Example Yearly", event: .ongoing, excerpt: cancelled,
+                                                    subject: "Plan details", text: cancelled, date: when, singleService: true)
+        #expect(event.event == .cancelled && event.prefill.price == nil)
+    }
+
     static func sampleInvoicePDF() throws -> Data {
         let pdf = NSMutableData()
         let consumer = try #require(CGDataConsumer(data: pdf as CFMutableData))
@@ -215,6 +237,33 @@ struct MailPreviewTests {
         #expect(saved.price == imported.price && saved.currency == "EUR")
         #expect(saved.priceChanges.first?.effectiveFrom == BillingDay(isoDate: "2026-07-30"))
         #expect(SubscriptionDraft(saved, isNew: false).subscription() == saved)
+
+        // Older receipt emails may show one net plan line and one gross settlement,
+        // with a paid-date header and a help footer but no separate VAT breakdown.
+        func olderEmail(_ name: String, _ amount: String, _ paid: String, _ period: String,
+                        month: Int, extraItem: String = "") async throws -> MailFinding {
+            let when = try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: 30)))
+            let mail = BillingMessage(subject: "Your receipt from Anthropic, PBC", sender: after.sender,
+                body: """
+                €\(paid) paid on \(period.components(separatedBy: "–")[0]), 2026
+                \(period), 2026 \(name) Qty 1 €\(amount)
+                \(extraItem)
+                Amount paid €\(paid) Questions? Visit our support site.
+                """, source: "")
+            return try #require(try await MailAnalysis.findings(in: mail, date: when, messageID: "older-\(month)").first)
+        }
+        let olderMax = try await olderEmail("Max plan - 5x", "90.00", "109.80", "Aug 30–Sep 30", month: 8)
+        let olderPro = try await olderEmail("Claude Pro", "18.00", "21.96", "Sep 30–Oct 30", month: 9)
+        #expect(olderPro.facts?.recurringPrice == nil)
+        let fromEmails = try #require(MailProductHistory.group([olderMax, olderPro] + old + new).first?.prefill)
+        let emailDraft = SubscriptionDraft(template, isNew: true, prefill: fromEmails)
+        #expect(emailDraft.priceChanges.map(\.price) == draft.priceChanges.map(\.price))
+        #expect(emailDraft.priceChanges.map(\.date) == draft.priceChanges.map(\.date))
+        #expect(emailDraft.startingPrice == draft.startingPrice && emailDraft.subscription()?.price == saved.price)
+
+        let mixed = try await olderEmail("Claude Pro", "18.00", "21.96", "Sep 30–Oct 30",
+                                         month: 9, extraItem: "Additional storage Qty 1 €3.96")
+        #expect(MailProductHistory.group([olderMax, mixed] + old + new).first?.prefill.priceTimeline.isEmpty == true)
     }
 
     @Test func modelReadsNamedPlansOnReceiptsAndExcludesUsageCredits() async throws {

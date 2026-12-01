@@ -61,6 +61,25 @@ struct MailProductHistory: Identifiable {
                 prefill.priceTimeline = priceTimeline(cycle: cycle, current: current, evidence: evidence)
             }
         }
+        if prefill.price == nil, prices.isEmpty, latestEvent?.suggestion.event == .ongoing {
+            let recentPayments = findings.filter { finding in
+                guard finding.facts == nil, finding.suggestion.event == .ongoing,
+                      Self.planIdentity(finding.plan) == planKey, let paid = finding.suggestion.paidQuote,
+                      paid.cycle == nil || prefill.cycle == nil || paid.cycle == prefill.cycle else { return false }
+                return priorCadence.map { $0 < finding.suggestion.date } ?? true
+            }
+            if let newest = recentPayments.first {
+                let day = Self.billingDay(newest.suggestion.date)
+                let amounts = recentPayments.filter { Self.billingDay($0.suggestion.date) == day }.compactMap { finding in
+                    finding.suggestion.paidQuote.map { PriceChange(effectiveFrom: day, price: $0.price, currency: $0.currency) }
+                }
+                if let paid = Self.unambiguousPrice(amounts) {
+                    prefill.price = paid.price
+                    prefill.currency = paid.currency
+                    prefill.reviewLastPayment = true
+                }
+            }
+        }
         return prefill
     }
 
@@ -91,7 +110,7 @@ struct MailProductHistory: Identifiable {
                 guard finding.suggestion.event == .ongoing || finding.suggestion.event == .trial else { return nil }
                 let prefill = finding.suggestion.prefill
                 cycle = prefill.cycle
-                price = if let amount = prefill.price, amount > 0, let currency = prefill.currency {
+                price = if !prefill.reviewLastPayment, let amount = prefill.price, amount > 0, let currency = prefill.currency {
                     PriceChange(effectiveFrom: MailProductHistory.billingDay(date), price: amount, currency: currency)
                 } else {
                     nil
@@ -104,20 +123,43 @@ struct MailProductHistory: Identifiable {
         let plan: String
         let facts: MailReceiptFacts
         let price: PriceChange
+        let merchant: String?
 
         init?(_ finding: MailFinding) {
+            self.init(finding, gross: finding.facts?.recurringPrice)
+        }
+
+        init?(_ finding: MailFinding, gross: Decimal?) {
             guard finding.isPayment, let facts = finding.facts, !facts.isAdjusted,
-                  let amount = facts.recurringPrice, amount > 0, facts.currency != "$" else { return nil }
+                  let amount = gross, amount > 0, facts.currency != "$" else { return nil }
             plan = MailProductHistory.planIdentity(finding.plan)
             self.facts = facts
+            merchant = Product.senderHost(finding.sender)
             price = PriceChange(effectiveFrom: MailProductHistory.billingDay(facts.periodStart ?? finding.suggestion.date),
                                 price: amount, currency: facts.currency)
         }
     }
 
     private func priceTimeline(cycle: BillingCycle, current: PriceChange, evidence: [BillingEvidence]) -> [PriceChange] {
-        let confirmedRates = findings.compactMap(RegularRate.init)
-        let regular = confirmedRates.filter {
+        let confirmed = findings.compactMap(RegularRate.init)
+        let corroborated = findings.compactMap { finding -> RegularRate? in
+            guard let facts = finding.facts, facts.recurringPrice == nil, !facts.isAdjusted,
+                  let start = facts.periodStart, let end = facts.periodEnd, start < end,
+                  facts.cycle == cycle, let item = facts.observedPeriodicLineAmount, item > 0,
+                  let merchant = Product.senderHost(finding.sender), facts.amountPaid >= item,
+                  Self.billingDay(start) < current.effectiveFrom else { return nil }
+            // Only independent full-period receipts can establish the ratio.
+            guard confirmed.contains(where: {
+                guard $0.merchant == merchant, $0.facts.cycle == cycle, $0.facts.currency == facts.currency,
+                      let confirmedStart = $0.facts.periodStart, let confirmedEnd = $0.facts.periodEnd,
+                      confirmedStart < confirmedEnd, let unit = $0.facts.planLineAmount, unit > 0,
+                      $0.price.price == $0.facts.amountPaid, $0.price.price >= unit else { return false }
+                return facts.amountPaid * unit == $0.price.price * item
+            }) else { return nil }
+            return RegularRate(finding, gross: facts.amountPaid)
+        }
+        let supported = confirmed + corroborated
+        let regular = supported.filter {
             $0.facts.cycle == cycle && $0.facts.periodStart != nil
         }
         var candidates = regular.map { (price: $0.price, plan: $0.plan) }
@@ -129,12 +171,12 @@ struct MailProductHistory: Identifiable {
             let plan = Self.planIdentity(finding.plan)
             let previous = Self.planIdentity(previousPlan)
             let startDay = Self.billingDay(start)
-            let prior = confirmedRates.filter { $0.price.effectiveFrom < startDay }
+            let prior = supported.filter { $0.price.effectiveFrom < startDay }
             guard previous != plan, let priorDay = prior.map(\.price.effectiveFrom).max(),
                   prior.filter({ $0.price.effectiveFrom == priorDay }).allSatisfy({
                       $0.plan == previous && $0.facts.cycle == cycle
                   }) else { continue }
-            let adjacent = regular.filter { $0.plan == plan && $0.facts.periodStart == end }
+            let adjacent = confirmed.filter { $0.plan == plan && $0.facts.periodStart == end && $0.facts.cycle == cycle }
             guard !adjacent.isEmpty, adjacent.allSatisfy({
                 $0.facts.planLineAmount == unitAmount && $0.facts.currency == facts.currency
             }), var confirmed = Self.unambiguousPrice(adjacent.map(\.price)) else { continue }
@@ -142,26 +184,27 @@ struct MailProductHistory: Identifiable {
             candidates.append((confirmed, plan))
         }
         let byDay = Dictionary(grouping: candidates, by: { $0.price.effectiveFrom })
-        var timeline = [PriceChange]()
         let days = byDay.keys.sorted()
-        for day in days {
+        let family = Self.planIdentity(name)
+        let evidenceConflicts = evidence.compactMap { item -> BillingDay? in
+            let day = Self.billingDay(item.date)
+            guard !item.isAdjusted, let latest = days.last(where: { $0 <= day }),
+                  let period = byDay[latest] else { return nil }
+            let periodPlans = Set(period.map { $0.plan })
+            let conflict = (item.cycle != nil && item.cycle != cycle) ||
+                (item.plan != family && !periodPlans.contains(item.plan))
+            return conflict ? day : nil
+        }
+        let ambiguousDays = days.filter { Self.unambiguousPrice(byDay[$0]?.map { $0.price } ?? []) == nil }
+        let cutoff = (evidenceConflicts + ambiguousDays).max()
+        var timeline = [PriceChange]()
+        for day in days where cutoff.map({ day > $0 }) ?? true {
             guard let price = Self.unambiguousPrice(byDay[day]?.map { $0.price } ?? []),
                   timeline.last.map({ Self.sameRate($0, price) }) != true else { continue }
             timeline.append(price)
         }
-        guard timeline.count > 1, let first = timeline.first, let last = timeline.last,
-              last.effectiveFrom <= current.effectiveFrom,
+        guard timeline.count > 1, let last = timeline.last, last.effectiveFrom <= current.effectiveFrom,
               Self.sameRate(last, current) else { return [] }
-        let family = Self.planIdentity(name)
-        let interveningConflict = evidence.contains { item in
-            let day = Self.billingDay(item.date)
-            guard !item.isAdjusted, day >= first.effectiveFrom,
-                  let latest = days.last(where: { $0 <= day }), let period = byDay[latest] else { return false }
-            let periodPlans = Set(period.map { $0.plan })
-            return (item.cycle != nil && item.cycle != cycle) ||
-                (item.plan != family && !periodPlans.contains(item.plan))
-        }
-        guard !interveningConflict else { return [] }
         return timeline
     }
 
@@ -391,7 +434,7 @@ struct MailProductHistory: Identifiable {
             return String(trimmed[..<range.lowerBound])
         }
 
-        private static func senderHost(_ value: String) -> String? {
+        static func senderHost(_ value: String) -> String? {
             let address = value.split(separator: "<").last?.split(separator: ">").first ?? ""
             guard let range = address.range(
                 of: #"@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$"#,

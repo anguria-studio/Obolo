@@ -30,8 +30,10 @@ struct SubscriptionForm: View {
     let sheetID: WindowSheet.ID
     let onAdded: (Subscription) -> Void
     let onDeleted: () -> Void
+    private let reviewLastPayment: Bool
 
     @State private var draft: SubscriptionDraft
+    @State private var hasConfirmedCycle: Bool
     @FocusState private var focus: Field?
     @State private var isIconOpen = false
     @State private var isCategoryOpen = false
@@ -76,6 +78,13 @@ struct SubscriptionForm: View {
         self.sheetID = sheetID
         self.onAdded = onAdded
         self.onDeleted = onDeleted
+        if case .add(let prefill) = mode {
+            reviewLastPayment = prefill.reviewLastPayment
+            _hasConfirmedCycle = State(initialValue: !prefill.reviewLastPayment || prefill.cycle != nil)
+        } else {
+            reviewLastPayment = false
+            _hasConfirmedCycle = State(initialValue: true)
+        }
 
         let draft: SubscriptionDraft
         switch mode {
@@ -252,7 +261,7 @@ struct SubscriptionForm: View {
                 .buttonStyle(DSPrimaryButtonStyle())
                 .dsFocusRing(Capsule())
                 .keyboardShortcut(.return, modifiers: [.command])
-                .disabled(draft.subscription() == nil)
+                .disabled(!hasConfirmedCycle || draft.subscription() == nil)
         }
         .padding(.leading, 16)
         .padding(.trailing, 16)
@@ -267,6 +276,7 @@ struct SubscriptionForm: View {
         case .missingStartingPrice:
             return Text("Price is required")
         case .currentPrice(let amount, let currency):
+            guard hasConfirmedCycle else { return Text("Choose a billing cycle") }
             let monthly = MoneyFormatting.amount(
                 Normalizer.monthlyEquivalent(price: amount, cycle: draft.cycle), currency: currency
             )
@@ -544,17 +554,25 @@ struct SubscriptionForm: View {
 
     private var moneyCard: some View {
         FormCard {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    FormLabel(draft.priceChanges.isEmpty ? "Price" : "Starting price", isFocused: focus == .price)
-                    TextField("", text: $draft.priceText, prompt: placeholder(pricePlaceholder(for: currency)))
-                        .textFieldStyle(.plain)
-                        .font(DSTextStyle.numLG.font)
-                        .foregroundStyle(DS.Palette.ink)
-                        .focused($focus, equals: .price)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        FormLabel(draft.priceChanges.isEmpty ? "Price" : "Starting price", isFocused: focus == .price)
+                        TextField("", text: $draft.priceText, prompt: placeholder(pricePlaceholder(for: currency)))
+                            .textFieldStyle(.plain)
+                            .font(DSTextStyle.numLG.font)
+                            .foregroundStyle(DS.Palette.ink)
+                            .focused($focus, equals: .price)
+                    }
+                    Spacer()
+                    currencyMenu
                 }
-                Spacer()
-                currencyMenu
+                if reviewLastPayment {
+                    Text("Price from your last payment. Confirm it for future renewals.")
+                        .font(.callout)
+                        .foregroundStyle(DS.Palette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.vertical, 12)
             .formRow()
@@ -618,7 +636,7 @@ struct SubscriptionForm: View {
                 Spacer()
                 DSSegmentedSwitch(
                     options: CycleChoice.allCases.map { ($0, $0.title) },
-                    selection: cycleChoice,
+                    selection: hasConfirmedCycle ? cycleChoice : nil,
                     onSelect: selectCycle,
                     accessibilityLabel: "Billing cycle",
                     itemHeight: 24,
@@ -771,6 +789,7 @@ struct SubscriptionForm: View {
     }
 
     private func selectCycle(_ choice: CycleChoice) {
+        hasConfirmedCycle = true
         switch choice {
         case .weekly: draft.cycle = .weekly
         case .monthly: draft.cycle = .monthly
@@ -947,7 +966,7 @@ struct SubscriptionForm: View {
     // MARK: - Save
 
     private func submit() {
-        guard model.activeSheet?.id == sheetID, let subscription = draft.subscription() else { return }
+        guard hasConfirmedCycle, model.activeSheet?.id == sheetID, let subscription = draft.subscription() else { return }
         if let original {
             model.update(subscription)
             // In Logo mode only (a letter or an icon the person chose stays as it is): a
