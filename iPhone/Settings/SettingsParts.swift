@@ -87,6 +87,8 @@ struct SettingsSection<Content: View>: View {
     /// What just happened, under the note's place.
     var result: String?
     var resultIsError = false
+    /// Picked among others: its card has an edge of ink.
+    var isPicked = false
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -100,6 +102,9 @@ struct SettingsSection<Content: View>: View {
                     .accessibilityAddTraits(.isHeader)
             }
             FormCard { content }
+                .overlay {
+                    if isPicked { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(PhoneDS.Palette.ink, lineWidth: 1) }
+                }
             if let note {
                 Text(note)
                     .font(PhoneDS.font(.sans, 13))

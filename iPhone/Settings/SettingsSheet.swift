@@ -4,7 +4,8 @@ import SwiftUI
 /// Settings, over Home. Every change applies at once.
 struct SettingsSheet: View {
     enum Page: Hashable {
-        case rates, categories, data, restore
+        case rates, categories, data, restore, cloud
+        case conflict(SyncRecordID)
         case importing(ImportFile)
     }
 
@@ -30,6 +31,8 @@ struct SettingsSheet: View {
                     case .rates: RatesPage(model: model, write: write)
                     case .categories: CategoriesPage(model: model, write: write)
                     case .data: DataPage(model: model, path: $path, notes: $notes)
+                    case .cloud: if let sync = model.sync { CloudPage(model: model, sync: sync, path: $path) }
+                    case .conflict(let id): if let sync = model.sync { CloudConflictPage(model: model, sync: sync, id: id, path: $path) }
                     case .restore: RestorePage(model: model, path: $path, notes: $notes)
                     case .importing(let file): ImportPage(model: model, file: file, path: $path, notes: $notes)
                     }
@@ -105,6 +108,15 @@ private struct SettingsRootPage: View {
                 .formRow()
             }
             SettingsSection(title: "Your data") {
+                // Only a build that may sync has it.
+                if let sync = model.sync, sync.environment != nil {
+                    SettingsLinkRow(
+                        label: "Sync with iCloud",
+                        value: SyncWords.status(sync.status, hasReview: sync.review != nil, remoteError: sync.remoteError)
+                    ) {
+                        path.append(.cloud)
+                    }
+                }
                 SettingsLinkRow(label: "Import & export", value: "") { path.append(.data) }
             }
             footer
