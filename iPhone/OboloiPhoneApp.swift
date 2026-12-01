@@ -1,5 +1,6 @@
 import OboloCore
 import SwiftUI
+import UserNotifications
 
 @main
 struct OboloiPhoneApp: App {
@@ -9,6 +10,8 @@ struct OboloiPhoneApp: App {
         rateService: Self.rateService,
         now: PhoneClock.now
     )
+
+    @State private var reminders = PhoneReminders(center: Self.reminderCenter)
 
     /// One per launch: each Home chart builds once, however often it is shown.
     @State private var buildLog = HomeBuildLog()
@@ -31,6 +34,19 @@ struct OboloiPhoneApp: App {
         return LogoFetcher()
     }
 
+    private static var reminderCenter: any ReminderCenter {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "fixture") != nil || UserDefaults.standard.string(forKey: "today") != nil {
+            return NoReminderCenter()
+        }
+        #endif
+        return SystemReminderCenter()
+    }
+
+    init() {
+        UNUserNotificationCenter.current().delegate = ReminderTaps.shared
+    }
+
     private static var rateService: any RateFetching {
         #if DEBUG
         // A fixture, or a held clock, is a test: nothing is asked over the network.
@@ -43,9 +59,25 @@ struct OboloiPhoneApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PhoneRootView(model: library)
+            PhoneRootView(model: library, reminders: reminders)
                 .environment(\.homeBuildLog, buildLog)
-                .task { await library.load() }
+                .task {
+                    library.didApply = { [library, reminders] in
+                        reminders.reschedule { library.isLoaded && library.loadError == nil ? library.ledger : nil }
+                    }
+                    await library.load()
+                }
+                .task {
+                    // Another day or another time zone, with the app open.
+                    for await _ in NotificationCenter.default.notifications(named: .NSSystemTimeZoneDidChange).map({ _ in () }) {
+                        library.refreshLedger()
+                    }
+                }
+                .task {
+                    for await _ in NotificationCenter.default.notifications(named: .NSCalendarDayChanged).map({ _ in () }) {
+                        library.refreshLedger()
+                    }
+                }
         }
     }
 }

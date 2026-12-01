@@ -11,6 +11,7 @@ import UIKit
 /// the selected tab: picking it opens the editor and the bar stays where it was.
 struct PhoneRootView: View {
     let model: PhoneLibrary
+    let reminders: PhoneReminders
 
     enum Section: Hashable, CaseIterable {
         case home, calendar, all
@@ -25,6 +26,8 @@ struct PhoneRootView: View {
     @State private var attentionPanel: AttentionRequest?
     /// What is being fixed, from Home's ⚠ pill.
     @State private var fixing: FixRoute?
+    /// What a tapped reminder is about.
+    @State private var reminded: RemindedRoute?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -71,7 +74,9 @@ struct PhoneRootView: View {
         .sheet(item: $fixing) { route in
             SubscriptionFormSheet(model: model, original: route.original, draft: route.draft, marksMissing: true)
         }
+        .sheet(item: $reminded) { DetailSheet(model: model, id: $0.id) }
         .preferredColorScheme(.dark)
+        .task(id: RemindedWait(id: ReminderRoute.shared.subscription, isLoaded: model.isLoaded)) { await openReminded() }
         .sheet(item: $newSubscription) { route in
             SubscriptionFormSheet(model: model, original: nil, draft: route.draft)
         }
@@ -130,6 +135,33 @@ struct PhoneRootView: View {
     private func presentAdd() {
         guard model.isLoaded, model.loadError == nil else { return }
         newSubscription = NewSubscription(draft: model.newDraft())
+    }
+
+    /// A tapped reminder's subscription, once the library is there and nothing is open over it.
+    /// What only shows something closes for it; a form is never closed on what was typed.
+    private func openReminded() async {
+        guard let id = ReminderRoute.shared.subscription, model.isLoaded else { return }
+        guard model.subscription(id) != nil else {
+            ReminderRoute.shared.subscription = nil
+            return
+        }
+        showsSettings = false
+        monthPanel = nil
+        attentionPanel = nil
+        ReminderRoute.shared.roomWanted += 1
+        repeat {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+        } while ReminderRoute.depth > 0
+        ReminderRoute.shared.subscription = nil
+        if model.subscription(id) != nil { reminded = RemindedRoute(id: id) }
+    }
+
+    private struct RemindedRoute: Identifiable { let id: Subscription.ID }
+
+    private struct RemindedWait: Equatable {
+        let id: Subscription.ID?
+        let isLoaded: Bool
     }
 
     /// One thing to fix opens at once; of more, the panel asks which.

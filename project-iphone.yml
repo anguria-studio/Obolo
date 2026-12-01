@@ -40,6 +40,7 @@ targets:
       - path: Shared/CategoryRules.swift
       - path: Shared/ImportSelection.swift
       - path: Shared/BackupLibrary.swift
+      - path: Shared/ReminderWords.swift
       - path: Shared/AppPaths.swift
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
@@ -95,6 +96,8 @@ targets:
       - path: iPhone/Detail/DetailFigures.swift
       - path: iPhone/Form/FormRules.swift
       - path: iPhone/Settings/RatesModel.swift
+      - path: iPhone/Reminders/ReminderPlan.swift
+      - path: iPhone/Reminders/PhoneReminders.swift
       - path: Shared/IsoScene.swift
       - path: Shared/LogoFetcher.swift
       - path: Shared/LogoRaster.swift
@@ -103,6 +106,7 @@ targets:
       - path: Shared/CategoryRules.swift
       - path: Shared/ImportSelection.swift
       - path: Shared/BackupLibrary.swift
+      - path: Shared/ReminderWords.swift
       - path: Shared/AppPaths.swift
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift

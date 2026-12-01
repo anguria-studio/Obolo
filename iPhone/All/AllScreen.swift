@@ -45,6 +45,10 @@ struct AllScreen: View {
         .onAppear { if UserDefaults.standard.bool(forKey: "allCancelled") { filter = .inactive } }
         #endif
         .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
+        // A tapped reminder has its own to show; one being edited stays.
+        .onChange(of: ReminderRoute.shared.roomWanted) { _, _ in
+            if ReminderRoute.depth <= 1 { detail = nil }
+        }
         .sheet(item: $editor) { route in
             SubscriptionFormSheet(model: model, original: route.original, draft: route.draft)
         }

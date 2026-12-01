@@ -701,7 +701,11 @@ final class PhoneLibrary {
         }
     }
 
+    /// Called whenever the library, the day or what it holds may have changed.
+    @ObservationIgnored var didApply: (@MainActor () -> Void)?
+
     private func apply(_ document: StoreDocument) {
         ledger = Ledger(document: document, today: now(), calendar: calendar)
+        didApply?()
     }
 }
