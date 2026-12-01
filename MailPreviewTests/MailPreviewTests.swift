@@ -5,6 +5,26 @@ import PDFKit
 import Testing
 
 struct MailPreviewTests {
+    @Test func mailReaderRunsUnderCallingAppIdentity() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".scpt")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = """
+        use framework "Foundation"
+        on readmail(argv)
+            set pid to current application's NSProcessInfo's processInfo()'s processIdentifier()
+            return (item 1 of argv) & "/" & (pid as text)
+        end readmail
+        """
+        let compiler = Process()
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/osacompile")
+        compiler.arguments = ["-o", url.path, "-e", source]
+        try compiler.run()
+        compiler.waitUntilExit()
+        try #require(compiler.terminationStatus == 0)
+        let reply = try await Task.detached { try MailReader.execute(script: url, arguments: ["accounts"]) }.value
+        #expect(String(decoding: reply, as: UTF8.self) == "accounts/\(ProcessInfo.processInfo.processIdentifier)")
+    }
+
     @Test func evidenceAndPrefill() {
         #expect(!MailAnalysis.supportsBilling("Invoice paid. Total €24."))
         #expect(MailAnalysis.supportsBilling("Your subscription renews on Friday."))

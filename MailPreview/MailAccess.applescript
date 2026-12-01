@@ -16,7 +16,7 @@ on selectedInbox(accountID)
     error "Inbox unavailable" number -1728
 end selectedInbox
 
-on run argv
+on readmail(argv)
     try
         set operation to item 1 of argv
         set resultRows to {}
@@ -69,4 +69,4 @@ on run argv
     on error errText number errCode
         return my jsonText({|failure|:errCode})
     end try
-end run
+end readmail

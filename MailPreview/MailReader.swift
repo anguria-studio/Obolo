@@ -1,4 +1,5 @@
 import Foundation
+import OSAKit
 import PDFKit
 
 struct MailAccount: Decodable, Hashable, Identifiable {
@@ -33,34 +34,48 @@ enum MailReader {
             throw FinderError("The Mail reader is missing from this build.")
         }
         let result = try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            process.arguments = [script.path] + args
-            let output = Pipe()
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                throw FinderError("Mail could not be opened. Open Apple Mail, finish account setup, then try again.")
-            }
+            let data = try execute(script: script, arguments: args)
             if let error = try? JSONDecoder().decode(Failure.self, from: data) {
-                switch error.failure {
-                case -1743, -10004:
-                    throw FinderError("Mail access was denied. In System Settings → Privacy & Security → Automation, allow Obolo Mail Preview to access Mail, then try again.")
-                case -1712:
-                    throw FinderError("Mail took too long to respond. Finish any setup in Apple Mail, then try again.")
-                case -1728:
-                    throw FinderError("The account, inbox, or message is unavailable. Check that the account is enabled in Apple Mail.")
-                default:
-                    throw FinderError("Apple Mail returned error \(error.failure). Open Mail and try again.")
-                }
+                throw mailError(error.failure)
             }
             return try JSONDecoder().decode(T.self, from: data)
         }.value
         try Task.checkCancellation()
         return result
+    }
+
+    // Mail checks the sending process's entitlements in addition to the user's Automation grant.
+    // Run the bundled script inside the signed app, with one language instance per invocation.
+    static func execute(script url: URL, arguments: [String]) throws -> Data {
+        guard let language = OSALanguage(forName: "AppleScript") else {
+            throw FinderError("The AppleScript language is unavailable on this Mac.")
+        }
+        let instance = OSALanguageInstance(language: language)
+        let script = try OSAScript(contentsOf: url, languageInstance: instance, using: [])
+        var failure: NSDictionary?
+        guard let reply = script.executeHandler(withName: "readmail", arguments: [arguments], error: &failure),
+              let text = reply.stringValue else {
+            let code = (failure?[OSAScriptErrorNumberKey] as? NSNumber)?.intValue
+            throw mailError(code)
+        }
+        return Data(text.utf8)
+    }
+
+    private static func mailError(_ code: Int?) -> FinderError {
+        switch code {
+        case -1743:
+            FinderError("macOS denied Mail access. In System Settings → Privacy & Security → Automation, allow Obolo Mail Preview to access Mail, then try again.")
+        case -10004:
+            FinderError("Mail rejected the preview’s account request (−10004). The app’s Mail integration needs attention. Changing your Automation setting won’t fix this error.")
+        case -1712:
+            FinderError("Mail took too long to respond. Finish any setup in Apple Mail, then try again.")
+        case -1728:
+            FinderError("The account, inbox, or message is unavailable. Check that the account is enabled in Apple Mail.")
+        case let code?:
+            FinderError("Apple Mail returned error \(code). Open Mail and try again.")
+        case nil:
+            FinderError("The preview could not read Apple Mail’s response. Open Mail and try again.")
+        }
     }
 
     /// Gmail billing PDFs usually arrive as base64 MIME parts. Read text from the first
