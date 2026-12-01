@@ -96,30 +96,13 @@ struct AllScreen: View {
         .onScrollPhaseChange { _, phase in
             if phase == .idle { headerState.settle() }
         }
+        // With the header gone, the cards run on under the clock, blurred and dimmed by the system.
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             header(contents)
-                .background {
-                    // Cards go behind it, fading out just under the pills.
-                    VStack(spacing: 0) {
-                        PhoneDS.Palette.bg100
-                        LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 12)
-                    }
-                    .ignoresSafeArea(edges: .top)
-                }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerState.slide.height = $0 }
                 // Only what is drawn moves: the room it leaves over the first card stays.
                 .modifier(AllHeaderSliding(state: headerState))
-                // Under the clock there is always the ground, and cards fade before they reach it.
-                .overlay(alignment: .top) {
-                    LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 12)
-                        .background(alignment: .top) {
-                            Color.clear.frame(height: 0).background(PhoneDS.Palette.bg100.ignoresSafeArea(edges: .top))
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
         }
         .onChange(of: showsSearch || sortPanel != nil || isVoiceOverOn, initial: true) { _, pinned in headerState.pin(pinned) }
         .onChange(of: key) { _, _ in
@@ -380,14 +363,17 @@ private final class AllHeaderState {
 }
 
 /// Moves with the list; with Reduce Motion it fades at the same points instead. Off the
-/// screen, it can be neither tapped nor read.
+/// screen, it can be neither tapped nor read. Its ground goes with it, by as much of it as is
+/// hidden, and leaves the cards to run on under the clock.
 private struct AllHeaderSliding: ViewModifier {
     let state: AllHeaderState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let slide = state.slide
         let isFaded = reduceMotion && slide.hidden > slide.height / 2
+        let gone = reduceMotion ? (isFaded ? 1 : 0) : slide.height > 0 ? slide.hidden / slide.height : 0
         ZStack {
             // Its place, whether it is there or not.
             Color.clear.frame(height: slide.height)
@@ -401,7 +387,46 @@ private struct AllHeaderSliding: ViewModifier {
             }
         }
         .offset(y: reduceMotion ? 0 : -slide.hidden)
+        // What passes under the clock is gone before it gets there.
+        .mask(alignment: .top) {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(gone > 0 ? 0 : 1), .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 14)
+                Color.black.padding(.bottom, -20)
+            }
+        }
+        .background(alignment: .top) {
+            ZStack(alignment: .top) {
+                if reduceTransparency {
+                    ground.offset(y: reduceMotion ? 0 : -slide.hidden).opacity(isFaded ? 0 : 1)
+                    solid
+                } else {
+                    ground.offset(y: reduceMotion ? 0 : -slide.hidden).opacity(1 - gone)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : nil, value: isFaded)
+    }
+
+    /// Cards go behind it, fading out just under the pills.
+    private var ground: some View {
+        VStack(spacing: 0) {
+            PhoneDS.Palette.bg100
+            LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 12)
+        }
+        .ignoresSafeArea(edges: .top)
+    }
+
+    /// With Reduce Transparency the clock always has the ground behind it.
+    private var solid: some View {
+        LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
+            .frame(height: 12)
+            .background(alignment: .top) {
+                Color.clear.frame(height: 0).background(PhoneDS.Palette.bg100.ignoresSafeArea(edges: .top))
+            }
     }
 }
 
