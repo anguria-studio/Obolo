@@ -192,8 +192,17 @@ struct MailFinderView: View {
                     let amount = MoneyFormatting.amount(price, currency: currency)
                     let cadence = prefill.cycle.map { " \($0.perUnitSuffix)" } ?? ""
                     Text("Recurring \(amount)\(cadence)").font(.callout)
-                } else if let cycle = prefill.cycle {
-                    Text(cycle.displayName).font(.callout)
+                    if prefill.priceTimeline.count > 1 {
+                        let changes = prefill.priceTimeline.count - 1
+                        Text(changes == 1 ? "1 price change to review" : "\(changes) price changes to review")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if history.latestEvent?.suggestion.event != .cancelled {
+                    if let cycle = prefill.cycle {
+                        Text(cycle.displayName).font(.callout)
+                    }
+                    Text("Recurring price unconfirmed · enter it during review")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if let payment = history.latestPayment, let facts = payment.facts {
                     let amount = MoneyFormatting.amount(facts.amountPaid, currency: facts.currency)

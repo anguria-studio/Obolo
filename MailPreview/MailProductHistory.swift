@@ -44,29 +44,140 @@ struct MailProductHistory: Identifiable {
     var prefill: SubscriptionFormPrefill {
         var prefill = SubscriptionFormPrefill(name: currentPlan ?? name, website: website?.host)
         let planKey = currentPlan.map(Self.planIdentity)
-        let matchingPayments = findings.filter {
-            $0.isPayment && (planKey == nil || Self.planIdentity($0.plan) == planKey)
-        }
-        let latest = matchingPayments.max(by: Self.paymentPrecedes)
-        let regular = matchingPayments.filter { $0.facts?.isAdjusted == false }.max(by: Self.paymentPrecedes)
-        prefill.cycle = latest?.facts?.cycle ?? regular?.facts?.cycle
-        let modelOnly = latestEvent.flatMap { finding -> SubscriptionFormPrefill? in
-            guard !finding.isPayment, Self.planIdentity(finding.plan) == planKey,
-                  finding.suggestion.event == .ongoing || finding.suggestion.event == .trial else { return nil }
-            return finding.suggestion.prefill
-        }
-        prefill.cycle = prefill.cycle ?? modelOnly?.cycle
-        // Explicit future recurring terms can accompany a proration. The amount
-        // actually paid on that adjustment must never seed the recurring price.
-        let priceSource = latest?.facts?.recurringPrice != nil ? latest?.facts : regular?.facts
-        if let priceSource, let price = priceSource.recurringPrice {
-            prefill.price = price
-            prefill.currency = priceSource.currency
-        } else if latest == nil, latestEvent?.facts?.currency != "$" {
-            prefill.price = modelOnly?.price
-            prefill.currency = modelOnly?.currency
+        let evidence = findings.compactMap(BillingEvidence.init).sorted { $0.date < $1.date }
+        let matching = evidence.filter { $0.plan == planKey }
+        let newestCadence = matching.last { $0.cycle != nil }
+        prefill.cycle = newestCadence?.cycle
+        let priorCadence = matching.last { $0.cycle != nil && $0.cycle != prefill.cycle }?.date
+        let prices = matching.filter { item in
+            (item.cycle == nil || item.cycle == prefill.cycle) &&
+                (priorCadence.map { $0 < item.date } ?? true)
+        }.compactMap(\.price)
+        if let latestDay = prices.map(\.effectiveFrom).max(),
+           let current = Self.unambiguousPrice(prices.filter { $0.effectiveFrom == latestDay }) {
+            prefill.price = current.price
+            prefill.currency = current.currency
+            if let cycle = prefill.cycle {
+                prefill.priceTimeline = priceTimeline(cycle: cycle, current: current, evidence: evidence)
+            }
         }
         return prefill
+    }
+
+    private struct BillingEvidence {
+        let plan: String
+        let date: Date
+        let cycle: BillingCycle?
+        let price: PriceChange?
+        let isAdjusted: Bool
+
+        init?(_ finding: MailFinding) {
+            plan = MailProductHistory.planIdentity(finding.plan)
+            date = finding.facts?.periodStart ?? finding.suggestion.date
+            isAdjusted = finding.facts?.isAdjusted ?? false
+            if let facts = finding.facts {
+                guard finding.isPayment else { return nil }
+                let terms = finding.suggestion.priceQuote
+                cycle = terms?.cycle ?? facts.cycle
+                if let regular = RegularRate(finding) {
+                    price = regular.price
+                } else if let terms {
+                    price = PriceChange(effectiveFrom: MailProductHistory.billingDay(finding.suggestion.date),
+                                        price: terms.price, currency: terms.currency)
+                } else {
+                    price = nil
+                }
+            } else {
+                guard finding.suggestion.event == .ongoing || finding.suggestion.event == .trial else { return nil }
+                let prefill = finding.suggestion.prefill
+                cycle = prefill.cycle
+                price = if let amount = prefill.price, amount > 0, let currency = prefill.currency {
+                    PriceChange(effectiveFrom: MailProductHistory.billingDay(date), price: amount, currency: currency)
+                } else {
+                    nil
+                }
+            }
+        }
+    }
+
+    private struct RegularRate {
+        let plan: String
+        let facts: MailReceiptFacts
+        let price: PriceChange
+
+        init?(_ finding: MailFinding) {
+            guard finding.isPayment, let facts = finding.facts, !facts.isAdjusted,
+                  let amount = facts.recurringPrice, amount > 0, facts.currency != "$" else { return nil }
+            plan = MailProductHistory.planIdentity(finding.plan)
+            self.facts = facts
+            price = PriceChange(effectiveFrom: MailProductHistory.billingDay(facts.periodStart ?? finding.suggestion.date),
+                                price: amount, currency: facts.currency)
+        }
+    }
+
+    private func priceTimeline(cycle: BillingCycle, current: PriceChange, evidence: [BillingEvidence]) -> [PriceChange] {
+        let confirmedRates = findings.compactMap(RegularRate.init)
+        let regular = confirmedRates.filter {
+            $0.facts.cycle == cycle && $0.facts.periodStart != nil
+        }
+        var candidates = regular.map { (price: $0.price, plan: $0.plan) }
+        for finding in findings {
+            guard finding.isPayment, let facts = finding.facts, facts.isAdjusted,
+                  facts.cycle == cycle, let previousPlan = facts.previousPlan,
+                  let start = facts.periodStart, let end = facts.periodEnd, start < end,
+                  let unitAmount = facts.planLineAmount, facts.currency != "$" else { continue }
+            let plan = Self.planIdentity(finding.plan)
+            let previous = Self.planIdentity(previousPlan)
+            let startDay = Self.billingDay(start)
+            let prior = confirmedRates.filter { $0.price.effectiveFrom < startDay }
+            guard previous != plan, let priorDay = prior.map(\.price.effectiveFrom).max(),
+                  prior.filter({ $0.price.effectiveFrom == priorDay }).allSatisfy({
+                      $0.plan == previous && $0.facts.cycle == cycle
+                  }) else { continue }
+            let adjacent = regular.filter { $0.plan == plan && $0.facts.periodStart == end }
+            guard !adjacent.isEmpty, adjacent.allSatisfy({
+                $0.facts.planLineAmount == unitAmount && $0.facts.currency == facts.currency
+            }), var confirmed = Self.unambiguousPrice(adjacent.map(\.price)) else { continue }
+            confirmed.effectiveFrom = startDay
+            candidates.append((confirmed, plan))
+        }
+        let byDay = Dictionary(grouping: candidates, by: { $0.price.effectiveFrom })
+        var timeline = [PriceChange]()
+        let days = byDay.keys.sorted()
+        for day in days {
+            guard let price = Self.unambiguousPrice(byDay[day]?.map { $0.price } ?? []),
+                  timeline.last.map({ Self.sameRate($0, price) }) != true else { continue }
+            timeline.append(price)
+        }
+        guard timeline.count > 1, let first = timeline.first, let last = timeline.last,
+              last.effectiveFrom <= current.effectiveFrom,
+              Self.sameRate(last, current) else { return [] }
+        let family = Self.planIdentity(name)
+        let interveningConflict = evidence.contains { item in
+            let day = Self.billingDay(item.date)
+            guard !item.isAdjusted, day >= first.effectiveFrom,
+                  let latest = days.last(where: { $0 <= day }), let period = byDay[latest] else { return false }
+            let periodPlans = Set(period.map { $0.plan })
+            return (item.cycle != nil && item.cycle != cycle) ||
+                (item.plan != family && !periodPlans.contains(item.plan))
+        }
+        guard !interveningConflict else { return [] }
+        return timeline
+    }
+
+    private static func unambiguousPrice(_ prices: [PriceChange]) -> PriceChange? {
+        let distinct = Set(prices)
+        return distinct.count == 1 ? distinct.first : nil
+    }
+
+    private static func sameRate(_ lhs: PriceChange, _ rhs: PriceChange) -> Bool {
+        lhs.price == rhs.price && lhs.currency == rhs.currency
+    }
+
+    private static func billingDay(_ date: Date) -> BillingDay {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return BillingDay(date, calendar: calendar)
     }
 
     static func group(_ findings: [MailFinding]) -> [MailProductHistory] {

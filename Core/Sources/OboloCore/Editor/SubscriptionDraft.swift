@@ -65,6 +65,8 @@ public struct SubscriptionDraft: Equatable, Sendable {
     public var notes: String
     /// Preserves the subscription's identity, creation time and stored price dates.
     private let original: Subscription
+    private let prefilledPriceStart: BillingDay?
+    private let prefilledAnchor: BillingDay?
 
     public var startingPrice: Decimal? { Self.parsePrice(priceText, currency: currency) }
 
@@ -109,13 +111,19 @@ public struct SubscriptionDraft: Equatable, Sendable {
         // Editing the first payment moves the starting price with it.
         let createdDay = BillingDay(subscription.createdAt, calendar: calendar)
         original = subscription
-        let timeline: [(date: BillingDay, price: Decimal, currency: String)] =
-            subscription.priceChanges.map { ($0.effectiveFrom, $0.price, $0.currency) }
-            + [(
+        let prefilledRates = prefill?.priceTimeline.sorted { $0.effectiveFrom < $1.effectiveFrom } ?? []
+        prefilledPriceStart = prefilledRates.first?.effectiveFrom
+        prefilledAnchor = prefill?.anchorDate
+        let timeline: [(date: BillingDay, price: Decimal, currency: String)]
+        if prefilledRates.isEmpty {
+            timeline = subscription.priceChanges.map { ($0.effectiveFrom, $0.price, $0.currency) } + [(
                 subscription.currentPriceStart ?? createdDay,
                 subscription.price,
                 subscription.currency
             )]
+        } else {
+            timeline = prefilledRates.map { ($0.effectiveFrom, $0.price, $0.currency) }
+        }
 
         let start = timeline[0]
         priceText = isNew && start.price == 0 ? "" : Self.format(start.price, currency: start.currency)
@@ -149,10 +157,12 @@ public struct SubscriptionDraft: Equatable, Sendable {
         notes = subscription.notes
         if let name = prefill?.name { self.name = name }
         if let website = prefill?.website { websiteText = website }
-        if let price = prefill?.price {
-            priceText = Self.format(price, currency: prefill?.currency ?? currency)
+        if prefilledRates.isEmpty {
+            if let price = prefill?.price {
+                priceText = Self.format(price, currency: prefill?.currency ?? currency)
+            }
+            if let currency = prefill?.currency { self.currency = currency }
         }
-        if let currency = prefill?.currency { self.currency = currency }
         if let cycle = prefill?.cycle { self.cycle = cycle }
         if let anchorDate = prefill?.anchorDate {
             hasAnchor = true
@@ -195,8 +205,12 @@ public struct SubscriptionDraft: Equatable, Sendable {
         // makes it answer for every charge below the first change, which is what it
         // means, without inventing an anchor date the user did not give.
         let anchor = hasAnchor ? anchorDate : nil
-        let retainedStart = anchor == original.anchorDate ? original.priceChanges.first?.effectiveFrom : nil
-        let startDate = retainedStart ?? anchor ?? timeline.first?.date ?? anchorDate
+        // An observed rate start is independent of the first payment.
+        let importedStart = anchor == prefilledAnchor ? prefilledPriceStart : nil
+        let retainedStart = anchor == original.anchorDate
+            ? original.priceChanges.first?.effectiveFrom ?? original.currentPriceSince
+            : nil
+        let startDate = importedStart ?? retainedStart ?? anchor ?? timeline.first?.date ?? anchorDate
         timeline.insert((startDate, price, code), at: 0)
 
         // The store keeps the *current* price plus everything before it.
@@ -206,7 +220,7 @@ public struct SubscriptionDraft: Equatable, Sendable {
         }
         let currentPriceSince: BillingDay?
         if history.isEmpty {
-            currentPriceSince = original.priceChanges.isEmpty ? original.currentPriceSince : nil
+            currentPriceSince = importedStart ?? (original.priceChanges.isEmpty ? original.currentPriceSince : nil)
         } else if !original.priceChanges.isEmpty, current.date == original.currentPriceStart, anchor == original.anchorDate {
             currentPriceSince = original.currentPriceSince
         } else {

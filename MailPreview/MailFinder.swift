@@ -158,6 +158,8 @@ final class MailFinder {
                 try Task.checkCancellation()
                 phase = .finished
                 let elapsed = started.duration(to: .now).components.seconds
+                let priced = suggestions.filter { $0.prefill.price != nil }.count
+                Self.log.notice("Price prefill available for \(priced) of \(self.suggestions.count) suggestions.")
                 Self.log.notice("Scan complete. Matches: \(self.total). Analyzed: \(self.checked - self.skipped). Failed: \(self.skipped). Suggestions: \(self.suggestions.count). Elapsed seconds: \(elapsed).")
             } catch {
                 guard !Task.isCancelled else { return }
@@ -249,11 +251,14 @@ final class MailFinder {
         case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: reason = "Language unsupported by the model"
         case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal: reason = "Declined by the model"
         case LanguageModelSession.GenerationError.rateLimited: reason = "Model temporarily busy"
+        case LanguageModelSession.GenerationError.decodingFailure: reason = "Model response could not be read"
+        case LanguageModelSession.GenerationError.assetsUnavailable: reason = "On-device model unavailable"
         default: reason = "Processing error"
         }
         skipped += 1
         skipReasons[reason, default: 0] += 1
-        Self.log.notice("Skipped message. Reason: \(reason, privacy: .public).")
+        let underlying = error as NSError
+        Self.log.notice("Skipped message. Reason: \(reason, privacy: .public). Error domain: \(underlying.domain, privacy: .public). Code: \(underlying.code).")
     }
 
     private func collect(_ message: BillingMessage, date: Date, messageID: String) async throws {

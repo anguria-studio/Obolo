@@ -28,10 +28,11 @@ private struct MailAssessment {
 struct MailSuggestion: Identifiable {
     let name: String
     let event: MailEvent
-    let excerpt: String
+    var excerpt: String
     let subject: String
     let date: Date
     var canPrefillPrice = true
+    var priceQuote: MailReceiptFacts.RecurringQuote?
     var id: String { name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) }
 
     var prefill: SubscriptionFormPrefill {
@@ -44,20 +45,13 @@ struct MailSuggestion: Identifiable {
         } else if text.range(of: #"\bweekly\b|per week"#, options: .regularExpression) != nil {
             prefill.cycle = .weekly
         }
-        // A receipt total can cover several line items. Only prefill an amount from a single service-specific quote.
-        guard canPrefillPrice else { return prefill }
-        // Ambiguous symbols and multiple prices are left for the review form.
-        let pattern = #"(EUR|USD|GBP|€|£)\s*(\d+(?:[.,]\d{1,2})?)(?![\d.,]\d)|(?<![\d.,])(\d+(?:[.,]\d{1,2})?)\s*(EUR|USD|GBP|€|£)"#
-        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-            let str = excerpt as NSString
-            let matches = regex.matches(in: excerpt, range: NSRange(location: 0, length: str.length))
-            if matches.count == 1, let match = matches.first {
-                let leading = match.range(at: 1).location != NSNotFound
-                let symbol = str.substring(with: match.range(at: leading ? 1 : 4)).uppercased()
-                let number = str.substring(with: match.range(at: leading ? 2 : 3))
-                prefill.currency = symbol == "€" ? "EUR" : symbol == "£" ? "GBP" : symbol
-                prefill.price = Decimal(string: number.replacingOccurrences(of: ",", with: "."), locale: Locale(identifier: "en_US_POSIX"))
-            }
+        guard event == .ongoing || event == .trial else { return prefill }
+        let quote = priceQuote ?? (canPrefillPrice ? MailReceiptFacts.recurringQuote(for: name, in: excerpt,
+                                                                                   trustedExcerpt: true) : nil)
+        if let quote {
+            prefill.cycle = quote.cycle ?? prefill.cycle
+            prefill.currency = quote.currency
+            prefill.price = quote.price
         }
         return prefill
     }
@@ -81,7 +75,19 @@ enum MailAnalysis {
         let workspace = labeledIdentifier(#"(?:workspace|organisation|organization)[ \t]+(?:id|number)"#, in: visibleText)
         let subscription = labeledIdentifier(#"subscription[ \t]+(?:id|number)"#, in: visibleText)
         func finding(_ item: MailSuggestion, facts: MailReceiptFacts?) -> MailFinding {
-            MailFinding(messageID: messageID, suggestion: item, facts: facts, sender: message.sender,
+            var suggestion = item
+            // A receipt with a credit or a cart total can also state a separate renewal rate.
+            if let facts {
+                suggestion.priceQuote = nil
+                if facts.isSubscriptionReceipt, facts.recurringPrice == nil {
+                    suggestion.priceQuote = MailReceiptFacts.recurringQuote(for: facts.name, in: visibleText,
+                                                                            allowAdjacent: false, requireChargeLabel: true)
+                    if let proof = suggestion.priceQuote?.evidence, !suggestion.excerpt.contains(proof) {
+                        suggestion.excerpt += " … " + proof
+                    }
+                }
+            }
+            return MailFinding(messageID: messageID, suggestion: suggestion, facts: facts, sender: message.sender,
                         accountIdentifier: account, workspaceIdentifier: workspace, subscriptionIdentifier: subscription)
         }
         if let facts, facts.isSubscriptionReceipt {
@@ -92,7 +98,11 @@ enum MailAnalysis {
         let items = try await analyze(cleaned, date: date)
         return items.map { item in
             let matchingFacts = facts.flatMap { $0.name.caseInsensitiveCompare(item.name) == .orderedSame ? $0 : nil }
-            return finding(item, facts: matchingFacts)
+            let modelReceipt = item.event == .ongoing && items.count == 1 ?
+                MailReceiptFacts.extract(in: visibleText, subject: message.subject, sender: message.sender,
+                                         date: date, expectedName: item.name) : nil
+            let verifiedReceipt = modelReceipt.flatMap { $0.name.caseInsensitiveCompare(item.name) == .orderedSame ? $0 : nil }
+            return finding(item, facts: matchingFacts ?? verifiedReceipt)
         }
     }
 
@@ -106,6 +116,7 @@ enum MailAnalysis {
 
     static func analyze(_ message: BillingMessage, date: Date) async throws -> [MailSuggestion] {
         let docs = MailReader.invoiceText(in: message.source)
+        let billingText = ([message.subject, message.body] + docs).joined(separator: "\n")
         let body = ([message.subject, message.sender, message.body] + docs).joined(separator: "\n")
         // Give the model short, addressable excerpts. Preserve the text shown to the user.
         let source = evidenceLines(in: body)
@@ -127,8 +138,11 @@ enum MailAnalysis {
             guard !name.isEmpty, (1...source.count).contains(service.line),
                   source.contains(where: { $0.localizedCaseInsensitiveContains(name) }) else { return nil }
             guard let excerpt = evidence(in: source, name: name, line: service.line, supportingLine: service.supportingLine) else { return nil }
-            return MailSuggestion(name: name, event: service.event, excerpt: excerpt, subject: message.subject, date: date,
-                                  canPrefillPrice: !excerpt.contains(" … "))
+            let price = service.event == .ongoing ?
+                MailReceiptFacts.recurringQuote(for: name, in: billingText, allowAdjacent: result.services.count == 1) : nil
+            let quote = price.map { excerpt.contains($0.evidence) ? excerpt : excerpt + " … " + $0.evidence } ?? excerpt
+            return MailSuggestion(name: name, event: service.event, excerpt: quote, subject: message.subject, date: date,
+                                  canPrefillPrice: false, priceQuote: price)
         }
         return assessed + receipts.filter { receipt in !assessed.contains { $0.id == receipt.id } }
     }

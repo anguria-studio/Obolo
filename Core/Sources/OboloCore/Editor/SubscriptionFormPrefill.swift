@@ -8,6 +8,8 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
     public var cycle: BillingCycle?
     public var anchorDate: BillingDay?
     public var website: String?
+    /// Dated rates from the earliest observed rate through the current one.
+    public var priceTimeline: [PriceChange]
 
     public init(
         name: String? = nil,
@@ -15,7 +17,8 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
         currency: String? = nil,
         cycle: BillingCycle? = nil,
         anchorDate: BillingDay? = nil,
-        website: String? = nil
+        website: String? = nil,
+        priceTimeline: [PriceChange] = []
     ) {
         self.name = name
         self.price = price
@@ -23,5 +26,6 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
         self.cycle = cycle
         self.anchorDate = anchorDate
         self.website = website
+        self.priceTimeline = priceTimeline
     }
 }

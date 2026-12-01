@@ -103,6 +103,38 @@ struct MailPreviewTests {
         #expect(change.prefill.anchorDate == nil)
     }
 
+    @Test func genericPriceSurvivesReviewWhenLatestNoticeOmitsIt() throws {
+        let older = Date(timeIntervalSince1970: 1_790_000_000)
+        let newer = older.addingTimeInterval(86_400)
+        let body = """
+        Your Fieldnotes subscription renews soon.
+        Thank you for subscribing.
+        Billing summary
+        Next charge: €12,50 per month.
+        """
+        let quote = try #require(MailReceiptFacts.recurringQuote(for: "Fieldnotes", in: body))
+        var priced = MailSuggestion(name: "Fieldnotes", event: .ongoing, excerpt: "Your Fieldnotes subscription renews soon.",
+                                    subject: "Renewal", date: older)
+        priced.priceQuote = quote
+        let unpriced = MailSuggestion(name: "Fieldnotes", event: .ongoing, excerpt: "Your Fieldnotes subscription is active.",
+                                      subject: "Subscription", date: newer)
+        let entries = [MailFinding(messageID: "older", suggestion: priced, facts: nil),
+                       MailFinding(messageID: "newer", suggestion: unpriced, facts: nil)]
+        let seed = try #require(MailProductHistory.group(entries).first?.prefill)
+        let template = Subscription(name: "", categoryID: Category.unknown.id, price: 0, currency: "USD", cycle: .monthly)
+        let draft = SubscriptionDraft(template, isNew: true, prefill: seed)
+        #expect(draft.startingPrice == Decimal(string: "12.50") && draft.currency == "EUR")
+        #expect(draft.cycle == .monthly && draft.priceChanges.isEmpty)
+        #expect(try #require(draft.subscription()).price == quote.price)
+        #expect(MailReceiptFacts.recurringQuote(for: "Fieldnotes", in: body + "\nNext charge: €19 per month.") == nil)
+        #expect(MailReceiptFacts.recurringQuote(for: "Fieldnotes", in: "Fieldnotes costs $20 per month.") == nil)
+
+        let receipt = "Receipt #sample-10 Fieldnotes Premium Qty 1 €10.00 Subtotal €10.00 VAT €2.20 Amount paid €12.20"
+        let facts = try #require(MailReceiptFacts.extract(in: receipt, subject: "Receipt", sender: "Fieldnotes",
+                                                          date: older, expectedName: "Fieldnotes Premium"))
+        #expect(facts.recurringPrice == Decimal(string: "12.20") && facts.currency == "EUR")
+    }
+
     static func sampleInvoicePDF() throws -> Data {
         let pdf = NSMutableData()
         let consumer = try #require(CGDataConsumer(data: pdf as CFMutableData))
@@ -157,6 +189,32 @@ struct MailPreviewTests {
         let personal = try await MailAnalysis.findings(in: otherReceipt, date: november, messageID: "home")
         #expect(MailProductHistory.group(team + personal).count == 2)
         #expect(MailProductHistory.group(old).first?.prefill.price == nil)
+
+        func regular(_ plan: String, _ period: String, _ base: String, _ tax: String,
+                     _ total: String, _ month: Int, id: String) async throws -> [MailFinding] {
+            let date = try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: 30)))
+            let receipt = BillingMessage(subject: "Receipt", sender: after.sender,
+                body: "Receipt #\(id) \(period), 2026 \(plan) Qty 1 €\(base) Subtotal €\(base) VAT (22%) €\(tax) Total €\(total) Amount paid €\(total)",
+                source: "")
+            return try await MailAnalysis.findings(in: receipt, date: date, messageID: id)
+        }
+        let july = try await regular("Claude Max", "Jul 30–Aug 30", "90.00", "19.80", "109.80", 7, id: "sample-07")
+        let august = try await regular("Claude Max", "Aug 30–Sep 30", "90.00", "19.80", "109.80", 8, id: "sample-08")
+        let september = try await regular("Claude Pro", "Sep 30–Oct 30", "18.00", "3.96", "21.96", 9, id: "sample-09")
+        let all = MailProductHistory.group(new + september + august + old + july + copy)
+        let imported = try #require(all.first?.prefill)
+        let template = Subscription(name: "", categoryID: Category.unknown.id, price: 0, currency: "USD",
+                                    cycle: .monthly, anchorDate: BillingDay(november, calendar: calendar))
+        let draft = SubscriptionDraft(template, isNew: true, prefill: imported)
+        let saved = try #require(draft.subscription())
+        #expect(all.count == 1)
+        #expect(draft.startingPrice == Decimal(string: "109.80"))
+        #expect(draft.priceChanges.map(\.price) == [Decimal(string: "21.96"), Decimal(string: "109.80")])
+        #expect(draft.priceChanges.map(\.date) == ["2026-09-30", "2026-10-29"].compactMap(BillingDay.init(isoDate:)))
+        #expect(saved.anchorDate == nil && saved.currentPriceSince == BillingDay(isoDate: "2026-10-29"))
+        #expect(saved.price == imported.price && saved.currency == "EUR")
+        #expect(saved.priceChanges.first?.effectiveFrom == BillingDay(isoDate: "2026-07-30"))
+        #expect(SubscriptionDraft(saved, isNew: false).subscription() == saved)
     }
 
     @Test func modelReadsNamedPlansOnReceiptsAndExcludesUsageCredits() async throws {
