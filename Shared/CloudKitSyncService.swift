@@ -63,6 +63,8 @@ struct CloudSyncStateFile: Codable, Sendable {
     /// `CKError.Code` of the zone's last fetch, when it failed. Nil after one that read the
     /// zone, and in a file written before this key.
     var zoneFetchError: Int?
+    /// By record name. Nil when there are none, and in a file written before this key.
+    var unreadRecords: [String: UnreadRecord]?
 
     static let currentVersion = 2
 
@@ -250,19 +252,28 @@ struct CloudSyncStateFile: Codable, Sendable {
     }
 
     /// Takes in what a fetch brought. Returns whether there is anything to keep.
+    ///
+    /// A record that does not decode is kept as it came (`unreadRecords`) and reported, and
+    /// the others of its batch go on. Before the first merge it stops the fetch instead: a
+    /// review must show everything. A name that is no record of Obolo's is left alone.
     mutating func ingest(saved: [CKRecord], deleted: [CKRecord.ID]) throws -> Bool {
         var changes: [SyncChange] = []
+        var keptUnread = false
         for record in saved {
             guard record.recordID.zoneID == CloudKitRecordCodec.zoneID else { continue }
             let decoded: CloudKitRecordCodec.DecodedRecord
             do {
                 decoded = try CloudKitRecordCodec.decode(record)
             } catch {
-                if !initialMergeCompleted, CloudKitRecordCodec.syncRecordID(for: record.recordID) != nil { throw error }
+                guard CloudKitRecordCodec.syncRecordID(for: record.recordID) != nil else { continue }
+                guard initialMergeCompleted else { throw error }
+                keepUnread(record)
+                keptUnread = true
                 continue
             }
             changes.append(.save(decoded.record))
             let name = record.recordID.recordName
+            unreadRecords?.removeValue(forKey: name)
             recordSystemFields[name] = CloudKitRecordCodec.systemFields(for: record)
             if let iconData = decoded.iconData {
                 pendingRemoteAssets[name] = iconData
@@ -273,8 +284,46 @@ struct CloudSyncStateFile: Codable, Sendable {
         for recordID in deleted {
             guard let id = CloudKitRecordCodec.syncRecordID(for: recordID) else { continue }
             changes.append(.delete(id))
+            unreadRecords?.removeValue(forKey: recordID.recordName)
             recordSystemFields.removeValue(forKey: recordID.recordName)
             pendingRemoteAssets.removeValue(forKey: recordID.recordName)
+        }
+        if !changes.isEmpty { stageRemoteChanges(SyncChangeSet(changes: changes)) }
+        return !changes.isEmpty || keptUnread
+    }
+
+    /// A record that this Obolo cannot read, as it came. It stays in the state, and so in the
+    /// file with the token that has moved past it, until a version that can read it does.
+    struct UnreadRecord: Codable, Sendable {
+        var payload: Data?
+        var systemFields: Data
+        var iconData: Data?
+    }
+
+    var hasUnreadRecords: Bool { unreadRecords?.isEmpty == false }
+
+    private mutating func keepUnread(_ record: CKRecord) {
+        let name = record.recordID.recordName
+        unreadRecords = unreadRecords ?? [:]
+        unreadRecords?[name] = UnreadRecord(
+            payload: record[CloudKitRecordCodec.payloadKey] as? Data,
+            systemFields: CloudKitRecordCodec.systemFields(for: record),
+            iconData: CloudKitRecordCodec.iconData(of: record)
+        )
+    }
+
+    /// Tries again what could not be read, and stages what now can. Returns whether any did.
+    mutating func readUnreadRecords() -> Bool {
+        guard initialMergeCompleted, !accountNeedsApproval, let unread = unreadRecords, !unread.isEmpty else { return false }
+        var changes: [SyncChange] = []
+        for (name, kept) in unread {
+            guard let record = try? CloudKitRecordCodec.record(fromSystemFields: kept.systemFields) else { continue }
+            record[CloudKitRecordCodec.payloadKey] = kept.payload
+            guard let decoded = try? CloudKitRecordCodec.decode(record) else { continue }
+            changes.append(.save(decoded.record))
+            recordSystemFields[name] = kept.systemFields
+            pendingRemoteAssets[name] = kept.iconData
+            unreadRecords?.removeValue(forKey: name)
         }
         guard !changes.isEmpty else { return false }
         stageRemoteChanges(SyncChangeSet(changes: changes))
@@ -282,10 +331,6 @@ struct CloudSyncStateFile: Codable, Sendable {
     }
 
     // STUB: today's behaviour.
-    struct UnreadRecord: Codable, Sendable { var payload: Data? }
-    var unreadRecords: [String: UnreadRecord]? { get { nil } set {} }
-    var hasUnreadRecords: Bool { false }
-    mutating func readUnreadRecords() -> Bool { false }
     mutating func finishRemoteMerge(
         with result: SyncMergeResult, merged: SyncedDocument, localDocument: SyncedDocument, iconFingerprints: [String: String]
     ) { finishRemoteMerge(with: result, localDocument: localDocument, iconFingerprints: iconFingerprints) }
@@ -659,17 +704,17 @@ enum CloudKitRecordCodec {
         }
 
         var iconData: Data?
-        if case .subscription(let subscription) = value,
-           safeImageFilename(for: subscription) != nil,
-           let asset = record[iconAssetKey] as? CKAsset,
-           let fileURL = asset.fileURL,
-           isSafeAssetFile(fileURL) {
-            let data = try Data(contentsOf: fileURL, options: .mappedIfSafe)
-            if data.starts(with: pngSignature) {
-                iconData = data
-            }
+        if case .subscription(let subscription) = value, safeImageFilename(for: subscription) != nil {
+            iconData = Self.iconData(of: record)
         }
         return DecodedRecord(record: value, iconData: iconData)
+    }
+
+    /// The record's logo file. One that cannot be read is no reason to lose the record.
+    static func iconData(of record: CKRecord) -> Data? {
+        guard let asset = record[iconAssetKey] as? CKAsset, let fileURL = asset.fileURL, isSafeAssetFile(fileURL),
+              let data = try? Data(contentsOf: fileURL), data.starts(with: pngSignature) else { return nil }
+        return data
     }
 
     static func systemFields(for record: CKRecord) -> Data {
@@ -745,7 +790,7 @@ enum CloudKitRecordCodec {
         }
     }
 
-    private static func record(fromSystemFields data: Data) throws -> CKRecord {
+    static func record(fromSystemFields data: Data) throws -> CKRecord {
         let unarchiver = try NSKeyedUnarchiver(forReadingFrom: data)
         unarchiver.requiresSecureCoding = true
         defer { unarchiver.finishDecoding() }
@@ -833,6 +878,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 )
                 return
             }
+            // An update may read what the last version could not.
+            if var current = state, current.readUnreadRecords() { state = current }
             // A first session refetches before offering even a previously staged review.
             if state?.initialMergeCompleted == true, try await replayRemoteChangesIfNeeded() {
                 try await finishAppliedReplay()
@@ -1548,18 +1595,12 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     private func keepServerRecord(_ record: CKRecord) throws {
-        guard var state, !state.accountNeedsApproval else { return }
-        let decoded = try CloudKitRecordCodec.decode(record)
-        state.stageRemoteChanges(SyncChangeSet(changes: [
-            .save(decoded.record)
-        ]))
-        state.recordSystemFields[record.recordID.recordName] = CloudKitRecordCodec.systemFields(
-            for: record
-        )
-        if let iconData = decoded.iconData {
-            state.pendingRemoteAssets[record.recordID.recordName] = iconData
-        } else if case .subscription = decoded.record {
-            state.pendingRemoteAssets.removeValue(forKey: record.recordID.recordName)
+        guard var state, !state.accountNeedsApproval, try state.ingest(saved: [record], deleted: []) else { return }
+        guard state.hasUnappliedRemoteChanges else {
+            // Only an unread one: kept, without offering the refused save to the engine again.
+            self.state = state
+            try persist(state)
+            return
         }
         try keepRemoteChanges(state)
     }
