@@ -45,7 +45,12 @@ struct GmailReader: Sendable {
         """
         // Gmail's brace operator treats its operands as alternatives.
         let subjects = terms.split(separator: " ").map { "subject:\($0)" }.joined(separator: " ")
-        return "after:\(Int(period.start.timeIntervalSince1970) - 1) before:\(Int(period.end.timeIntervalSince1970)) -in:sent -in:drafts {\(subjects)}"
+        let phrases = ["amount paid", "payment received", "your receipt", "your subscription", "billing period",
+                       "next billing date", "renews on", "importo pagato", "periodo di fatturazione",
+                       "prossimo addebito", "montant payé", "prochain prélèvement", "rechnungszeitraum"]
+        let fullText = (phrases + MailAnalysis.paidPlanExamples).map { "\"\($0)\"" }
+        let alternatives = ([subjects, "filename:invoice", "filename:receipt", "filename:fattura", "filename:facture"] + fullText).joined(separator: " ")
+        return "after:\(Int(period.start.timeIntervalSince1970) - 1) before:\(Int(period.end.timeIntervalSince1970)) -in:sent -in:drafts {\(alternatives)}"
     }
 
     func page(in period: DateInterval, token pageToken: String?) async throws -> Page {
@@ -87,11 +92,20 @@ struct GmailReader: Sendable {
         let type = part.mimeType.lowercased()
         if let parts = part.parts, type.hasPrefix("multipart/") {
             if type == "multipart/alternative" {
+                var preferred = ""
                 for child in parts.sorted(by: { ($0.mimeType == "text/plain" ? 0 : 1) < ($1.mimeType == "text/plain" ? 0 : 1) }) {
                     let text = try await content(of: child, messageID: messageID, pdfCount: &pdfCount)
-                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+                    if preferred.isEmpty {
+                        preferred = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else {
+                        // Some senders put a generic link in plain text and the receipt in HTML.
+                        let details = text.components(separatedBy: .newlines).filter { line in
+                            MailAnalysis.hasReceiptDetail(line) && !preferred.localizedCaseInsensitiveContains(line.trimmingCharacters(in: .whitespaces))
+                        }
+                        if !details.isEmpty { preferred += "\n" + text }
+                    }
                 }
-                return ""
+                return preferred
             }
             var sections = [String]()
             for child in parts {

@@ -23,6 +23,7 @@ final class MailFinder {
     var checked = 0
     var total = 0
     var skipped = 0
+    private(set) var skipReasons: [String: Int] = [:]
     var suggestions: [MailSuggestion] = []
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -140,6 +141,7 @@ final class MailFinder {
         checked = 0
         total = 0
         skipped = 0
+        skipReasons = [:]
         phase = .scanning
         detail = "Checking billing subjects…"
         Self.log.notice("Scan started. Range: \(Int(window.start.timeIntervalSince1970)) through \(Int(window.end.timeIntervalSince1970)).")
@@ -218,14 +220,14 @@ final class MailFinder {
                                 try await collect(message, date: date)
                             } catch {
                                 try Task.checkCancellation()
-                                skipped += 1
+                                recordSkip(error)
                             }
                         } else {
                             total -= 1
                             continue
                         }
                     } catch let failure as GmailAPIError where failure.status == 404 {
-                        skipped += 1
+                        recordSkip(failure)
                     }
                     checked += 1
                 }
@@ -235,6 +237,21 @@ final class MailFinder {
                 }
             } while pageToken != nil
         }
+    }
+
+    private func recordSkip(_ error: Error) {
+        let reason: String
+        switch error {
+        case let api as GmailAPIError where api.status == 404: reason = "Message or attachment unavailable"
+        case LanguageModelSession.GenerationError.exceededContextWindowSize: reason = "Too long for the model"
+        case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: reason = "Language unsupported by the model"
+        case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal: reason = "Declined by the model"
+        case LanguageModelSession.GenerationError.rateLimited: reason = "Model temporarily busy"
+        default: reason = "Processing error"
+        }
+        skipped += 1
+        skipReasons[reason, default: 0] += 1
+        Self.log.notice("Skipped message. Reason: \(reason, privacy: .public).")
     }
 
     private func collect(_ message: BillingMessage, date: Date) async throws {
@@ -262,7 +279,7 @@ final class MailFinder {
             try await collect(message, date: candidate.date)
         } catch {
             try Task.checkCancellation()
-            skipped += 1
+            recordSkip(error)
             Self.log.error("Billing message \(ordinal) could not be processed.")
         }
         checked += 1

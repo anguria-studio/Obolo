@@ -119,6 +119,25 @@ struct MailPreviewTests {
         #expect(MailReader.invoiceText(in: attachment.replacingOccurrences(of: "invoice.pdf", with: "photo.pdf")).isEmpty)
     }
 
+    @Test func modelReadsNamedPlansOnReceiptsAndExcludesUsageCredits() async throws {
+        guard case .available = SystemLanguageModel.default.availability else { return }
+        let receipts = [
+            ("Anthropic", "Claude Pro", "Your purchase confirmation"),
+            ("Apple", "ChatGPT Plus", "Your purchase from Apple"),
+        ]
+        for (sender, plan, subject) in receipts {
+            let message = BillingMessage(subject: subject, sender: sender,
+                body: "Item purchased\n\(plan)\nAmount paid $20.00\nThank you for your payment.", source: "")
+            let found = try await MailAnalysis.analyze(message, date: Date())
+            let item = try #require(found.first, "Missing plan \(plan)")
+            #expect(item.name == plan && item.event == .ongoing)
+            #expect(item.excerpt.contains(plan) && item.excerpt.contains("Amount paid"))
+        }
+        let credits = BillingMessage(subject: "Receipt from OpenAI", sender: "OpenAI",
+            body: "One-time purchase of API credits.\nAmount paid $20.00\nInterested in a subscription? Upgrade to ChatGPT Plus.", source: "")
+        #expect(try await MailAnalysis.analyze(credits, date: Date()).isEmpty)
+    }
+
     @Test func modelSelectsOriginalEvidence() async throws {
         guard case .available = SystemLanguageModel.default.availability else { return }
         let body = "Your Fieldnotes monthly subscription was charged €4.99 on 12 October."

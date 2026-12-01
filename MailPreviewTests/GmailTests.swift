@@ -25,6 +25,14 @@ private final class FixtureGmail: URLProtocol, @unchecked Sendable {
               {"mimeType":"text/html","body":{"data":"c2tpcA"}},
               {"mimeType":"text/plain","body":{"data":"\(plain)"}}]}}
             """
+        case ("alternative", _):
+            let plain = Data("Read your purchase details online.".utf8).base64EncodedString()
+            let html = Data("<p>Claude Pro</p><p>Amount paid $20.00</p>".utf8).base64EncodedString()
+            fixture = """
+            {"internalDate":"1700000000000","payload":{"mimeType":"multipart/alternative","parts":[
+              {"mimeType":"text/plain","body":{"data":"\(plain)"}},
+              {"mimeType":"text/html","body":{"data":"\(html)"}}]}}
+            """
         case ("html", _):
             let html = "<head><style>.tracking{}</style></head><p>Monthly &amp; annual</p><img src='https://invalid.test/pixel'>"
             fixture = """
@@ -69,6 +77,28 @@ struct GmailTests {
         #expect(request.state != nil && request.state != GmailAuthorization.request(client: client, redirect: redirect).state)
     }
 
+    @Test func discoveryIncludesBodyPhrasesAndGroundsSplitReceipts() {
+        let now = Date()
+        let query = GmailReader.query(in: DateInterval(start: now.addingTimeInterval(-3600), end: now))
+        #expect(query.contains("subject:ricevuta") && query.contains("\"amount paid\""))
+        #expect(query.contains("\"Claude Pro\"") && query.contains("\"ChatGPT Plus\""))
+        #expect(query.contains("filename:invoice"))
+        let data = ["Claude Pro", "Amount paid $20.00"]
+        #expect(MailAnalysis.evidence(in: data, name: "Claude Pro", line: 1, supportingLine: 2) == data.joined(separator: " … "))
+        #expect(MailAnalysis.evidence(in: ["OpenAI API credits", data[1]], name: "OpenAI", line: 1, supportingLine: 2) == nil)
+        #expect(MailAnalysis.evidence(in: ["Upgrade to Claude Pro", data[1]], name: "Claude Pro", line: 1, supportingLine: 2) == nil)
+        #expect(MailAnalysis.evidence(in: ["Puoi risparmiare fino a €200 sul rinnovo"], name: "Rewards", line: 1, supportingLine: nil) == nil)
+        func plans(_ body: String, subject: String = "Order confirmation") -> [String] {
+            MailAnalysis.settledPlans(in: body, subject: subject, date: now).map(\.name)
+        }
+        #expect(plans("Claude Pro\nAmount paid\n€20.00") == ["Claude Pro"])
+        #expect(plans("Claude Pro\nAmount paid $0.00\nPrice $20.00").isEmpty)
+        #expect(plans("ChatGPT Plus\nAmount paid $20.00", subject: "Payment failed").isEmpty)
+        #expect(plans("API credits\nAmount paid $20.00\nUpgrade to\nClaude Pro").isEmpty)
+        let long = String(repeating: "Ordinary receipt details. ", count: 500) + "Your Fieldnotes subscription renews tomorrow."
+        #expect(MailAnalysis.evidenceLines(in: long).contains { $0.contains("subscription renews") })
+    }
+
     @Test func profileAndNestedMessagesUseAuthorizedReadRequests() async throws {
         let reader = reader()
         #expect(try await reader.account() == "tester@example.test")
@@ -76,6 +106,8 @@ struct GmailTests {
         #expect(message.subject == "Renewal")
         #expect(message.body == "Your monthly subscription renews tomorrow.")
         #expect(date.timeIntervalSince1970 == 1_700_000_000)
+        let (alternative, _) = try await reader.message("alternative")
+        #expect(alternative.body.contains("Claude Pro") && alternative.body.contains("Amount paid $20.00"))
         let (html, _) = try await reader.message("html")
         #expect(html.body.contains("Monthly & annual"))
         #expect(!html.body.contains("tracking") && !html.body.contains("invalid.test"))

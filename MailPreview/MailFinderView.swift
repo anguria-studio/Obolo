@@ -34,7 +34,7 @@ struct MailFinderView: View {
             case .gmailReady:
                 Text("Gmail connected").dsStyle(.heading)
                 if let address = finder.gmailAddress { Label(address, systemImage: "checkmark.circle") }
-                Text("Obolo will search 13 months of Gmail for billing subjects and read the matching messages and billing PDFs. You can stop the scan and review suggestions as they appear.")
+                Text("Obolo searches 13 months of Gmail for billing subjects, payment phrases such as “amount paid,” and named plans such as “Claude Pro.” It checks matching messages and billing PDFs for renewals, paid plans, trials and cancellations.")
                 Button("Find subscriptions") { finder.scan() }
                     .buttonStyle(DSPrimaryButtonStyle(height: 34))
                 Button("Disconnect") { finder.disconnect() }
@@ -95,6 +95,7 @@ struct MailFinderView: View {
                                 Label("Scan complete · \(finder.suggestionCount)", systemImage: "checkmark.circle")
                                     .font(.headline)
                                 Text(finder.scanSummary)
+                                if finder.gmailAddress != nil { searchExplanation }
                             } else {
                                 Text(finder.phase == .stopped ? "Scan stopped" : "Scan incomplete").font(.headline)
                                 if finder.total > 0 { Text("\(finder.checked) of \(finder.total) billing messages processed") }
@@ -105,7 +106,11 @@ struct MailFinderView: View {
                     }
                 }
                 if finder.skipped > 0 {
-                    Text(finder.skipped == 1 ? "1 message couldn’t be analyzed." : "\(finder.skipped) messages couldn’t be analyzed.").foregroundStyle(.secondary)
+                    DisclosureGroup(finder.skipped == 1 ? "1 message couldn’t be analyzed." : "\(finder.skipped) messages couldn’t be analyzed.") {
+                        ForEach(finder.skipReasons.keys.sorted(), id: \.self) { reason in
+                            Text("\(reason) · \(finder.skipReasons[reason, default: 0])")
+                        }
+                    }.font(.callout).foregroundStyle(.secondary)
                 }
                 if finder.suggestions.isEmpty && finder.phase == .incomplete {
                     Spacer()
@@ -138,6 +143,13 @@ struct MailFinderView: View {
         .frame(minWidth: 475, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Palette.bg100)
         .onDisappear { finder.disconnect() }
+    }
+
+    private var searchExplanation: some View {
+        DisclosureGroup("What did Obolo look for?") {
+            Text("Gmail matched billing words in subjects, billing filenames, and phrases in messages such as “billing period,” “amount paid” or “ChatGPT Plus.” Apple’s model checked those messages on this Mac for a paid plan, renewal, started trial or cancellation. Each card quotes the evidence. Multiple emails for the same name produce one suggestion.")
+                .font(.callout).foregroundStyle(.secondary)
+        }.font(.callout)
     }
 
     private var accountSetup: some View {
