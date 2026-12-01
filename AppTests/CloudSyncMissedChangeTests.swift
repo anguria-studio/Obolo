@@ -63,6 +63,18 @@ struct CloudSyncMissedChangeTests {
         #expect(stampedAfter && state.lastSuccessfulSyncAt == Self.later)
     }
 
+    @Test("A zone that is yet to be made is no failure")
+    func freshZone() {
+        var state = merged()
+        state.zoneCreated = false
+        state.noteZoneFetch(error: .zoneNotFound)
+        #expect(state.phase == .current)
+        // Nor is anything before the first merge, which has its own.
+        var first = CloudSyncStateFile(baseDocument: SyncedDocument(document: .initial()))
+        first.noteZoneFetch(error: .networkFailure)
+        #expect(first.zoneFetchError == nil)
+    }
+
     @Test("A fetched batch that waits is neither a success nor up to date")
     func waitingBatch() throws {
         var state = merged()

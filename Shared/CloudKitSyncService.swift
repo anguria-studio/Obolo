@@ -60,6 +60,9 @@ struct CloudSyncStateFile: Codable, Sendable {
     /// file written before this key, and before the first fetch finishes.
     var initialFetchCompleted: Bool?
     var lastSuccessfulSyncAt: Date?
+    /// `CKError.Code` of the zone's last fetch, when it failed. Nil after one that read the
+    /// zone, and in a file written before this key.
+    var zoneFetchError: Int?
 
     static let currentVersion = 2
 
@@ -238,8 +241,13 @@ struct CloudSyncStateFile: Codable, Sendable {
         !accountNeedsApproval && (initialMergeCompleted || !firstFetchFailed)
     }
 
-    /// The zone's own fetch ended, with or without an error.
-    mutating func noteZoneFetch(error: CKError.Code?) {}
+    /// The zone's own fetch ended, with or without an error. A finished database fetch that
+    /// follows an error says nothing of the zone: this Mac does not have its changes.
+    /// A zone that is yet to be made has nothing to read.
+    mutating func noteZoneFetch(error: CKError.Code?) {
+        guard initialMergeCompleted, error != .zoneNotFound || zoneCreated else { return }
+        zoneFetchError = error?.rawValue
+    }
 
     /// Takes in what a fetch brought. Returns whether there is anything to keep.
     mutating func ingest(saved: [CKRecord], deleted: [CKRecord.ID]) throws -> Bool {
@@ -336,7 +344,8 @@ struct CloudSyncStateFile: Codable, Sendable {
     /// Stamps `lastSuccessfulSyncAt` after a fetch, a send, or a replay that applied,
     /// unless a remote batch is still waiting to apply. Returns whether it stamped.
     mutating func recordSuccessfulSync(at date: Date) -> Bool {
-        guard initialMergeCompleted, !accountNeedsApproval, !hasUnappliedRemoteChanges else { return false }
+        guard initialMergeCompleted, !accountNeedsApproval, !hasUnappliedRemoteChanges,
+              !hasUnreadRecords, zoneFetchError == nil else { return false }
         lastSuccessfulSyncAt = date
         return true
     }
@@ -347,9 +356,32 @@ struct CloudSyncStateFile: Codable, Sendable {
         initialFetchCompleted == true && !initialMergeCompleted && !accountNeedsApproval
     }
 
-    /// The phase that this state supports when nothing has failed.
+    /// The sentence that goes with a failed `phase`.
+    var phaseMessage: String? {
+        guard phase == .failed else { return nil }
+        if hasUnreadRecords { return Self.unreadMessage }
+        return zoneFetchError.map {
+            "Obolo cannot finish iCloud sync. \(CKError(CKError.Code(rawValue: $0) ?? .internalError).localizedDescription)"
+        }
+    }
+
+    /// `AppModel`'s words for a batch that it cannot merge.
+    static let unreadMessage = "Obolo cannot merge the iCloud changes. Update Obolo and try again."
+
+    /// Errors that `CKSyncEngine` documents it waits out and retries by itself.
+    private static func isRetried(_ code: Int) -> Bool {
+        let retried: [CKError.Code] = [
+            .notAuthenticated, .accountTemporarilyUnavailable, .networkFailure, .networkUnavailable,
+            .requestRateLimited, .serviceUnavailable, .zoneBusy
+        ]
+        return retried.contains { $0.rawValue == code }
+    }
+
+    /// The phase that this state supports.
     var phase: CloudSyncPhase {
         if accountNeedsApproval { return .paused }
+        if hasUnreadRecords { return .failed }
+        if let zoneFetchError { return Self.isRetried(zoneFetchError) ? .syncing : .failed }
         if !initialMergeCompleted || hasUnappliedRemoteChanges { return .syncing }
         return pendingChanges.isEmpty ? .current : .syncing
     }
@@ -968,7 +1000,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 try persist(currentState)
                 self.state = currentState
                 if currentState.canSendRecords { refreshEnginePendingChanges() }
-                await publishStatus(phase: currentPhase)
+                await publishCurrentStatus()
             } catch {
                 await publishStatus(
                     phase: .failed,
@@ -1030,7 +1062,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             if try await replayRemoteChangesIfNeeded(approving: reviewID) {
                 try await finishAppliedReplay()
             }
-            await publishStatus(phase: currentPhase)
+            await publishCurrentStatus()
         } catch {
             Self.log.error("Cloud sync cannot replay remote changes: \(error.localizedDescription, privacy: .public)")
             await publishStatus(
@@ -1069,28 +1101,35 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             case .accountChange(let change):
                 try await handleAccountChange(change, syncEngine: syncEngine)
             case .didFetchRecordZoneChanges(let fetch):
-                guard let state, !state.accountNeedsApproval, fetch.zoneID == CloudKitRecordCodec.zoneID,
-                      let error = fetch.error else { return }
+                guard let state, !state.accountNeedsApproval, fetch.zoneID == CloudKitRecordCodec.zoneID else { return }
+                guard let error = fetch.error else {
+                    try noteZoneFetch(error: nil)
+                    return
+                }
                 if state.requiresApprovalForMissingZone(error.code, zoneID: fetch.zoneID) {
                     try await pauseForRemovedZone(using: syncEngine)
                 } else if !state.initialMergeCompleted, !isMissingFreshValidationZone(error) {
                     firstFetchError = error
                 } else {
-                    var noted = state
-                    noted.noteZoneFetch(error: error.code)
-                    try persist(noted)
-                    self.state = noted
+                    try noteZoneFetch(error: error.code)
                 }
             case .didFetchChanges:
                 // The explicit first fetch also reports database-level failures,
                 // which this delegate event alone cannot distinguish from an empty library.
                 guard state?.initialMergeCompleted == true, state?.accountNeedsApproval == false else { return }
+                // A zone the engine itself still has to read is not up to date, whatever the
+                // reason this fetch passed it by.
+                guard !syncEngine.state.zoneIDsWithUnfetchedServerChanges.contains(CloudKitRecordCodec.zoneID) else {
+                    let phase = currentPhase
+                    await publishStatus(phase: phase == .current ? .syncing : phase, message: state?.phaseMessage)
+                    return
+                }
                 try markSyncSuccessful()
-                await publishStatus(phase: currentPhase)
+                await publishCurrentStatus()
             case .didSendChanges:
                 guard state?.accountNeedsApproval != true else { return }
                 try markSyncSuccessful()
-                await publishStatus(phase: currentPhase)
+                await publishCurrentStatus()
             case .willFetchChanges,
                  .willFetchRecordZoneChanges,
                  .willSendChanges:
@@ -1289,7 +1328,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             if try await replayRemoteChangesIfNeeded(approving: reviewID) {
                 try await finishAppliedReplay()
             }
-            await publishStatus(phase: currentPhase)
+            await publishCurrentStatus()
         } catch {
             guard isRunning, syncEngine === engine, state?.accountNeedsApproval == false else { return }
             await publishStatus(phase: .failed, message: "Obolo could not complete the first sync. \(error.localizedDescription)")
@@ -1593,6 +1632,20 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
     private var currentPhase: CloudSyncPhase {
         state?.phase ?? .preparing
+    }
+
+    private func publishCurrentStatus() async {
+        await publishStatus(phase: currentPhase, message: state?.phaseMessage)
+    }
+
+    private func noteZoneFetch(error: CKError.Code?) throws {
+        guard var state else { return }
+        let before = state.zoneFetchError
+        state.noteZoneFetch(error: error)
+        guard state.zoneFetchError != before else { return }
+        // Known at once, even if the file cannot be written now.
+        self.state = state
+        try persist(state)
     }
 
     private func accountIsAvailable() async throws -> Bool {
