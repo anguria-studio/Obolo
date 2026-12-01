@@ -34,9 +34,9 @@ final class DetailUITests: XCTestCase {
         XCTAssertTrue(readout.label.hasPrefix("AI tools, 121,71"), readout.label)
         XCTAssertTrue(readout.label.hasSuffix("/ yr"), readout.label)
         // The facts, and the next payment as one element.
-        XCTAssertTrue((app.descendants(matching: .any)["A year"].value as? String)?.contains("€") == true)
+        XCTAssertTrue((app.descendants(matching: .any)["A year"].firstMatch.value as? String)?.contains("€") == true)
         XCTAssertTrue(app.descendants(matching: .any)["Total spent"].exists && app.descendants(matching: .any)["Since"].exists)
-        let next = app.descendants(matching: .any)["detail-next"]
+        let next = app.descendants(matching: .any)["detail-next"].firstMatch
         XCTAssertTrue(next.label.hasPrefix("Next payment, "), next.label)
         // Once, on the right.
         XCTAssertEqual(next.frame.maxX, app.frame.width - 20, accuracy: 2)
