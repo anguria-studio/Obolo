@@ -120,7 +120,26 @@ struct AllModelTests {
         #expect(names(.category, reversed: true) == ["Apple", "Undated", "Francs", "Basic-Fit", "Claude", "ChatGPT"])
     }
 
-    @Test("Category for Inactive: the categories' own order, without totals")
+    @Test("Cancelled: by end date, the latest first, and no date last")
+    func endDates() {
+        let ledger = Self.ledger([
+            Self.one("None", "Music", "1", status: .cancelled), Self.one("Also none", "Music", "1", status: .cancelled),
+            Self.one("Past", "Music", "1", status: .cancelled, ends: Self.day(2025, 9, 5)),
+            Self.one("Left", "Music", "1", status: .cancelled, ends: Self.day(2026, 12, 25)),
+            Self.one("Left too", "Music", "1", status: .cancelled, ends: Self.day(2026, 12, 25)),
+            Self.one("Active", "Music", "1"),
+        ])
+        func names(reversed: Bool) -> [String] {
+            AllContents(ledger: ledger, filter: .inactive, sorting: AllSorting(.nextPayment, reversed: reversed)).groups.flatMap { $0.rows.map(\.name) }
+        }
+        #expect(names(reversed: false) == ["Left", "Left too", "Past", "Also none", "None"])
+        #expect(names(reversed: true) == ["Past", "Left", "Left too", "Also none", "None"])
+        // A search spans both lists, and keeps All's own order.
+        let found = AllContents(ledger: ledger, filter: .inactive, sorting: AllSorting(), query: "a").groups.flatMap { $0.rows.map(\.name) }
+        #expect(found.first == "Active")
+    }
+
+    @Test("Category for Cancelled: the categories' own order, without totals")
     func inactive() {
         for reversed in [false, true] {
             let contents = AllContents(ledger: Self.library, filter: .inactive, sorting: AllSorting(.category, reversed: reversed))
@@ -155,6 +174,11 @@ struct AllModelTests {
         #expect(AllSorting(rawValue: "nonsense") == nil)
         #expect(AllSort.allCases.map { $0.word(reversed: false) } == ["soonest", "highest", "biggest", "A–Z"])
         #expect(AllSort.allCases.map { $0.word(reversed: true) } == ["latest", "lowest", "smallest", "Z–A"])
+        // In Cancelled only the first one is another, by the same kept sort.
+        #expect(AllSort.allCases.map { $0.title(cancelled: true) } == ["End date", "Price", "Category", "Name"])
+        #expect(AllSort.allCases.map { $0.title(cancelled: false) } == ["Next payment", "Price", "Category", "Name"])
+        #expect(AllSort.allCases.map { $0.word(reversed: false, cancelled: true) } == ["latest", "highest", "biggest", "A–Z"])
+        #expect(AllSort.allCases.map { $0.word(reversed: true, cancelled: true) } == ["earliest", "lowest", "smallest", "Z–A"])
     }
 
     // MARK: Search and total
@@ -192,13 +216,17 @@ struct AllModelTests {
         #expect(text("Francs").date == "In 3 days")
         #expect(text("Old").date == "Ends 20 dic" && text("Old").dateTone == .ended)
         // An end that is today has passed.
-        #expect(text("Gone").date == "Cancelled" && text("Gone").dateTone == .ended)
+        #expect(text("Gone").date == "Ended 30 nov" && text("Gone").dateTone == .ended)
         let ledger = Self.ledger([
+            Self.one("P", "Music", "1", status: .cancelled, ends: Self.day(2025, 9, 5)),
+            Self.one("N", "Music", "1", status: .cancelled),
             Self.one("T", "Music", "1", next: Self.day(2026, 12, 5), status: .trial),
             Self.one("U", "Music", "1", next: nil, status: .trial),
         ])
         #expect(text("T", in: ledger).date == "Trial · In 5 days" && text("T", in: ledger).dateTone == .soon)
         #expect(text("U", in: ledger).date == "–")
+        #expect(text("P", in: ledger).date == "Ended 5 set 2025" && text("P", in: ledger).dateTone == .ended)
+        #expect(text("N", in: ledger).date == "Cancelled" && text("N", in: ledger).dateTone == .ended)
     }
 
     private func plain(_ text: String?) -> String? { text?.replacingOccurrences(of: "\u{a0}", with: " ") }

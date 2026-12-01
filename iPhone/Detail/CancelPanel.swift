@@ -27,7 +27,7 @@ struct CancelPanel: View {
                 .foregroundStyle(PhoneDS.Palette.ink)
                 .lineLimit(2)
                 .accessibilityAddTraits(.isHeader)
-            Text("It moves to Inactive and keeps its history.")
+            Text("It moves to Cancelled and keeps its history.")
                 .font(PhoneDS.font(.sans, 14))
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
                 .padding(.top, 4)

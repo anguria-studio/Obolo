@@ -101,7 +101,7 @@ final class AllUITests: XCTestCase {
         XCTAssertTrue(sort.isHittable)
         let top = sort.frame.minY
         // A little, and it comes back: near the top it is always there.
-        drag(app, by: -60)
+        drag(app, by: -45)
         XCTAssertTrue(sort.isHittable)
         XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
         // Further, and it is gone, to a finger and to VoiceOver.
@@ -109,7 +109,7 @@ final class AllUITests: XCTestCase {
         XCTAssertFalse(sort.exists && sort.isHittable)
         XCTAssertFalse(app.descendants(matching: .any)["all-total"].exists)
         // The cards have its space: one can be opened there.
-        let high = list.buttons.allElementsBoundByIndex.first { $0.frame.minY > 66 && $0.frame.maxY < 170 }
+        let high = list.buttons.allElementsBoundByIndex.first { $0.frame.minY > 40 && $0.frame.minY < 114 && $0.frame.height >= 60 }
         guard let high else { return XCTFail("No card in the header's place") }
         let place = high.frame.minY
         high.tap()
@@ -136,7 +136,7 @@ final class AllUITests: XCTestCase {
         XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
         XCTAssertFalse(field.exists)
         // Less than half of it goes: it comes back.
-        drag(app, by: -50)
+        drag(app, by: -30)
         XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
 
         // At the top, the pull reveals the search, and the header stays with it.
@@ -158,27 +158,57 @@ final class AllUITests: XCTestCase {
         XCTAssertTrue(app.buttons["all-sort"].isHittable)
     }
 
-    func testFiltersAndEdgeCases() {
-        let app = launch("mixed")
-        XCTAssertEqual(app.buttons["all-active"].label, "Active, 12")
-        XCTAssertTrue(app.descendants(matching: .any)["group-Due soon"].label.hasPrefix("Due soon, "))
-        app.buttons["all-inactive"].tap()
+    /// Opens the list of cancelled ones from the sorts.
+    private func openCancelled(_ app: XCUIApplication, count: Int) {
+        app.buttons["all-sort"].tap()
+        let row = app.buttons["panel-Cancelled"]
+        XCTAssertTrue(row.waitForExistence(timeout: 2))
+        XCTAssertEqual(row.label, "Cancelled, \(count)")
+        XCTAssertFalse(row.isSelected)
+        row.tap()
+        XCTAssertTrue(app.buttons["all-back"].waitForExistence(timeout: 3))
         sleep(1)
-        XCTAssertEqual(Set(cards(app)), ["Access left", "Access over", "Cancelled"])
+    }
+
+    func testCancelledAndEdgeCases() {
+        let app = launch("mixed")
+        XCTAssertTrue(app.descendants(matching: .any)["group-Due soon"].label.hasPrefix("Due soon, "))
+        let total = app.descendants(matching: .any)["all-total"].firstMatch
+        XCTAssertTrue(total.label.hasSuffix(" a month"), total.label)
+        XCTAssertEqual(total.frame.midY, app.buttons["all-sort"].frame.midY, accuracy: 8)
+        openCancelled(app, count: 3)
+        // Named for what it is, by end date: what is left, what is over, no date.
+        XCTAssertEqual(app.buttons["all-back"].label, "All subscriptions")
+        XCTAssertGreaterThanOrEqual(app.buttons["all-back"].frame.height, 44)
+        XCTAssertTrue(app.staticTexts["Cancelled"].exists)
+        XCTAssertFalse(total.exists)
+        XCTAssertEqual(app.buttons["all-sort"].label, "Sort by End date")
+        XCTAssertEqual(cards(app), ["Access left", "Access over", "Cancelled"])
         XCTAssertFalse(app.descendants(matching: .any)["group-Due soon"].exists)
         let value = { (name: String) in app.buttons[name].firstMatch.value as? String ?? "" }
         XCTAssertTrue(value("Access left").contains("Ends "), value("Access left"))
-        XCTAssertTrue(value("Access over").contains("Cancelled"), value("Access over"))
-        app.buttons["all-active"].tap()
+        XCTAssertTrue(value("Access over").contains("Ended "), value("Access over"))
+        XCTAssertTrue(value("Cancelled").contains("Cancelled"), value("Cancelled"))
+        // Sorts only: not this list again.
+        app.buttons["all-sort"].tap()
+        XCTAssertTrue(app.buttons["panel-End date"].waitForExistence(timeout: 2))
+        XCTAssertEqual(app.buttons["panel-End date"].label, "End date, latest")
+        XCTAssertFalse(app.buttons["panel-Cancelled"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
         sleep(1)
+        app.buttons["all-back"].tap()
+        sleep(1)
+        XCTAssertTrue(total.exists)
+        XCTAssertEqual(app.buttons["all-sort"].label, "Sort by Next payment")
         XCTAssertTrue(value("Dollar plan").contains("a month"))
     }
 
-    func testPillsHideWithoutInactiveSubscriptionsAndAnEmptyLibrary() {
+    func testNothingCancelledAndAnEmptyLibrary() {
         var app = launch("single")
         XCTAssertEqual(cards(app), ["Music"])
-        XCTAssertFalse(app.buttons["all-active"].exists)
-        XCTAssertTrue(app.buttons["all-sort"].exists)
+        app.buttons["all-sort"].tap()
+        XCTAssertTrue(app.buttons["panel-Name"].waitForExistence(timeout: 2))
+        XCTAssertFalse(app.buttons["panel-Cancelled"].exists)
         // The bar's + is the only one.
         XCTAssertFalse(app.buttons["add-subscription"].exists)
         app.terminate()
@@ -195,16 +225,15 @@ final class AllUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)), withVelocity: .slow, thenHoldForDuration: 0.2)
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         field.tap()
-        // Across active and inactive.
+        // Across both lists.
         field.typeText("acc")
         sleep(1)
         XCTAssertEqual(Set(cards(app)), ["Access left", "Access over"])
-        XCTAssertFalse(app.buttons["all-active"].exists)
         field.typeText("zz")
         XCTAssertEqual(app.staticTexts["all-empty"].label, "No results for “acczz”")
         app.buttons["Cancel"].firstMatch.tap()
         sleep(1)
         XCTAssertFalse(field.exists)
-        XCTAssertTrue(app.buttons["all-active"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["all-total"].exists)
     }
 }

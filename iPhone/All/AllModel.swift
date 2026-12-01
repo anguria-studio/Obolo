@@ -5,9 +5,12 @@ import OboloCore
 enum AllSort: String, CaseIterable {
     case nextPayment, price, category, name
 
-    var title: String {
+    var title: String { title(cancelled: false) }
+
+    /// In the list of cancelled ones the first sort goes by the day each ends.
+    func title(cancelled: Bool) -> String {
         switch self {
-        case .nextPayment: "Next payment"
+        case .nextPayment: cancelled ? "End date" : "Next payment"
         case .price: "Price"
         case .category: "Category"
         case .name: "Name"
@@ -15,9 +18,10 @@ enum AllSort: String, CaseIterable {
     }
 
     /// The direction's word on the panel.
-    func word(reversed: Bool) -> String {
+    func word(reversed: Bool, cancelled: Bool = false) -> String {
         switch self {
-        case .nextPayment: reversed ? "latest" : "soonest"
+        case .nextPayment:
+            cancelled ? (reversed ? "earliest" : "latest") : reversed ? "latest" : "soonest"
         case .price: reversed ? "lowest" : "highest"
         case .category: reversed ? "smallest" : "biggest"
         case .name: reversed ? "Z–A" : "A–Z"
@@ -49,7 +53,8 @@ struct AllSorting: Equatable, RawRepresentable {
     }
 }
 
-/// The Mac's `AllFilter`, without Due soon.
+/// The Mac's `AllFilter`, without Due soon. What is not billing is a list of its own, called
+/// Cancelled.
 enum PhoneAllFilter: CaseIterable {
     case active, inactive
 
@@ -92,6 +97,8 @@ struct AllContents: Equatable {
         let rows = isSearching ? Ledger.matching(query, in: all) : all.filter(filter.matches)
         monthly = ConvertedSum(monthly: rows)
         switch sorting.sort {
+        case .nextPayment where filter == .inactive && !isSearching:
+            groups = [Group(rows: Self.byEndDate(rows, reversed: sorting.reversed))]
         case .nextPayment:
             let sorted = Ledger.sort(rows, by: .nextPayment, ascending: !sorting.reversed)
             groups = filter == .active && !isSearching ? Self.byDueDate(sorted, reversed: sorting.reversed) : [Group(rows: sorted)]
@@ -102,6 +109,19 @@ struct AllContents: Equatable {
         case .category:
             groups = Self.grouped(rows, reversed: sorting.reversed, shown: monthly.total)
         }
+    }
+
+    /// The latest end first, or the earliest; no date last either way.
+    private static func byEndDate(_ rows: [SubscriptionSummary], reversed: Bool) -> [SubscriptionSummary] {
+        let byName = Ledger.sort(rows, by: .name, ascending: true)
+        return byName.enumerated().sorted { left, right in
+            switch (left.element.subscription.endsOn, right.element.subscription.endsOn) {
+            case (let a?, let b?) where a != b: reversed ? a < b : a > b
+            case (_?, nil): true
+            case (nil, _?): false
+            default: left.offset < right.offset
+            }
+        }.map(\.element)
     }
 
     /// Due soon and Later; no labels while nothing is due soon.
@@ -157,7 +177,7 @@ extension SubscriptionSummary {
 struct AllCardText: Equatable {
     enum DateTone: Equatable { case soon, plain, missing, ended }
 
-    /// "Tomorrow", "3 Dec", "Trial · 5 Dec", "Ends 5 Sep", "Cancelled", "–".
+    /// "Tomorrow", "3 Dec", "Trial · 5 Dec", "Ends 25 Dec", "Ended 5 Sep", "Cancelled", "–".
     let date: String
     let dateTone: DateTone
     /// The large figure without its mark, and the period after it; `nil` is unknown.
@@ -215,11 +235,14 @@ extension AllCardText {
     private static func date(_ row: SubscriptionSummary, calendar: Calendar, today: Date, locale: Locale) -> (String, DateTone) {
         func capitalised(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
         guard row.status.isBilling else {
-            // An end that is today or past is just "Cancelled": access has stopped.
-            guard let ends = row.subscription.endsOn, row.hasAccessLeft(today: today, calendar: calendar) else {
+            guard let ends = row.subscription.endsOn?.startOfDay(in: calendar) else {
                 return (Status.cancelled.displayName, .ended)
             }
-            let when = DateFormatting.renewal(ends.startOfDay(in: calendar), today: today, calendar: calendar, locale: locale)
+            // An end that is today has passed: access has stopped.
+            guard row.hasAccessLeft(today: today, calendar: calendar) else {
+                return ("Ended \(DateFormatting.absolute(ends, today: today, calendar: calendar, locale: locale))", .ended)
+            }
+            let when = DateFormatting.renewal(ends, today: today, calendar: calendar, locale: locale)
             return ("Ends \(when)", .ended)
         }
         guard let next = row.nextPayment else { return ("–", .missing) }

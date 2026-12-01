@@ -22,6 +22,20 @@ final class DetailUITests: XCTestCase {
         sleep(1)
     }
 
+    /// The list of cancelled ones, or All.
+    private func show(_ app: XCUIApplication, cancelled: Bool) {
+        let back = app.buttons["all-back"]
+        if cancelled, !back.exists {
+            app.buttons["all-sort"].tap()
+            XCTAssertTrue(app.buttons["panel-Cancelled"].waitForExistence(timeout: 2))
+            app.buttons["panel-Cancelled"].tap()
+            XCTAssertTrue(back.waitForExistence(timeout: 3))
+        } else if !cancelled, back.exists {
+            back.tap()
+        }
+        sleep(1)
+    }
+
     private func expectClosed(_ app: XCUIApplication) {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.staticTexts["detail-name"])
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 4), .completed)
@@ -54,8 +68,7 @@ final class DetailUITests: XCTestCase {
         let app = launch()
         for name in ["Access left", "Cancelled", "Domain", "Estimate", "Large yearly", "No date", "No rate at all", "Old monthly", "Quarterly", "Trial", "Weekly box"] {
             let inactive = ["Access left", "Cancelled"].contains(name)
-            app.buttons[inactive ? "all-inactive" : "all-active"].tap()
-            sleep(1)
+            show(app, cancelled: inactive)
             open(app, name)
             XCTAssertEqual(app.descendants(matching: .any)["detail-history"].exists, name != "No date")
             XCTAssertEqual(app.buttons["Account page"].exists, name == "Old monthly")
@@ -139,7 +152,6 @@ final class DetailUITests: XCTestCase {
         expectClosed(app)
         XCTAssertTrue(app.buttons["Dollar plan copy"].waitForExistence(timeout: 2))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Dollar plan'")).count, 2)
-        XCTAssertEqual(app.buttons["all-active"].label, "Active, 13")
     }
 
     func testCancelAndReactivate() {
@@ -162,9 +174,8 @@ final class DetailUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [cancelled], timeout: 4), .completed, readout.label)
         app.buttons["detail-close"].tap()
         expectClosed(app)
-        XCTAssertEqual(app.buttons["all-inactive"].label, "Inactive, 4")
-        app.buttons["all-inactive"].tap()
-        sleep(1)
+        XCTAssertFalse(app.buttons["Dollar plan"].exists)
+        show(app, cancelled: true)
         open(app, "Dollar plan")
         more(app, "Reactivate")
         XCTAssertTrue(app.buttons["form-save"].waitForExistence(timeout: 3))
@@ -188,7 +199,6 @@ final class DetailUITests: XCTestCase {
         // The sheet goes with it.
         expectClosed(app)
         XCTAssertFalse(app.buttons["Dollar plan"].exists)
-        XCTAssertEqual(app.buttons["all-active"].label, "Active, 11")
     }
 
     /// Deleting and cancelling from Detail while something is picked on Home.

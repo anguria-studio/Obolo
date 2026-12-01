@@ -103,6 +103,8 @@ struct MenuPanelRequest: Identifiable {
         var detail: String?
         var isCurrent = false
         var isDestructive = false
+        /// Leads to another list: set apart from the rows over it, with a chevron.
+        var leadsOn = false
         let action: () -> Void
 
         var id: String { title }
@@ -182,9 +184,14 @@ private struct MenuPanel: View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(spacing: 0) {
             ForEach(request.rows) { row in
+                if row.leadsOn {
+                    PhoneDS.Palette.bg000
+                        .frame(height: 6)
+                        .overlay(alignment: .top) { PhoneDS.Palette.line.frame(height: 1) }
+                }
                 PanelRow(
                     title: row.title, detail: row.detail, isCurrent: row.isCurrent, isDestructive: row.isDestructive,
-                    hasLine: row.id != request.rows.first?.id, picks: request.picks
+                    hasLine: row.id != request.rows.first?.id, picks: request.picks, leadsOn: row.leadsOn
                 ) { onPick(row) }
             }
         }
@@ -215,6 +222,8 @@ struct PanelRow: View {
     var hasLine = false
     /// The list has a current row, so each leaves room for the tick.
     var picks = false
+    /// A chevron in the tick's place.
+    var leadsOn = false
     let action: () -> Void
 
     var body: some View {
@@ -229,7 +238,12 @@ struct PanelRow: View {
                         .font(PhoneDS.font(.mono, 13))
                         .foregroundStyle(PhoneDS.Palette.inkMuted)
                 }
-                if picks {
+                if leadsOn {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .frame(width: picks ? 18 : 16)
+                } else if picks {
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(PhoneDS.Palette.accent)

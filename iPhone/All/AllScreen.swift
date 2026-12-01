@@ -42,7 +42,7 @@ struct AllScreen: View {
             guard isLoaded, let name = UserDefaults.standard.string(forKey: "detail") else { return }
             detail = model.document.subscriptions.first { $0.name == name }.map { DetailRoute(id: $0.id) }
         }
-        .onAppear { if UserDefaults.standard.bool(forKey: "allInactive") { filter = .inactive } }
+        .onAppear { if UserDefaults.standard.bool(forKey: "allCancelled") { filter = .inactive } }
         #endif
         .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
         .sheet(item: $editor) { route in
@@ -157,43 +157,38 @@ struct AllScreen: View {
 
     // MARK: Header
 
+    /// The list of cancelled ones; a search spans both lists.
+    private var isCancelledList: Bool { filter == .inactive && !isSearching }
+
     private func header(_ contents: AllContents) -> some View {
-        let currency = model.document.settings.baseCurrency
-        let amount = contents.monthly.total.map { MoneyFormatting.amount($0, currency: currency) } ?? "–"
-        return VStack(spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("All")
-                    .font(PhoneDS.font(.sansMedium, 26))
-                    .tracking(-0.26)
-                    .foregroundStyle(PhoneDS.Palette.ink)
-                    .accessibilityAddTraits(.isHeader)
-                    // The pull that reveals the search has no VoiceOver gesture.
-                    .accessibilityAction(named: "Search") { reveal(focusing: true) }
+        VStack(spacing: 12) {
+            HStack(spacing: 0) {
+                if isCancelledList {
+                    backTitle
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text("All")
+                            .font(PhoneDS.font(.sansMedium, 26))
+                            .tracking(-0.26)
+                            .foregroundStyle(PhoneDS.Palette.ink)
+                            .fixedSize()
+                            .accessibilityAddTraits(.isHeader)
+                            // The pull that reveals the search has no VoiceOver gesture.
+                            .accessibilityAction(named: "Search") { reveal(focusing: true) }
+                        total(contents)
+                    }
+                    .padding(.leading, 4)
+                }
                 Spacer(minLength: 12)
-                (Text(amount).foregroundStyle(PhoneDS.Palette.ink) + Text(" / mo"))
-                    .phoneLabel()
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .offset(y: -2)
-                    .accessibilityLabel("\(contents.monthly.total.map { HomeText.spokenAmount($0, currency: currency) } ?? "Unknown") a month")
-                    .accessibilityIdentifier("all-total")
+                AllSortButton(title: sorting.sort.title(cancelled: isCancelledList), isOpen: sortPanel != nil) { button in
+                    openSorts(under: button, cancelledCount: contents.inactiveCount)
+                }
             }
-            .padding(.horizontal, 4)
-            .frame(height: 44, alignment: .bottom)
+            .frame(height: 44)
 
             if showsSearch {
                 searchField.transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
-
-            HStack(spacing: 6) {
-                if contents.inactiveCount > 0, !isSearching {
-                    pill("Active", count: contents.activeCount, isOn: filter == .active) { filter = .active }
-                    pill("Inactive", count: contents.inactiveCount, isOn: filter == .inactive) { filter = .inactive }
-                }
-                Spacer(minLength: 0)
-                AllSortButton(title: sorting.sort.title, isOpen: sortPanel != nil, onOpen: openSorts)
-            }
-            .frame(height: 32)
         }
         .padding(.horizontal, 16)
         // As far up as Home's own bar.
@@ -201,40 +196,79 @@ struct AllScreen: View {
         .padding(.bottom, 12)
     }
 
-    private func pill(_ title: String, count: Int, isOn: Bool, action: @escaping () -> Void) -> some View {
-        let ink = isOn ? PhoneDS.Palette.bg100 : PhoneDS.Palette.inkMuted
-        return Button {
-            UISelectionFeedbackGenerator().selectionChanged()
-            action()
-        } label: {
-            (Text(title) + Text(" \(count)").foregroundStyle(ink.opacity(isOn ? 0.55 : 0.6)))
-                .phoneLabel(color: ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 13)
-                .frame(height: 32)
-                .background(Capsule().fill(isOn ? PhoneDS.Palette.ink : .clear))
-                .overlay(Capsule().strokeBorder(isOn ? PhoneDS.Palette.ink : PhoneDS.Palette.lineStrong, lineWidth: 1))
-                .frame(height: 44)
-                .contentShape(Rectangle())
+    /// What the shown ones cost a month, beside the title. Where it does not fit, its period
+    /// goes first, and then it is set smaller.
+    private func total(_ contents: AllContents) -> some View {
+        let currency = model.document.settings.baseCurrency
+        let amount = contents.monthly.total.map { MoneyFormatting.amount($0, currency: currency) } ?? "–"
+        let figure = Text(amount).foregroundStyle(PhoneDS.Palette.ink)
+        let period = Text(verbatim: " / mo").font(PhoneDS.font(.mono, 12)).foregroundStyle(PhoneDS.Palette.inkMuted)
+        return ViewThatFits(in: .horizontal) {
+            (figure + period).fixedSize()
+            figure.fixedSize()
+            figure.minimumScaleFactor(0.4)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: "\(title), \(count)"))
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-        .accessibilityIdentifier("all-\(title.lowercased())")
+        .font(PhoneDS.font(.mono, 17))
+        .tracking(0.34)
+        .monospacedDigit()
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(contents.monthly.total.map { HomeText.spokenAmount($0, currency: currency) } ?? "Unknown") a month"))
+        .accessibilityIdentifier("all-total")
     }
 
-    private func openSorts(under button: CGRect) {
+    /// ‹ Cancelled: back to All.
+    private var backTitle: some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            filter = .active
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                cancelledTitle.foregroundStyle(PhoneDS.Palette.ink)
+            }
+            .padding(.leading, 4)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "All subscriptions"))
+        .accessibilityIdentifier("all-back")
+        // The title, to VoiceOver, beside the button it is part of.
+        .overlay(alignment: .trailing) {
+            cancelledTitle
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityAction(named: "Search") { reveal(focusing: true) }
+        }
+    }
+
+    private var cancelledTitle: some View {
+        Text("Cancelled")
+            .font(PhoneDS.font(.sansMedium, 26))
+            .tracking(-0.26)
+            .fixedSize()
+    }
+
+    private func openSorts(under button: CGRect, cancelledCount: Int) {
+        let cancelled = isCancelledList
+        var rows = AllSort.allCases.map { sort in
+            let isCurrent = sort == sorting.sort
+            return MenuPanelRequest.Row(
+                title: sort.title(cancelled: cancelled),
+                detail: sort.word(reversed: isCurrent && sorting.reversed, cancelled: cancelled),
+                isCurrent: isCurrent
+            ) { sorting = sorting.picking(sort) }
+        }
+        // Not a sort: the other list.
+        if cancelledCount > 0, !cancelled, !isSearching {
+            rows.append(.init(title: "Cancelled", detail: "\(cancelledCount)", leadsOn: true) { filter = .inactive })
+        }
         PhonePanels.withoutAnimation {
-            sortPanel = MenuPanelRequest(
-                anchor: button, title: "Sort by", identifier: "sort-panel", picks: true,
-                rows: AllSort.allCases.map { sort in
-                    let isCurrent = sort == sorting.sort
-                    return .init(
-                        title: sort.title, detail: sort.word(reversed: isCurrent && sorting.reversed), isCurrent: isCurrent
-                    ) { sorting = sorting.picking(sort) }
-                }
-            )
+            sortPanel = MenuPanelRequest(anchor: button, title: "Sort by", identifier: "sort-panel", picks: true, rows: rows)
         }
     }
 
