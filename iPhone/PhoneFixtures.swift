@@ -26,6 +26,9 @@ enum PhoneFixture: String, CaseIterable {
     case mixed
     /// `mixed`, with the longest lines a Detail sheet can have.
     case detail
+    /// For Calendar: a day with twelve payments, days with one, two and three, every cycle, a
+    /// payment without a rate, a price that changed, a cancelled plan's past payments.
+    case calendar
     /// A hundred subscriptions.
     case hundred
 
@@ -96,7 +99,7 @@ enum PhoneFixture: String, CaseIterable {
         case .category: [("Streaming", .rose, ["13.99", "7.99"])]
         case .single: [("Music", .magenta, ["10.99"])]
         case .full: [("Cloud hosting", .blue, ["12000.00", "345.67"])]
-        case .empty, .mixed, .detail: []
+        case .empty, .mixed, .detail, .calendar: []
         case .hundred: Self.thinCategories.enumerated().map { index, entry in
             (entry.name, entry.tint, (0..<(index == 0 ? 10 : 9)).map { "\(3 + index + $0).99" })
         }
@@ -117,6 +120,7 @@ enum PhoneFixture: String, CaseIterable {
 
     private var document: StoreDocument {
         if self == .mixed || self == .detail { return Self.mixedDocument(withLongLines: self == .detail) }
+        if self == .calendar { return Self.calendarDocument }
         let categories = self.categories
         var kept: [OboloCore.Category] = []
         var subscriptions: [Subscription] = []
@@ -204,6 +208,55 @@ enum PhoneFixture: String, CaseIterable {
         ] : []
         return StoreDocument(
             subscriptions: subscriptions + long, categories: OboloCore.Category.seeded,
+            rates: RateTable(base: "EUR", rates: ["USD": Rate(value: 0.861, updatedAt: today)]), settings: Settings(baseCurrency: "EUR")
+        )
+    }
+
+    private static var calendarDocument: StoreDocument {
+        let calendar = Calendar.autoupdatingCurrent
+        let today = calendar.startOfDay(for: PhoneClock.now())
+        /// A day of a month, so many months from this one.
+        func day(_ number: Int, months: Int = -6) -> BillingDay {
+            let month = MonthRange.start(of: today, offsetByMonths: months, calendar: calendar)
+            return BillingDay(calendar.date(byAdding: .day, value: number - 1, to: month) ?? month, calendar: calendar)
+        }
+        func one(
+            _ name: String, _ category: String, _ price: String, _ currency: String = "EUR",
+            cycle: BillingCycle = .monthly, on anchor: BillingDay, change: (inout Subscription) -> Void = { _ in }
+        ) -> Subscription {
+            var subscription = Subscription(
+                name: name,
+                categoryID: OboloCore.Category.seeded.first(named: category)?.id ?? OboloCore.Category.fallbackID,
+                price: Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")) ?? 1,
+                currency: currency, cycle: cycle, anchorDate: anchor, createdAt: Date(timeIntervalSince1970: 1_767_225_600)
+            )
+            change(&subscription)
+            return subscription
+        }
+        let twelve = (1...12).map { one("Day plan \($0 < 10 ? "0" : "")\($0)", "Other", "\($0).99", on: day(15)) }
+        let others = [
+            one("Single", "Music", "10.99", on: day(3)),
+            one("Yearly domain", "Software", "24.00", cycle: .yearly, on: day(10, months: -12)),
+            one("Dollar plan", "AI tools", "121.71", "USD", on: day(19)),
+            one("Yearly app", "Software", "59.99", cycle: .yearly, on: day(19, months: -12)) { $0.icon = .emoji("📱") },
+            one("Three A", "Streaming", "7.99", on: day(25)),
+            one("Three B", "Streaming", "8.99", on: day(25)) { $0.isEstimate = true },
+            one("Three C", "Insurance", "90.00", cycle: .quarterly, on: day(25)),
+            one("Francs", "Gaming", "9.99", "CHF", on: day(12)),
+            one("Francs too", "Gaming", "4.99", "CHF", on: day(13)),
+            one("Euros beside them", "Gaming", "5.99", on: day(13)),
+            one("Weekly box", "Other", "12.50", cycle: .weekly, on: day(6)),
+            one("Raised", "Cloud storage", "20.00", on: day(21)) {
+                $0.priceChanges = [PriceChange(effectiveFrom: day(21), price: 10, currency: "EUR")]
+                $0.currentPriceSince = day(1, months: -1)
+            },
+            one("Stopped", "Fitness & health", "14.99", on: day(22)) {
+                $0.status = .cancelled
+                $0.billingStoppedOn = day(27, months: 0)
+            },
+        ]
+        return StoreDocument(
+            subscriptions: twelve + others, categories: OboloCore.Category.seeded,
             rates: RateTable(base: "EUR", rates: ["USD": Rate(value: 0.861, updatedAt: today)]), settings: Settings(baseCurrency: "EUR")
         )
     }

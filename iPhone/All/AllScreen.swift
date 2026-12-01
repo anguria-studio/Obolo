@@ -25,7 +25,7 @@ struct AllScreen: View {
             if !model.isLoaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = model.loadError {
-                failure(error)
+                LibraryFailure(model: model, error: error)
             } else if model.document.subscriptions.isEmpty {
                 nothing
             } else {
@@ -313,7 +313,23 @@ struct AllScreen: View {
         .padding(24)
     }
 
-    private func failure(_ error: String) -> some View {
+    private struct DetailRoute: Identifiable { let id: Subscription.ID }
+
+    private struct EditorRoute: Identifiable {
+        let id = UUID()
+        let original: Subscription?
+        let draft: SubscriptionDraft
+    }
+}
+
+// MARK: - Parts
+
+/// The library could not be read.
+struct LibraryFailure: View {
+    let model: PhoneLibrary
+    let error: String
+
+    var body: some View {
         ContentUnavailableView {
             Label("Couldn’t open your library", systemImage: "exclamationmark.circle")
         } description: {
@@ -325,17 +341,7 @@ struct AllScreen: View {
                 .disabled(model.isBusy)
         }
     }
-
-    private struct DetailRoute: Identifiable { let id: Subscription.ID }
-
-    private struct EditorRoute: Identifiable {
-        let id = UUID()
-        let original: Subscription?
-        let draft: SubscriptionDraft
-    }
 }
-
-// MARK: - Parts
 
 private struct AllSortButton: View {
     let title: String
@@ -465,7 +471,8 @@ struct CategorySquare: View {
     }
 }
 
-private struct AllCard: View {
+/// A subscription, or a payment of it, as a card that opens its Detail.
+struct AllCard: View {
     let row: SubscriptionSummary
     let text: AllCardText
     let showsCategory: Bool

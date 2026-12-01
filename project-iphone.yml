@@ -83,6 +83,7 @@ targets:
       - path: iPhone/Home/HomePlaces.swift
       - path: iPhone/Home/HomeBuild.swift
       - path: iPhone/All/AllModel.swift
+      - path: iPhone/Calendar/CalendarModel.swift
       - path: iPhone/Detail/DetailFigures.swift
       - path: iPhone/Form/FormRules.swift
       - path: Shared/IsoScene.swift

@@ -170,7 +170,9 @@ struct AllCardText: Equatable {
     let noteIsMissing: Bool
     /// "ChatGPT Plus, AI tools, tomorrow, 121,71 US dollars a month, 104,80 euros a month".
     let spoken: String
+}
 
+extension AllCardText {
     init(_ row: SubscriptionSummary, sort: AllSort, ledger: Ledger, locale: Locale = .current) {
         let calendar = ledger.calendar, today = ledger.today
         let base = Subscription.normalizedCurrency(ledger.document.settings.baseCurrency)

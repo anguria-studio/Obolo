@@ -40,7 +40,7 @@ struct PhoneRootView: View {
             .accessibilityIdentifier("tab-home")
 
             Tab(value: Section.calendar) {
-                CalendarPlaceholder()
+                CalendarScreen(model: model)
             } label: {
                 tabLabel("Calendar", symbol: "calendar")
             }
@@ -52,7 +52,6 @@ struct PhoneRootView: View {
                 tabLabel("All", symbol: "list.bullet")
             }
             .accessibilityIdentifier("tab-all")
-
 
             Tab(value: Section.add, role: Self.addRole) {
                 Color.clear
@@ -73,7 +72,13 @@ struct PhoneRootView: View {
             PlaceholderSheet(title: "Settings", text: "Settings arrive in a later build.")
         }
         #if DEBUG
-        .onAppear { if UserDefaults.standard.string(forKey: "tab") == "all" { section = .all } }
+        .onAppear {
+            switch UserDefaults.standard.string(forKey: "tab") {
+            case "all": section = .all
+            case "calendar": section = .calendar
+            default: break
+            }
+        }
         #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refreshLedger() }
@@ -121,27 +126,6 @@ struct PhoneRootView: View {
     private struct NewSubscription: Identifiable {
         let id = UUID()
         let draft: SubscriptionDraft
-    }
-}
-
-/// Calendar comes in a later pass.
-private struct CalendarPlaceholder: View {
-    var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "calendar")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
-            Text("Calendar")
-                .font(PhoneDS.font(.sansMedium, 17))
-                .foregroundStyle(PhoneDS.Palette.ink)
-            Text("The payments calendar arrives in a later build.")
-                .font(PhoneDS.font(.sans, 15))
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .multilineTextAlignment(.center)
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(PhoneDS.Palette.bg100)
     }
 }
 
