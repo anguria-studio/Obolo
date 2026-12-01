@@ -247,19 +247,22 @@ final class PhoneLibrary {
 
     /// Gives a saved subscription the logo that was still being looked up when it was
     /// saved, unless it has been given another icon since.
-    func applyLogo(_ logo: FormLogo.Found, to id: Subscription.ID) async {
+    @discardableResult
+    func applyLogo(_ logo: FormLogo.Found, to id: Subscription.ID) async -> Bool {
         while isBusy { try? await Task.sleep(for: .milliseconds(50)) }
-        guard var next = try? await beginWrite() else { return }
+        guard var next = try? await beginWrite() else { return false }
         defer { isBusy = false }
         guard var subscription = next.subscription(id: id), FormLogo.takesLogo(subscription.icon),
               Subscription.normalizedDomain(subscription.website) == logo.domain,
               let filename = logos.store(logo.logo, dark: logo.dark, for: id)
-        else { return }
-        guard subscription.icon != .image(filename) else { return }
+        else { return false }
+        // The file it already names, back in its place.
+        guard subscription.icon != .image(filename) else { return true }
         subscription.icon = .image(filename)
         next.upsert(subscription)
-        guard (try? await store.save(next)) != nil else { return }
+        guard (try? await store.save(next)) != nil else { return false }
         apply(next)
+        return true
     }
 
     /// Marks a subscription cancelled: it stops charging today, and its access runs to
@@ -469,6 +472,107 @@ final class PhoneLibrary {
         let url = try Self.temporaryFile("Obolo \(now().formatted(.iso8601.year().month().day())).json")
         try await store.backup(to: url)
         return url
+    }
+
+    /// The backups kept beside the library, newest first.
+    var keptBackups: [BackupEntry] { BackupLibrary.entries(besideStoreAt: store.url) }
+
+    /// Replaces everything with a backup, once it is known to be one: a bad file changes
+    /// nothing. A library that could not be read is moved aside, never written over.
+    func restore(_ data: Data) async throws {
+        _ = try DocumentStore.decode(data)
+        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
+        isBusy = true
+        defer { isBusy = false }
+        if loadError != nil { try moveUnreadableLibraryAside() }
+        let file = try Self.temporaryFile("restore.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try data.write(to: file, options: .atomic)
+        try await store.restore(from: file)
+        // Read as any library is, with an older one's rows brought up to date.
+        apply(try await readDocument())
+        isLoaded = true
+        rateRefreshState = .idle
+        // Missing rates are asked for at once, older ones by the usual day.
+        let missing = document.rates.currenciesNeedingRates(in: document).contains { !document.rates.hasRate(for: $0) }
+        Task { await refreshRates(force: missing) }
+    }
+
+    /// As the Mac moves one: beside itself, under a name with the time. One that a newer Obolo
+    /// wrote stays, and nothing is restored over it.
+    private func moveUnreadableLibraryAside() throws {
+        guard let data = try? Data(contentsOf: store.url) else { return }
+        do {
+            _ = try DocumentStore.decode(data)
+            return
+        } catch is DecodingError {
+            // Damaged: it goes aside.
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let aside = store.url.deletingLastPathComponent()
+            .appending(path: "\(store.url.lastPathComponent).corrupt-\(formatter.string(from: now()))", directoryHint: .notDirectory)
+        try FileManager.default.moveItem(at: store.url, to: aside)
+    }
+
+    // MARK: Missing logos
+
+    /// How far a pass over the missing logos has come; `nil` while none runs.
+    private(set) var logoFetchProgress: (done: Int, total: Int)?
+    /// What the last pass came to, in the Mac's words.
+    private(set) var logoFetchResult: String?
+
+    /// How many have a website to ask and no logo, by the phone's rules: an icon chosen by hand
+    /// is never replaced, and an account page is not asked.
+    var missingLogoCount: Int { document.subscriptions.count { logoDomain(for: $0) != nil } }
+
+    private func logoDomain(for subscription: Subscription) -> String? {
+        guard FormLogo.takesLogo(subscription.icon), let domain = Subscription.normalizedDomain(subscription.website) else { return nil }
+        if let filename = subscription.icon.imageFilename, let url = logos.url(filename),
+           FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+            return nil
+        }
+        return domain
+    }
+
+    /// Every missing logo, four at a time, each written as it lands. It goes on while the app
+    /// is open; asked again meanwhile, it does nothing.
+    func fetchMissingLogos() async {
+        guard logoFetchProgress == nil else { return }
+        let targets = document.subscriptions.compactMap { subscription in
+            logoDomain(for: subscription).map { (id: subscription.id, domain: $0) }
+        }
+        guard !targets.isEmpty else { return }
+        logoFetchResult = nil
+        logoFetchProgress = (0, targets.count)
+        let fetcher = logoFetcher
+        var fetched = 0, failed = 0
+        await withTaskGroup(of: (Subscription.ID, FormLogo.Found?).self) { group in
+            var pending = targets.makeIterator()
+            func addNext() {
+                guard let target = pending.next() else { return }
+                group.addTask {
+                    // Never through Google on the phone.
+                    let answer = await fetcher.fetchWithDarkVariant(domain: target.domain, allowGoogleFallback: false)
+                    return (target.id, answer.logo.map { FormLogo.Found(domain: target.domain, logo: $0, dark: answer.dark) })
+                }
+            }
+            for _ in 0..<min(4, targets.count) { addNext() }
+            for await (id, found) in group {
+                if let found, await applyLogo(found, to: id) { fetched += 1 } else { failed += 1 }
+                logoFetchProgress = (fetched + failed, targets.count)
+                addNext()
+            }
+        }
+        logoFetchProgress = nil
+        logoFetchResult = Self.words(fetched: fetched, failed: failed)
+    }
+
+    static func words(fetched: Int, failed: Int) -> String {
+        let logos = fetched == 1 ? "1 logo" : "\(fetched) logos"
+        let others = failed == 1 ? "1 subscription" : "\(failed) subscriptions"
+        return failed == 0 ? "Obolo fetched \(logos)." : "Obolo fetched \(logos). It found no logo for \(others)."
     }
 
     /// In a folder of its own, so that its name is the one shown.

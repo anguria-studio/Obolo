@@ -4,7 +4,7 @@ import SwiftUI
 /// Settings, over Home. Every change applies at once.
 struct SettingsSheet: View {
     enum Page: Hashable {
-        case rates, categories, data
+        case rates, categories, data, restore
         case importing(ImportFile)
     }
 
@@ -23,6 +23,7 @@ struct SettingsSheet: View {
                     case .rates: RatesPage(model: model, write: write)
                     case .categories: CategoriesPage(model: model, write: write)
                     case .data: DataPage(model: model, path: $path, notes: $notes)
+                    case .restore: RestorePage(model: model, path: $path, notes: $notes)
                     case .importing(let file): ImportPage(model: model, file: file, path: $path, notes: $notes)
                     }
                 }

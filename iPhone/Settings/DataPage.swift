@@ -41,8 +41,17 @@ struct DataPage: View {
                 SettingsActionRow(title: "Import CSV", detail: "You see every row before it’s added") { picksCSV = true }
                 SettingsActionRow(title: "Export CSV", detail: "One row per subscription", action: export)
             }
-            SettingsSection(title: "Backup", result: lastBackup) {
+            SettingsSection(title: "Backup", result: [notes.backup, lastBackup].compactMap { $0 }.joined(separator: " ").nilIfEmpty) {
                 SettingsActionRow(title: "Back up", detail: "Everything in one file, except logos", action: backUp)
+                SettingsActionRow(title: "Restore", detail: "Replaces everything on this iPhone") {
+                    notes.backup = nil
+                    path.append(.restore)
+                }
+            }
+            SettingsSection(
+                title: "Logos", note: "Obolo looks for each subscription’s icon on its website.", result: model.logoFetchResult
+            ) {
+                logos
             }
         }
         .fileImporter(isPresented: $picksCSV, allowedContentTypes: Self.csvTypes) { read($0) }
@@ -51,6 +60,24 @@ struct DataPage: View {
         } message: {
             Text(verbatim: problem?.text ?? "")
         }
+    }
+
+    private var logos: some View {
+        let missing = model.missingLogoCount, progress = model.logoFetchProgress
+        let detail = progress.map { "Fetching \($0.done) of \($0.total)" }
+            ?? (missing == 0 ? "Every subscription has a logo" : "\(missing) \(missing == 1 ? "subscription" : "subscriptions") without one")
+        return HStack(spacing: 12) {
+            SettingsLines(title: "Fetch missing logos", detail: detail)
+                .accessibilityElement(children: .combine)
+            if progress == nil, missing > 0 {
+                Button { Task { await model.fetchMissingLogos() } } label: { Text(verbatim: "Fetch") }
+                    .buttonStyle(FormPillStyle(height: 30))
+                    .accessibilityLabel(Text(verbatim: "Fetch missing logos"))
+                    .accessibilityIdentifier("logos-fetch")
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 60)
     }
 
     private var lastBackup: String? {
@@ -92,4 +119,8 @@ struct DataPage: View {
     static func words(_ error: any Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

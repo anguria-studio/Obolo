@@ -12,6 +12,7 @@ struct ImportPage: View {
     @State private var preview: ImportPreview?
     @State private var selection: ImportPreviewSelection?
     @State private var createsCategories = true
+    @State private var fetchesLogos = true
     @State private var isImporting = false
     @State private var problem: String?
     @State private var bottomInset: CGFloat = 0
@@ -24,10 +25,11 @@ struct ImportPage: View {
                     counts(preview, selection)
                     FormCard { ForEach(preview.rows) { row($0, selection) } }
                 }
-                if !selection.selectedNewCategories.isEmpty {
-                    FormCard {
+                FormCard {
+                    if !selection.selectedNewCategories.isEmpty {
                         option("Create missing categories", ImportRowFlag.newCategories(selection.selectedNewCategories), $createsCategories)
                     }
+                    option("Fetch logos after import", "From each service’s website", $fetchesLogos)
                 }
                 Text(verbatim: note(preview))
                     .font(PhoneDS.font(.sans, 13))
@@ -195,6 +197,8 @@ struct ImportPage: View {
             do {
                 let result = try await model.importCSV(file.data, selected: selected, createMissingCategories: createsCategories)
                 notes.spreadsheet = result.summary
+                // Not this page's: it is closing.
+                if fetchesLogos { Task { [model] in await model.fetchMissingLogos() } }
                 close()
             } catch {
                 problem = DataPage.words(error)

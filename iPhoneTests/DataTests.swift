@@ -152,4 +152,124 @@ struct DataTests {
         fixture.library.backupWasShared()
         #expect(fixture.library.lastBackup == Self.now)
     }
+
+    // MARK: Restore
+
+    @Test("A backup restores as it was, and what it lacks a rate for is asked for")
+    func restore() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let url = try await fixture.library.backUp()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let before = fixture.library.document
+        _ = try await fixture.library.importCSV(Self.csv, selected: [2, 5], createMissingCategories: true)
+        try await fixture.library.renameCategory(Category.seeded[0].id, to: "Other name")
+        #expect(fixture.library.document != before)
+        try await fixture.library.restore(Data(contentsOf: url))
+        #expect(fixture.library.document == before)
+        #expect(try await fixture.store.load() == before)
+
+        var other = before
+        other.subscriptions[0].currency = "CHF"
+        other.settings.baseCurrency = "EUR"
+        try await fixture.library.restore(DocumentStore.encode(other))
+        await fixture.library.refreshRates()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await fixture.stub.requests.last?.symbols == ["CHF"] && fixture.library.document.rates.hasRate(for: "CHF"))
+    }
+
+    @Test("A file that is not a backup changes nothing")
+    func badBackup() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let before = fixture.library.document, bytes = try Data(contentsOf: fixture.store.url)
+        for text in ["", "{", "[]", "{\"version\":\(StoreDocument.currentVersion + 1)}"] {
+            await #expect(throws: (any Error).self) { try await fixture.library.restore(Data(text.utf8)) }
+        }
+        #expect(fixture.library.document == before && !fixture.library.isBusy && fixture.library.loadError == nil)
+        #expect(try Data(contentsOf: fixture.store.url) == bytes)
+    }
+
+    @Test("A damaged library is moved aside by a restore, and a newer one is not touched")
+    func recovery() async throws {
+        let fixture = try await fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let backup = try DocumentStore.encode(fixture.library.document)
+        let damaged = Data("{ damaged".utf8)
+        try damaged.write(to: fixture.store.url)
+        await fixture.library.load()
+        #expect(fixture.library.loadError != nil)
+        try await fixture.library.restore(backup)
+        #expect(fixture.library.loadError == nil && fixture.library.document.subscriptions.map(\.name) == ["Netflix"])
+        let aside = try FileManager.default.contentsOfDirectory(at: fixture.root, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("obolo.json.corrupt-") }
+        #expect(try aside.count == 1 && Data(contentsOf: aside[0]) == damaged)
+
+        let newer = Data("{\"version\":\(StoreDocument.currentVersion + 1)}".utf8)
+        try newer.write(to: fixture.store.url)
+        await fixture.library.load()
+        await #expect(throws: (any Error).self) { try await fixture.library.restore(backup) }
+        #expect(try Data(contentsOf: fixture.store.url) == newer)
+    }
+
+    // MARK: Logos
+
+    @Test("The words after a pass over the logos are the Mac's")
+    func logoWords() {
+        #expect(PhoneLibrary.words(fetched: 3, failed: 0) == "Obolo fetched 3 logos.")
+        #expect(PhoneLibrary.words(fetched: 1, failed: 1) == "Obolo fetched 1 logo. It found no logo for 1 subscription.")
+        #expect(PhoneLibrary.words(fetched: 0, failed: 2) == "Obolo fetched 0 logos. It found no logo for 2 subscriptions.")
+    }
+
+    /// Never a logo, and never through Google.
+    private actor NoLogos: LogoFetching {
+        private(set) var asked: [String] = []
+        private(set) var usedGoogle = false
+
+        func fetchWithDarkVariant(domain: String, allowGoogleFallback: Bool) async -> (logo: Data?, dark: Data?) {
+            asked.append(domain)
+            usedGoogle = usedGoogle || allowGoogleFallback
+            return (nil, nil)
+        }
+
+        func fetchDarkVersion(domain: String) async -> Data? { nil }
+    }
+
+    @Test("Only a website without a logo is asked, and never an icon chosen by hand")
+    func missingLogos() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = PhoneLogoFiles(directory: root.appending(path: "Icons", directoryHint: .isDirectory))
+        func one(_ name: String, website: String? = nil, icon: Icon = .initial, page: String? = nil) -> Subscription {
+            var result = Subscription(name: name, categoryID: Category.seeded[0].id, price: 1, currency: "EUR", cycle: .monthly)
+            result.website = website
+            result.icon = icon
+            result.manageURL = page.flatMap(URL.init(string:))
+            return result
+        }
+        var kept = one("Kept", website: "kept.com")
+        kept.icon = .image(PhoneLogoFiles.filename(for: kept.id))
+        var lost = one("Lost", website: "lost.com")
+        lost.icon = .image(PhoneLogoFiles.filename(for: lost.id))
+        try FileManager.default.createDirectory(at: files.directory, withIntermediateDirectories: true)
+        try Data("logo".utf8).write(to: files.directory.appending(path: PhoneLogoFiles.filename(for: kept.id)))
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        try await store.save(StoreDocument(
+            subscriptions: [
+                one("Plain", website: "plain.com"), kept, lost, one("None"), one("Page", page: "https://page.com/account"),
+                one("Emoji", website: "emoji.com", icon: .emoji("📱")),
+            ],
+            categories: Category.seeded, rates: RateTable(base: "EUR"), settings: Settings(baseCurrency: "EUR")
+        ))
+        let fetcher = NoLogos()
+        let library = PhoneLibrary(
+            store: store, logos: files, logoFetcher: fetcher, rateService: RatesOffline(), defaults: UserDefaults(suiteName: UUID().uuidString)!
+        ) { Self.now }
+        await library.load()
+        #expect(library.missingLogoCount == 2)
+        await library.fetchMissingLogos()
+        #expect(await Set(fetcher.asked) == ["plain.com", "lost.com"])
+        #expect(await !fetcher.usedGoogle)
+        #expect(library.logoFetchProgress == nil && library.logoFetchResult == "Obolo fetched 0 logos. It found no logo for 2 subscriptions.")
+    }
 }
