@@ -82,6 +82,16 @@ enum SyncWords {
         }
     }
 
+    /// Both prices of a pair, with the cycle too where that differs.
+    static func pair(_ pair: FirstSyncPair, locale: Locale) -> (here: String, there: String, differs: Bool) {
+        let local = pair.local, remote = pair.remote, cycles = local.cycle != remote.cycle
+        func text(_ value: SyncedSubscription) -> String {
+            let price = amount(value.price, value.currency, locale)
+            return cycles ? "\(price) \(period(value.cycle))" : price
+        }
+        return (text(local), text(remote), cycles || local.price != remote.price || local.currency != remote.currency)
+    }
+
     // MARK: Conflicts
 
     /// One value on both sides.

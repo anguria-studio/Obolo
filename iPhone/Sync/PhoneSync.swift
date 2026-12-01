@@ -13,6 +13,8 @@ final class PhoneSync {
     private(set) var isOn = false
     private(set) var status: CloudSyncSnapshot = .disabled
     private(set) var review: FirstSyncReview?
+    /// What a first sync does with the same names on both sides, as picked so far.
+    var choice = FirstSyncChoice()
     /// What went wrong here, rather than in the service.
     private(set) var localError: String?
     /// A batch from iCloud that did not go into the library.
@@ -34,6 +36,10 @@ final class PhoneSync {
     @ObservationIgnored private var session: UUID?
     @ObservationIgnored private var remoteRevision = 0
     @ObservationIgnored private var replaysAfterSave = false
+    /// What the review's two sides come from.
+    @ObservationIgnored private var reviewBase: SyncedDocument?
+    /// Continue, for one review and as it was picked then.
+    @ObservationIgnored private var approved: (review: FirstSyncReview.ID, replacing: Set<Subscription.ID>?)?
     @ObservationIgnored private var hasLoaded = false
     @ObservationIgnored private var isStarting = false
     @ObservationIgnored private let actions = SerialQueue()
@@ -187,7 +193,19 @@ final class PhoneSync {
         guard let session, self.review?.id == review.id else { return }
         isActing = true
         defer { isActing = false }
+        approved = (review.id, choice.replacing(in: FirstSyncMatch.pairs(local: review.local, remote: review.remote)))
         await send(in: session) { await $0.replayRemoteChanges(approving: review.id) }.value
+    }
+
+    /// What a review comes to with what is picked.
+    func preview(_ review: FirstSyncReview) -> SyncMergeResult {
+        guard let library, let base = reviewBase,
+              let replacing = choice.replacing(in: FirstSyncMatch.pairs(local: review.local, remote: review.remote)),
+              let result = try? SyncMerge.merge(
+                  base: base, local: review.local, remote: review.remote, replacing: replacing, today: library.now(), calendar: library.calendar
+              )
+        else { return review.result }
+        return result
     }
 
     func resolve(_ id: SyncRecordID, _ choice: SyncConflictChoice) async {
@@ -232,6 +250,7 @@ final class PhoneSync {
         let session = UUID()
         self.session = session
         remoteRevision = 0
+        choice = FirstSyncChoice()
         status = CloudSyncSnapshot(phase: .preparing)
         let service = service ?? makeService()
         self.service = service
@@ -253,6 +272,8 @@ final class PhoneSync {
     private func endSession() {
         session = nil
         review = nil
+        reviewBase = nil
+        approved = nil
         remoteError = nil
         replaysAfterSave = false
     }
@@ -287,13 +308,23 @@ final class PhoneSync {
                 // Turned off while it waited for its turn.
                 guard self.session == session else { return nil }
                 let local = SyncedDocument(document: latest)
-                guard let result = try? SyncMerge.merge(base: base, local: local, remote: remote, today: today, calendar: calendar) else {
-                    return (nil, .unmergeable)
+                guard var result = try? SyncMerge.merge(base: base, local: local, remote: remote, today: today, calendar: calendar) else {
+                    return (nil, [], .unmergeable)
                 }
                 if let review = firstSync?.requiredReview(for: result, local: local, remote: remote, previous: review) {
-                    return (nil, .review(review))
+                    return (nil, [], .review(review))
                 }
-                return (result.document.applying(to: latest), .merged(result))
+                // Approved: these two sides and no others. The choice is of that review.
+                var logos: [String] = []
+                if firstSync != nil, let review, let approved, approved.review == review.id, let replacing = approved.replacing {
+                    guard let joined = try? SyncMerge.merge(
+                        base: base, local: local, remote: remote, replacing: replacing, today: today, calendar: calendar
+                    ) else { return (nil, [], .unmergeable) }
+                    result = joined
+                    let kept = Set(joined.document.subscriptions.map(\.id))
+                    logos = local.subscriptions.filter { !kept.contains($0.id) }.compactMap(\.icon.imageFilename)
+                }
+                return (result.document.applying(to: latest), logos, .merged(result))
             }
         } catch {
             guard self.session == session else { return nil }
@@ -312,10 +343,13 @@ final class PhoneSync {
             return nil
         case .review(let review):
             self.review = review
+            reviewBase = base
             remoteError = nil
             return nil
         case .merged(let result):
             review = nil
+            reviewBase = nil
+            approved = nil
             remoteError = nil
             replaysAfterSave = false
             return CloudSyncAppliedMerge(result: result, remoteRevision: remoteRevision)
@@ -324,6 +358,19 @@ final class PhoneSync {
 
     /// A merge is in the library, whose saves from here on include it.
     func didMerge() { remoteRevision += 1 }
+}
+
+/// What to do with the same names on both sides.
+struct FirstSyncChoice: Equatable {
+    var usesICloud = true
+    /// The pairs that are not the same thing after all.
+    var kept: Set<FirstSyncPair.ID> = []
+
+    /// The copies here that iCloud's replace; `nil` for the ordinary merge.
+    func replacing(in pairs: [FirstSyncPair]) -> Set<Subscription.ID>? {
+        guard usesICloud, !pairs.isEmpty else { return nil }
+        return Set(pairs.filter { !kept.contains($0.id) }.map(\.local.id))
+    }
 }
 
 /// One after another, in the order they were asked for.

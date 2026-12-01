@@ -32,7 +32,7 @@ final class PhoneLibrary {
     /// Where this phone keeps when it last had an answer that changed no rate: not worth a
     /// write of the library.
     private let defaults: UserDefaults
-    private let now: () -> Date
+    let now: () -> Date
 
     private(set) var ledger: Ledger
     private(set) var isLoaded = false
@@ -761,20 +761,23 @@ final class PhoneLibrary {
     }
 
     /// One merge, in a write of its own: against the newest library, with nothing between.
-    /// `merge` gives the document to write, if any, and what became of it.
+    /// `merge` gives the document to write, if any, the logos that go once it is written, and
+    /// what became of it.
     func mergeForSync<Outcome>(
-        _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (document: StoreDocument?, outcome: Outcome)?
+        _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (document: StoreDocument?, logos: [String], outcome: Outcome)?
     ) async throws -> Outcome? {
         while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
         isMerging = true
         defer { isMerging = false }
         let latest = try await beginWrite()
         defer { isBusy = false }
-        guard let (next, outcome) = merge(latest, now(), calendar) else { return nil }
+        guard let (next, gone, outcome) = merge(latest, now(), calendar) else { return nil }
         guard let next else { return outcome }
         if next != latest { try await store.save(next) }
         sync?.didMerge()
         apply(next)
+        let named = Set(next.subscriptions.compactMap(\.icon.imageFilename))
+        for filename in gone where !named.contains(filename) { logos.delete(filename) }
         refreshRatesForNewCurrencies()
         return outcome
     }

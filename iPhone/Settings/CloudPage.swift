@@ -11,6 +11,7 @@ struct CloudPage: View {
     @State private var asksAccount = false
     /// The review that is open: the one that was read, whatever comes meanwhile.
     @State private var shown: FirstSyncReview?
+    @State private var showsReview = false
     @Environment(\.locale) private var locale
 
     /// On, or a start that failed and has something to say.
@@ -58,11 +59,20 @@ struct CloudPage: View {
         } message: {
             Text("Obolo makes a new local backup and checks this iCloud account. If both libraries have subscriptions, you can review the changes before syncing.")
         }
-        .sheet(item: $shown) { CloudReviewSheet(sync: sync, review: $0) { shown = $0 } }
+        // One sheet, whichever review it shows.
+        .sheet(isPresented: $showsReview) {
+            if let shown { CloudReviewSheet(sync: sync, review: shown, onShow: show) }
+        }
         // It opens by itself once, and goes with what it is about.
         .onChange(of: sync.review?.id) { old, new in
-            if new == nil { shown = nil } else if old == nil { shown = sync.review }
+            if new == nil { show(nil) } else if old == nil { show(sync.review) }
         }
+    }
+
+    private func show(_ review: FirstSyncReview?) {
+        // What goes keeps its words while it does.
+        if let review { shown = review }
+        showsReview = review != nil
     }
 
     // MARK: On
@@ -160,7 +170,7 @@ struct CloudPage: View {
 
     private func firstSync(_ review: FirstSyncReview) -> some View {
         SettingsSection {
-            row("First sync", "Review the changes to this iPhone and iCloud", button: "Review") { shown = review }
+            row("First sync", "Review the changes to this iPhone and iCloud", button: "Review") { show(review) }
         }
     }
 
