@@ -4,8 +4,50 @@ import AppAuthCore
 import OboloCore
 import Testing
 
+private final class GmailFixtureRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    private var released = Set<String>()
+
+    func record(_ id: String) -> Int {
+        lock.withLock {
+            counts[id, default: 0] += 1
+            return counts[id, default: 0]
+        }
+    }
+
+    func count(_ id: String) -> Int { lock.withLock { counts[id, default: 0] } }
+    func reset(_ id: String) {
+        lock.withLock {
+            counts[id] = 0
+            _ = released.remove(id)
+        }
+    }
+    func release(_ id: String) { lock.withLock { _ = released.insert(id) } }
+    func isReleased(_ id: String) -> Bool { lock.withLock { released.contains(id) } }
+}
+
+private actor GmailFixtureTrace {
+    private(set) var refreshes: [Bool] = []
+    private(set) var delays: [Int] = []
+
+    func token(forceRefresh: Bool) -> String {
+        refreshes.append(forceRefresh)
+        return forceRefresh ? "fixture-refreshed" : "fixture"
+    }
+
+    func wait(seconds: Int) { delays.append(seconds) }
+}
+
 // Every request made by these tests is answered in-process, including profile and message lookups.
 private final class FixtureGmail: URLProtocol, @unchecked Sendable {
+    static let requests = GmailFixtureRequests()
+    static let userQuota = #"{"error":{"code":403,"message":"Too many requests","errors":[{"domain":"usageLimits","reason":"userRateLimitExceeded"}]}}"#
+    static let apiQuota = #"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"googleapis.com","reason":"RATE_LIMIT_EXCEEDED"}]}}"#
+    static let scopeDenied = #"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT","domain":"googleapis.com"}]}}"#
+    static let dailyQuota = #"{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"dailyLimitExceeded"}]}}"#
+    private static let recoveredMessage = #"{"internalDate":"1700000000000","payload":{"mimeType":"text/plain","headers":[{"name":"Subject","value":"Recovered"}]}}"#
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -14,9 +56,40 @@ private final class FixtureGmail: URLProtocol, @unchecked Sendable {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let token = query.first { $0.name == "pageToken" }?.value
         let search = query.first { $0.name == "q" }?.value ?? ""
+        let id = url.lastPathComponent
+        let attempt = Self.requests.record(id)
+        let authorization = request.value(forHTTPHeaderField: "Authorization")
+        let isResumeFixture = authorization == "Bearer fixture-resume"
         var status = 200
+        var headers: [String: String]?
         let fixture: String
-        switch (url.lastPathComponent, token) {
+        switch (id, token) {
+        case ("quotaSequence", _) where attempt == 1:
+            status = 403
+            headers = ["Retry-After": "2"]
+            fixture = Self.userQuota
+        case ("quotaSequence", _) where attempt == 2:
+            status = 429
+            headers = ["Retry-After": "4"]
+            fixture = Self.apiQuota
+        case ("quotaSequence", _): fixture = Self.recoveredMessage
+        case ("staleGmailToken", _) where authorization == "Bearer fixture-refreshed":
+            fixture = Self.recoveredMessage
+        case ("staleGmailToken", _), ("rejectedGmailToken", _):
+            status = 401
+            fixture = #"{"error":{"code":401,"errors":[{"reason":"authError"}]}}"#
+        case ("scopeDenied", _): status = 403; fixture = Self.scopeDenied
+        case ("dailyQuota", _): status = 403; fixture = Self.dailyQuota
+        case ("messages", nil) where isResumeFixture && search.contains("from:googleplay-noreply@google.com"):
+            fixture = #"{"messages":[{"id":"resumeFirst"},{"id":"resumeSecond"}]}"#
+        case ("messages", _) where isResumeFixture:
+            fixture = #"{"messages":[]}"#
+        case ("resumeSecond", _) where !Self.requests.isReleased(id):
+            status = 403
+            fixture = Self.userQuota
+        case ("resumeFirst", _), ("resumeSecond", _):
+            fixture = #"{"internalDate":"1784462400000","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"Google Play <googleplay-noreply@google.com>"},{"name":"Subject","value":"Receipt"}]}}"#
+
         case ("profile", _): fixture = #"{"emailAddress":"tester@example.test"}"#
         case ("messages", nil) where search.contains("from:googleplay-noreply@google.com"):
             fixture = #"{"messages":[{"id":"playcancel"},{"id":"playpaid"},{"id":"playreminder"}]}"#
@@ -116,9 +189,9 @@ private final class FixtureGmail: URLProtocol, @unchecked Sendable {
         case ("forbidden", _): status = 403; fixture = "{}"
         default: status = 404; fixture = "{}"
         }
-        if request.value(forHTTPHeaderField: "Authorization") != "Bearer fixture" { status = 401 }
+        if !isResumeFixture && authorization != "Bearer fixture" && authorization != "Bearer fixture-refreshed" { status = 401 }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status,
-            httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            httpVersion: nil, headerFields: headers)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(fixture.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -141,10 +214,106 @@ struct GmailTests {
         #expect(MailSourceLink.appleMail(messageID: "123", discoveredID: "") == nil)
     }
 
-    private func reader() -> GmailReader {
+    private func reader(token: @escaping @Sendable (Bool) async throws -> String = { _ in "fixture" }) -> GmailReader {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureGmail.self]
-        return GmailReader(session: URLSession(configuration: configuration)) { "fixture" }
+        return GmailReader(session: URLSession(configuration: configuration), token: token)
+    }
+
+    @Test func gmailDistinguishesQuotaFromInsufficientOAuthScope() {
+        let userLimit = GmailAPIError(status: 403, data: Data(FixtureGmail.userQuota.utf8))
+        #expect(userLimit.isRateLimited && userLimit.canRetryLater && !userLimit.needsReconnect)
+        #expect(userLimit.diagnosticReason == "userRateLimitExceeded")
+
+        let apiLimit = GmailAPIError(status: 429, data: Data(FixtureGmail.apiQuota.utf8))
+        #expect(apiLimit.isRateLimited && apiLimit.canRetryLater && !apiLimit.needsReconnect)
+        #expect(apiLimit.diagnosticReason == "rateLimitExceeded")
+
+        let denied = GmailAPIError(status: 403, data: Data(FixtureGmail.scopeDenied.utf8))
+        #expect(!denied.isRateLimited && !denied.canRetryLater && denied.needsReconnect)
+        #expect(denied.diagnosticReason == "insufficientPermissions")
+
+        let daily = GmailAPIError(status: 403, data: Data(FixtureGmail.dailyQuota.utf8))
+        #expect(!daily.isRateLimited && daily.canRetryLater && !daily.needsReconnect)
+        #expect(daily.diagnosticReason == "dailyLimitExceeded")
+    }
+
+    @Test func gmailRetriesUserQuotaAndHTTP429BeforeSucceeding() async throws {
+        let id = "quotaSequence"
+        FixtureGmail.requests.reset(id)
+        let trace = GmailFixtureTrace()
+        var gmail = reader { await trace.token(forceRefresh: $0) }
+        gmail.sleepForRetry = { await trace.wait(seconds: $0) }
+        let (message, _) = try await gmail.message(id)
+        #expect(message.subject == "Recovered")
+        #expect(FixtureGmail.requests.count(id) == 3)
+        #expect(await trace.delays == [2, 4])
+        #expect(await trace.refreshes.allSatisfy { !$0 })
+    }
+
+    @Test(arguments: ["scopeDenied", "dailyQuota"]) func gmailDoesNotAutomaticallyRetryTerminalHTTP403(id: String) async throws {
+        FixtureGmail.requests.reset(id)
+        let trace = GmailFixtureTrace()
+        var gmail = reader { await trace.token(forceRefresh: $0) }
+        gmail.sleepForRetry = { await trace.wait(seconds: $0) }
+        do {
+            _ = try await gmail.message(id)
+            Issue.record("Expected a terminal Gmail 403")
+        } catch let error as GmailAPIError {
+            #expect(error.status == 403)
+            #expect(error.needsReconnect == (id == "scopeDenied"))
+            #expect(error.canRetryLater == (id == "dailyQuota"))
+        }
+        #expect(FixtureGmail.requests.count(id) == 1)
+        #expect(await trace.delays.isEmpty)
+        #expect(await trace.refreshes == [false])
+    }
+
+    @Test func gmailForcesTokenRefreshOnlyOnceOnHTTP401() async throws {
+        let trace = GmailFixtureTrace()
+        var gmail = reader { await trace.token(forceRefresh: $0) }
+        gmail.sleepForRetry = { await trace.wait(seconds: $0) }
+        let (message, _) = try await gmail.message("staleGmailToken")
+        #expect(message.subject == "Recovered")
+        #expect(await trace.refreshes == [false, true])
+
+        let rejectedTrace = GmailFixtureTrace()
+        let rejected = reader { await rejectedTrace.token(forceRefresh: $0) }
+        do {
+            _ = try await rejected.message("rejectedGmailToken")
+            Issue.record("Expected Gmail to reject both token attempts")
+        } catch let error as GmailAPIError {
+            #expect(error.status == 401 && error.needsReconnect)
+        }
+        #expect(await rejectedTrace.refreshes == [false, true])
+        #expect(await trace.delays.isEmpty)
+    }
+
+    @Test @MainActor func gmailResumeStartsWithTheFirstUnfinishedMessage() async throws {
+        let first = "resumeFirst"
+        let second = "resumeSecond"
+        FixtureGmail.requests.reset(first)
+        FixtureGmail.requests.reset(second)
+        let finder = MailFinder()
+        let window = MailScanWindow(now: Date(timeIntervalSince1970: 1_796_126_400), calendar: Calendar(identifier: .gregorian))
+        var gmail = reader { _ in "fixture-resume" }
+        gmail.sleepForRetry = { _ in }
+        do {
+            try await finder.scanGmail(gmail, window: window)
+            Issue.record("Expected a transient Gmail quota failure")
+        } catch let error as GmailAPIError {
+            #expect(error.isRateLimited && !error.needsReconnect)
+        }
+        #expect(finder.total == 2 && finder.checked == 1 && finder.skipped == 0)
+        #expect(FixtureGmail.requests.count(first) == 1)
+        let quotaAttempts = FixtureGmail.requests.count(second)
+        #expect(quotaAttempts > 1)
+
+        FixtureGmail.requests.release(second)
+        try await finder.scanGmail(gmail, window: window, resuming: true)
+        #expect(finder.total == 2 && finder.checked == 2 && finder.skipped == 0)
+        #expect(FixtureGmail.requests.count(first) == 1)
+        #expect(FixtureGmail.requests.count(second) == quotaAttempts + 1)
     }
 
     @Test @MainActor func desktopFlowUsesFreshPKCEAndLoopbackWithOnlyReadScope() throws {

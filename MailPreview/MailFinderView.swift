@@ -89,6 +89,10 @@ struct MailFinderView: View {
                         ProgressView().controlSize(.small)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(finder.detail)
+                            if let seconds = finder.gmailCooldown {
+                                Text("Retrying Gmail in \(seconds) s…")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             if !finder.suggestions.isEmpty {
                                 Text("Older receipts may add price changes. Reopen a review after the scan to include them.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -104,12 +108,20 @@ struct MailFinderView: View {
                                 Text(finder.scanSummary)
                                 if finder.gmailAddress != nil { searchExplanation }
                             } else {
-                                Text(finder.phase == .stopped ? "Scan stopped" : "Scan incomplete").font(.headline)
+                                Text(finder.phase == .stopped ? "Scan stopped" :
+                                     finder.gmailCanResume ? "Scan paused" : "Scan incomplete").font(.headline)
                                 if finder.total > 0 { Text("\(finder.checked) of \(finder.total) billing messages processed") }
                             }
                         }
                         Spacer()
-                        Button("New scan") { finder.newScan() }
+                        if finder.gmailNeedsReconnect {
+                            Button("Reconnect Gmail") { finder.connectGmail() }
+                        } else {
+                            if finder.gmailCanResume {
+                                Button("Resume scan") { finder.resumeGmail() }
+                            }
+                            Button("New scan") { finder.newScan() }
+                        }
                     }
                 }
                 if finder.skipped > 0 {

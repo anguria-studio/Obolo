@@ -75,14 +75,23 @@ final class GmailAuthorization {
             responseType: OIDResponseTypeCode, additionalParameters: ["access_type": "offline", "prompt": "select_account consent"])
     }
 
-    func accessToken() async throws -> String {
-        guard let authState else { throw FinderError("Reconnect Gmail to continue.") }
+    func accessToken(forceRefresh: Bool) async throws -> String {
+        guard let authState else { throw GmailAPIError(status: 401, data: Data()) }
+        if forceRefresh { authState.setNeedsTokenRefresh() }
         return try await withCheckedThrowingContinuation { continuation in
-            authState.performAction { accessToken, _, _ in
+            authState.performAction { accessToken, _, error in
                 if let accessToken {
                     continuation.resume(returning: accessToken)
                 } else {
-                    continuation.resume(throwing: FinderError("The Gmail session expired. Reconnect Gmail to continue."))
+                    let failure = error as NSError?
+                    let underlying = failure?.userInfo[NSUnderlyingErrorKey] as? NSError
+                    if let network = [failure, underlying].compactMap({ $0 }).first(where: { $0.domain == NSURLErrorDomain }) {
+                        continuation.resume(throwing: URLError(URLError.Code(rawValue: network.code)))
+                    } else if let server = [failure, underlying].compactMap({ $0 }).first(where: { $0.domain == OIDHTTPErrorDomain && (500...599).contains($0.code) }) {
+                        continuation.resume(throwing: GmailAPIError(status: server.code, data: Data()))
+                    } else {
+                        continuation.resume(throwing: GmailAPIError(status: 401, data: Data()))
+                    }
                 }
             }
         }

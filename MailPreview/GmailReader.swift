@@ -1,26 +1,90 @@
 import Foundation
 import CoreFoundation
+import OSLog
 
 struct GmailAPIError: LocalizedError {
     let status: Int
+    let diagnosticReason: String
+
+    init(status: Int, data: Data) {
+        self.status = status
+        struct Envelope: Decodable {
+            struct Entry: Decodable {
+                struct Detail: Decodable {
+                    var reason: String?
+                    var metadata: [String: String]?
+                }
+                var errors: [Detail]?
+                var details: [Detail]?
+            }
+            var error: Entry?
+        }
+        let error = try? JSONDecoder().decode(Envelope.self, from: data).error
+        let details = (error?.errors ?? []) + (error?.details ?? [])
+        // Log only known machine-readable reasons. Google's free text can contain
+        // project, account and resource identifiers.
+        let reasons = Set(details.compactMap(\.reason).map { $0.replacingOccurrences(of: "_", with: "").lowercased() })
+        let dailyQuota = details.contains {
+            $0.metadata?["quota_limit"]?.localizedCaseInsensitiveContains("perday") == true
+        }
+        if dailyQuota || reasons.contains("dailylimitexceeded") { diagnosticReason = "dailyLimitExceeded" }
+        else if !reasons.isDisjoint(with: ["insufficientpermissions", "accesstokenscopeinsufficient"]) { diagnosticReason = "insufficientPermissions" }
+        else if reasons.contains("domainpolicy") { diagnosticReason = "domainPolicy" }
+        else if !reasons.isDisjoint(with: ["accessnotconfigured", "servicedisabled"]) { diagnosticReason = "serviceDisabled" }
+        else if reasons.contains("userratelimitexceeded") { diagnosticReason = "userRateLimitExceeded" }
+        else if reasons.contains("ratelimitexceeded") { diagnosticReason = "rateLimitExceeded" }
+        else if reasons.contains("quotaexceeded") { diagnosticReason = "quotaExceeded" }
+        else if reasons.contains("autherror") { diagnosticReason = "authError" }
+        else if reasons.contains("forbidden") { diagnosticReason = "forbidden" }
+        else { diagnosticReason = "unspecified" }
+    }
+
+    var needsReconnect: Bool { status == 401 || (status == 403 && diagnosticReason == "insufficientPermissions") }
+
+    var isRateLimited: Bool {
+        guard diagnosticReason != "dailyLimitExceeded" else { return false }
+        return status == 429 || (status == 403 && ["rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"].contains(diagnosticReason))
+    }
+
+    var canRetryLater: Bool { isRateLimited || diagnosticReason == "dailyLimitExceeded" || (500...599).contains(status) }
 
     var errorDescription: String? {
-        switch status {
-        case 401, 403: "Google didn’t allow Gmail access. Reconnect Gmail and grant read-only access."
-        case 404: "This message is no longer available in Gmail."
-        case 429: "Gmail’s request limit was reached. Try another scan in a few minutes."
-        case 500...599: "Gmail is temporarily unavailable. Try another scan in a few minutes."
-        default: "Gmail returned an error (HTTP \(status))."
+        if needsReconnect { return "Reconnect Gmail and grant read-only access to continue." }
+        if isRateLimited { return "Gmail is limiting requests. Resume the scan in a few minutes." }
+        switch (status, diagnosticReason) {
+        case (_, "dailyLimitExceeded"): return "Obolo reached Google’s daily Gmail quota. Resume after the quota resets."
+        case (403, "domainPolicy"): return "This Google account’s organization blocks Gmail access for Obolo."
+        case (403, "serviceDisabled"): return "The Gmail API is disabled for Obolo’s Google Cloud project."
+        case (403, _): return "Google refused this Gmail request (HTTP 403, \(diagnosticReason))."
+        case (404, _): return "This message is no longer available in Gmail."
+        case (500...599, _): return "Gmail is temporarily unavailable. Resume the scan in a few minutes."
+        default: return "Gmail returned an error (HTTP \(status))."
         }
     }
 }
 
+// Full message reads cost 60 units, attachments 20 and list requests 5. Space
+// starts with a little headroom under the per-user budget of 6,000 units/minute.
+private actor GmailRequestPacer {
+    private var nextStart = ContinuousClock.now
+
+    func wait(units: Int) async throws {
+        let start = max(nextStart, ContinuousClock.now)
+        nextStart = start.advanced(by: .milliseconds(units * 11))
+        try await ContinuousClock().sleep(until: start)
+    }
+}
+
 struct GmailReader: Sendable {
-    let token: @Sendable () async throws -> String
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "GmailAPI")
+    private let pacer = GmailRequestPacer()
+    let token: @Sendable (Bool) async throws -> String
     let session: URLSession
+    var onRetry: @Sendable (Int) async -> Void = { _ in }
+    var sleepForRetry: @Sendable (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
 
     init(session: URLSession = URLSession(configuration: .ephemeral),
-         token: @escaping @Sendable () async throws -> String) {
+         token: @escaping @Sendable (Bool) async throws -> String) {
         self.token = token
         self.session = session
     }
@@ -210,22 +274,58 @@ struct GmailReader: Sendable {
             url.append(path: segment)
         }
         url.append(queryItems: query.map { URLQueryItem(name: $0.key, value: $0.value) })
-        for attempt in 0...2 {
+        let operation: String
+        let units: Int
+        if path.contains("attachments") {
+            (operation, units) = ("attachments.get", 20)
+        } else if path.count == 2 {
+            (operation, units) = ("messages.get", 60)
+        } else if path.first == "messages" {
+            (operation, units) = ("messages.list", 5)
+        } else {
+            (operation, units) = ("profile", 1)
+        }
+
+        var retries = 0
+        var attemptedRefresh = false
+        var forceRefresh = false
+        while true {
             try Task.checkCancellation()
+            try await pacer.wait(units: units)
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-            request.setValue("Bearer " + (try await token()), forHTTPHeaderField: "Authorization")
+            request.setValue("Bearer " + (try await token(forceRefresh)), forHTTPHeaderField: "Authorization")
+            forceRefresh = false
             let (data, response) = try await session.data(for: request)
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 0
             if (200..<300).contains(status) { return try JSONDecoder().decode(T.self, from: data) }
-            if (status == 429 || (500...599).contains(status)), attempt < 2 {
-                let delay = Int(http?.value(forHTTPHeaderField: "Retry-After") ?? "") ?? (1 << attempt)
-                guard delay <= 30 else { throw GmailAPIError(status: status) }
-                try await Task.sleep(for: .seconds(max(1, delay)))
+            let failure = GmailAPIError(status: status, data: data)
+            Self.log.notice("Gmail \(operation, privacy: .public) returned HTTP \(status), reason \(failure.diagnosticReason, privacy: .public).")
+            if status == 401 && !attemptedRefresh {
+                attemptedRefresh = true
+                forceRefresh = true
                 continue
             }
-            throw GmailAPIError(status: status)
+            guard (failure.isRateLimited || (500...599).contains(status)), retries < 7 else { throw failure }
+            let serverDelay = Self.retryDelay(http?.value(forHTTPHeaderField: "Retry-After"))
+            guard serverDelay <= 120 else { throw failure }
+            let seconds = max(serverDelay, (1 << retries) + Int.random(in: 0...1))
+            retries += 1
+            await onRetry(seconds)
+            try await sleepForRetry(seconds)
+            try Task.checkCancellation()
+            await onRetry(0)
         }
-        throw FinderError("Gmail couldn’t finish the request.")
+    }
+
+    private static func retryDelay(_ header: String?) -> Int {
+        guard let header else { return 0 }
+        if let seconds = Int(header) { return max(0, seconds) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .gmt
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let date = formatter.date(from: header) else { return 0 }
+        return max(0, Int(ceil(date.timeIntervalSinceNow)))
     }
 }

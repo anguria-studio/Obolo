@@ -23,6 +23,9 @@ final class MailFinder {
     var checked = 0
     var total = 0
     var skipped = 0
+    private(set) var gmailCooldown: Int?
+    private(set) var gmailNeedsReconnect = false
+    private(set) var gmailCanResume = false
     private(set) var skipReasons: [String: Int] = [:]
     @ObservationIgnored private var findings: [MailFinding] = []
     @ObservationIgnored private var providerFindings: [MailFinding] = []
@@ -38,6 +41,27 @@ final class MailFinder {
     private(set) var suggestions: [MailProductHistory] = []
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var gmailProgress: GmailProgress?
+
+    @MainActor private final class GmailProgress {
+        let account: String?
+        let window: MailScanWindow
+        let scopes: [(DateInterval, GmailReader.SearchScope)]
+        var scopeIndex = 0
+        var seen = Set<String>()
+        var pageToken: String?
+        var usedTokens = Set<String>()
+        var pending: [String]?
+        var nextPageToken: String?
+        var messageIndex = 0
+
+        init(account: String?, window: MailScanWindow) {
+            self.account = account
+            self.window = window
+            scopes = [(window.playHistory, .googlePlay), (window.extendedHistory, .payPal),
+                      (window.extendedHistory, .membershipDocuments)] + window.months.map { ($0, .billing) }
+        }
+    }
 
     var scanSummary: String {
         let subjects = subjectCount == 1 ? "subject" : "subjects"
@@ -56,7 +80,9 @@ final class MailFinder {
     func connectGmail() {
         disconnect()
         phase = .authorizingGmail
-        let gmail = GmailReader { [authorization] in try await authorization.accessToken() }
+        let gmail = GmailReader { [authorization] forceRefresh in
+            try await authorization.accessToken(forceRefresh: forceRefresh)
+        }
         work = Task {
             do {
                 try await authorization.connect()
@@ -75,6 +101,9 @@ final class MailFinder {
     }
 
     func newScan() {
+        cancel()
+        clearGmailProgress()
+        clearResults()
         error = nil
         if gmailAddress != nil { phase = .gmailReady } else { disconnect() }
     }
@@ -138,37 +167,48 @@ final class MailFinder {
     func scan() {
         guard phase == .gmailReady || (phase == .choose && selectedID != nil && !checkingFolders && !mailboxes.isEmpty) else { return }
         cancel()
+        clearGmailProgress()
         error = nil
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let window = MailScanWindow(now: Date(), calendar: calendar)
-        findings = []
-        providerFindings = []
-        providerSuggestions = []
-        providerChanged = false
-        playDiscoveryComplete = false
+        clearResults()
         scanDate = window.end
         generalSearchStart = window.start
-        suggestions = []
-        subjectCount = 0
         dateRange = window.label
-        if gmail != nil { dateRange = "Google Play · 26 months   |   PayPal and Basic-Fit · 4 years   |   General mail · 13 months" }
-        checked = 0
-        total = 0
-        skipped = 0
-        skipReasons = [:]
-        phase = .scanning
+        if gmail != nil {
+            dateRange = "Google Play · 26 months   |   PayPal and Basic-Fit · 4 years   |   General mail · 13 months"
+            gmailProgress = GmailProgress(account: gmailAddress, window: window)
+        }
         detail = "Checking billing subjects…"
         Self.log.notice("Scan started. Range: \(Int(window.start.timeIntervalSince1970)) through \(Int(window.end.timeIntervalSince1970)).")
+        startScan(window: window)
+    }
+
+    func resumeGmail() {
+        guard gmailCanResume, let progress = gmailProgress, progress.account == gmailAddress, gmail != nil else { return }
+        startScan(window: progress.window, resuming: true, after: work)
+    }
+
+    private func startScan(window: MailScanWindow, resuming: Bool = false, after previous: Task<Void, Never>? = nil) {
+        error = nil
+        gmailCanResume = false
+        gmailNeedsReconnect = false
+        gmailCooldown = nil
+        phase = .scanning
+        if resuming { detail = "Resuming Gmail scan…" }
         let started = ContinuousClock.now
         work = Task {
             do {
+                await previous?.value
+                try Task.checkCancellation()
                 if let gmail {
-                    try await scanGmail(gmail, window: window)
+                    try await scanGmail(gmail, window: window, resuming: true)
                 } else if let id = selectedID {
                     try await scanMail(id, window: window)
                 }
                 try Task.checkCancellation()
+                clearGmailProgress()
                 phase = .finished
                 let elapsed = started.duration(to: .now).components.seconds
                 let priced = suggestions.filter { $0.prefill.price != nil }.count
@@ -176,11 +216,42 @@ final class MailFinder {
                 Self.log.notice("Scan complete. Matches: \(self.total). Analyzed: \(self.checked - self.skipped). Failed: \(self.skipped). Suggestions: \(self.suggestions.count). Elapsed seconds: \(elapsed).")
             } catch {
                 guard !Task.isCancelled else { return }
+                gmailCooldown = nil
+                if let failure = error as? GmailAPIError {
+                    gmailNeedsReconnect = failure.needsReconnect
+                    gmailCanResume = gmailProgress != nil && failure.canRetryLater && !failure.needsReconnect
+                    Self.log.error("Gmail scan paused. HTTP \(failure.status). Reason: \(failure.diagnosticReason, privacy: .public).")
+                } else if error is URLError {
+                    gmailCanResume = gmailProgress != nil
+                }
                 Self.log.error("Scan incomplete. Messages processed: \(self.checked).")
                 self.error = error.localizedDescription
                 phase = .incomplete
             }
         }
+    }
+
+    private func clearGmailProgress() {
+        gmailProgress = nil
+        gmailCooldown = nil
+        gmailCanResume = false
+        gmailNeedsReconnect = false
+    }
+
+    private func clearResults() {
+        findings = []
+        providerFindings = []
+        providerSuggestions = []
+        providerChanged = false
+        playDiscoveryComplete = false
+        suggestions = []
+        generalSearchStart = nil
+        dateRange = ""
+        subjectCount = 0
+        checked = 0
+        total = 0
+        skipped = 0
+        skipReasons = [:]
     }
 
     private func scanMail(_ id: String, window: MailScanWindow) async throws {
@@ -213,71 +284,118 @@ final class MailFinder {
         finishPlayDiscovery()
     }
 
-    func scanGmail(_ reader: GmailReader, window: MailScanWindow) async throws {
-        let account = gmailAddress
+    func scanGmail(_ reader: GmailReader, window: MailScanWindow, resuming: Bool = false) async throws {
+        let progress: GmailProgress
+        if resuming {
+            guard let saved = gmailProgress, saved.account == gmailAddress else {
+                throw FinderError("There is no Gmail scan to resume for this account.")
+            }
+            progress = saved
+        } else {
+            progress = GmailProgress(account: gmailAddress, window: window)
+            gmailProgress = progress
+        }
+        let window = progress.window
         scanDate = window.end
         generalSearchStart = window.start
-        var seen = Set<String>()
-        let scopes: [(DateInterval, GmailReader.SearchScope)] = [
-            (window.playHistory, .googlePlay), (window.extendedHistory, .payPal), (window.extendedHistory, .membershipDocuments)
-        ] + window.months.map { ($0, .billing) }
-        defer { publishProviderChanges() }
-        for (period, scope) in scopes {
+        var reader = reader
+        reader.onRetry = { [weak self, weak progress] seconds in
+            await MainActor.run {
+                guard !Task.isCancelled, let self, let progress,
+                      self.gmailProgress === progress, self.phase == .scanning else { return }
+                self.gmailCooldown = seconds > 0 ? seconds : nil
+            }
+        }
+        defer {
+            if gmailProgress === progress {
+                gmailCooldown = nil
+                publishProviderChanges()
+            }
+        }
+        while progress.scopeIndex < progress.scopes.count {
+            try Task.checkCancellation()
+            let (period, scope) = progress.scopes[progress.scopeIndex]
             let month = switch scope {
             case .googlePlay: "Google Play subscriptions"
             case .payPal: "PayPal history"
             case .membershipDocuments: "Basic-Fit membership documents"
             case .billing: period.start.formatted(.dateTime.month(.wide).year())
             }
-            var pageToken: String?
-            var usedTokens = Set<String>()
-            repeat {
-                try Task.checkCancellation()
+
+            if progress.pending == nil {
                 detail = "Searching Gmail · \(month)…"
-                let page = try await reader.page(in: period, scope: scope, token: pageToken)
+                let page = try await reader.page(in: period, scope: scope, token: progress.pageToken)
                 try Task.checkCancellation()
-                let matches = (page.messages ?? []).filter { seen.insert($0.id).inserted }
-                total += matches.count
+                let ids = (page.messages ?? []).compactMap { progress.seen.insert($0.id).inserted ? $0.id : nil }
+                progress.pending = ids
+                progress.nextPageToken = page.nextPageToken
+                progress.messageIndex = 0
+                total += ids.count
                 Self.log.notice("Gmail search page. Cumulative billing matches: \(self.total).")
-                for match in matches {
+            }
+
+            if let ids = progress.pending {
+                while progress.messageIndex < ids.count {
                     try Task.checkCancellation()
+                    let id = ids[progress.messageIndex]
                     detail = "Reading Gmail message \(checked + 1) of \(total) found · \(month)…"
-                    do {
-                        let (message, date) = try await reader.message(match.id)
-                        try Task.checkCancellation()
-                        if (scope == .googlePlay && !PlayReceipt.isPlaySender(message.sender)) ||
-                           (scope == .payPal && !PayPalReceipt.isPayPalSender(message.sender)) ||
-                           (scope == .membershipDocuments && !MailReader.isBasicFitSender(message.sender)) {
-                            seen.remove(match.id)
-                            total -= 1
-                            continue
-                        }
-                        if date >= period.start && date < period.end && date <= window.end {
-                            detail = "Analyzing message \(checked + 1) on this Mac · \(month)…"
-                            do {
-                                let sourceURL = MailSourceLink.gmail(messageID: match.id, account: account)
-                                try await collect(message, date: date, messageID: match.id, sourceURL: sourceURL)
-                            } catch {
-                                try Task.checkCancellation()
-                                recordSkip(error)
-                            }
-                        } else {
-                            total -= 1
-                            continue
-                        }
-                    } catch let failure as GmailAPIError where failure.status == 404 {
-                        recordSkip(failure)
-                    }
-                    checked += 1
+                    let included = try await processGmailMessage(id, from: reader, period: period, scope: scope, month: month,
+                                                                progress: progress)
+                    // Commit the request once. A stop can occur as the actor returns from
+                    // collection. Resume waits for that task before reusing its cursor.
+                    guard gmailProgress === progress else { return }
+                    progress.messageIndex += 1
+                    if included { checked += 1 } else { total -= 1 }
                 }
-                publishProviderChanges()
-                pageToken = page.nextPageToken
-                if let pageToken, !usedTokens.insert(pageToken).inserted {
+            }
+
+            publishProviderChanges()
+            if let token = progress.nextPageToken {
+                guard progress.usedTokens.insert(token).inserted else {
                     throw FinderError("Gmail repeated a page of results. Start a new scan to retry.")
                 }
-            } while pageToken != nil
-            if scope == .googlePlay { finishPlayDiscovery() }
+                progress.pageToken = token
+            } else {
+                if scope == .googlePlay { finishPlayDiscovery() }
+                progress.scopeIndex += 1
+                progress.pageToken = nil
+                progress.usedTokens.removeAll()
+            }
+            progress.pending = nil
+            progress.nextPageToken = nil
         }
+    }
+
+    private func processGmailMessage(
+        _ id: String, from reader: GmailReader, period: DateInterval, scope: GmailReader.SearchScope,
+        month: String, progress: GmailProgress
+    ) async throws -> Bool {
+        let message: BillingMessage
+        let date: Date
+        do {
+            (message, date) = try await reader.message(id)
+        } catch let failure as GmailAPIError where failure.status == 404 {
+            try Task.checkCancellation()
+            recordSkip(failure)
+            return true
+        }
+        try Task.checkCancellation()
+        if (scope == .googlePlay && !PlayReceipt.isPlaySender(message.sender)) ||
+            (scope == .payPal && !PayPalReceipt.isPayPalSender(message.sender)) ||
+            (scope == .membershipDocuments && !MailReader.isBasicFitSender(message.sender)) {
+            progress.seen.remove(id)
+            return false
+        }
+        guard date >= period.start, date < period.end, date <= progress.window.end else { return false }
+        detail = "Analyzing message \(checked + 1) on this Mac · \(month)…"
+        do {
+            let sourceURL = MailSourceLink.gmail(messageID: id, account: progress.account)
+            try await collect(message, date: date, messageID: id, sourceURL: sourceURL)
+        } catch {
+            try Task.checkCancellation()
+            recordSkip(error)
+        }
+        return true
     }
 
     private func recordSkip(_ error: Error) {
@@ -408,17 +526,23 @@ final class MailFinder {
     func cancel() {
         work?.cancel()
         publishProviderChanges()
-        work = nil
         if phase == .scanning {
+            gmailCooldown = nil
+            gmailCanResume = gmailProgress != nil
             phase = .stopped
             Self.log.notice("Scan stopped. Processed: \(self.checked) of \(self.total).")
-        } else if phase == .connecting {
+            return
+        }
+        work = nil
+        if phase == .connecting {
             phase = .connect
         }
     }
 
     func disconnect() {
         cancel()
+        work = nil
+        clearGmailProgress()
         phase = .connect
         authorization.disconnect()
         gmail = nil
@@ -429,11 +553,7 @@ final class MailFinder {
         mailboxes = []
         accounts = []
         selectedID = nil
-        findings = []
-        providerFindings = []
-        providerSuggestions = []
-        providerChanged = false
-        suggestions = []
+        clearResults()
         error = nil
     }
 }
