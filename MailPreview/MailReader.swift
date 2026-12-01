@@ -68,7 +68,7 @@ actor MailReader {
     private static func mailError(_ code: Int?, operation: String?) -> FinderError {
         switch code {
         case -1743:
-            FinderError("macOS denied Mail access. In System Settings → Privacy & Security → Automation, allow Obolo Mail Preview to access Mail, then try again.")
+            FinderError("macOS denied Mail access. In System Settings → Privacy & Security → Automation, allow this preview to access Mail, then try again.")
         case -10004:
             FinderError("Mail rejected the preview’s account request (−10004). The app’s Mail integration needs attention. Changing your Automation setting won’t fix this error.")
         case -27010:
@@ -100,11 +100,16 @@ actor MailReader {
                   headers.contains("base64"),
                   headers.range(of: "invoice|receipt|fattur|ricevut|factur|reçu|bill|rechnung", options: .regularExpression) != nil,
                   let bytes = Data(base64Encoded: String(piece[gap.upperBound...]), options: .ignoreUnknownCharacters),
-                  let pdf = PDFDocument(data: bytes), !pdf.isLocked else { continue }
-            let text = (0..<min(3, pdf.pageCount)).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
-            if !text.isEmpty { texts.append(String(text.prefix(12_000))) }
+                  let text = pdfText(bytes) else { continue }
+            texts.append(text)
         }
         return texts
+    }
+
+    static func pdfText(_ bytes: Data) -> String? {
+        guard let pdf = PDFDocument(data: bytes), !pdf.isLocked else { return nil }
+        let text = (0..<min(3, pdf.pageCount)).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+        return text.isEmpty ? nil : String(text.prefix(12_000))
     }
 }
 

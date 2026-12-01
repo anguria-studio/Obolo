@@ -12,14 +12,34 @@ struct MailFinderView: View {
             Label("Find subscriptions", systemImage: "envelope.open")
                 .font(.title2.weight(.semibold))
             switch finder.phase {
-            case .connect, .connecting:
-                Text("Connect Apple Mail").dsStyle(.heading)
-                Text("Choose a mail account to look for subscription receipts and renewals. Apple’s model reads the messages on this Mac. You review each suggestion before saving it.")
-                Button(finder.phase == .connecting ? "Waiting for Mail…" : "Connect Apple Mail") { finder.connect() }
+            case .connect, .connecting, .authorizingGmail:
+                Text("Connect your email").dsStyle(.heading)
+                Text("Find receipts and renewals from the past 13 months. Apple’s model checks the evidence on this Mac. You review each suggestion before saving it.")
+                if finder.phase == .authorizingGmail {
+                    HStack { ProgressView().controlSize(.small); Text("Waiting for Google sign-in…") }
+                    Button("Cancel") { finder.disconnect() }
+                } else {
+                    Button("Connect Gmail") { finder.connectGmail() }
+                        .buttonStyle(DSPrimaryButtonStyle(height: 34))
+                        .disabled(finder.phase == .connecting)
+                    Text("Sign in with Google for read-only access to Gmail, including archived receipts.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Divider()
+                    Button(finder.phase == .connecting ? "Waiting for Mail…" : "Connect Apple Mail") { finder.connect() }
+                        .disabled(finder.phase == .connecting)
+                    Text("Use an account that has already synced to Apple Mail on this Mac.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+            case .gmailReady:
+                Text("Gmail connected").dsStyle(.heading)
+                if let address = finder.gmailAddress { Label(address, systemImage: "checkmark.circle") }
+                Text("Obolo will search 13 months of Gmail for billing subjects and read the matching messages and billing PDFs. You can stop the scan and review suggestions as they appear.")
+                Button("Find subscriptions") { finder.scan() }
                     .buttonStyle(DSPrimaryButtonStyle(height: 34))
-                    .disabled(finder.phase == .connecting)
-                Text("macOS will ask for permission to control Mail. This preview uses that permission to read messages.").foregroundStyle(.secondary)
-                accountSetup
+                Button("Disconnect") { finder.disconnect() }
+                Text("This preview keeps the sign-in session in memory while this window is open.")
+                    .font(.callout).foregroundStyle(.secondary)
                 Spacer()
             case .choose:
                 Text("Choose an account").dsStyle(.heading)
@@ -48,12 +68,17 @@ struct MailFinderView: View {
                         .disabled(finder.checkingFolders || finder.mailboxes.isEmpty)
                 }
                 accountSetup
-                Button("Refresh accounts") { finder.connect() }
+                HStack {
+                    Button("Refresh accounts") { finder.connect() }
+                    Button("Choose another connection") { finder.disconnect() }
+                }
                 Spacer()
             case .scanning, .finished, .stopped, .incomplete:
                 VStack(alignment: .leading, spacing: 3) {
                     Text(finder.dateRange)
-                    if !finder.mailboxes.isEmpty {
+                    if let address = finder.gmailAddress {
+                        Text("Gmail · \(address)")
+                    } else if !finder.mailboxes.isEmpty {
                         Text(finder.mailboxes.count == 1 ? finder.mailboxes[0].label : "\(finder.mailboxes.count) mailboxes")
                             .help(finder.mailboxes.map { $0.path.joined(separator: " / ") }.joined(separator: "\n"))
                     }
@@ -76,7 +101,7 @@ struct MailFinderView: View {
                             }
                         }
                         Spacer()
-                        Button("New scan") { finder.connect() }
+                        Button("New scan") { finder.newScan() }
                     }
                 }
                 if finder.skipped > 0 {
@@ -88,7 +113,7 @@ struct MailFinderView: View {
                     Spacer()
                     Text(finder.phase == .scanning ? "Suggestions will appear here as they’re found." : "No subscription suggestions from the messages checked.")
                         .frame(maxWidth: .infinity).foregroundStyle(.secondary)
-                    if finder.phase == .finished && finder.subjectCount == 0 {
+                    if finder.phase == .finished && finder.gmailAddress == nil && finder.subjectCount == 0 {
                         Text("If you just added Gmail, wait for the inbox to sync in Apple Mail, then choose New scan.")
                             .font(.callout).foregroundStyle(.secondary)
                     }

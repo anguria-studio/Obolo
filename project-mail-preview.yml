@@ -3,6 +3,9 @@ options:
   deploymentTarget:
     macOS: "26.0"
 packages:
+  AppAuth:
+    url: https://github.com/openid/AppAuth-iOS.git
+    exactVersion: 2.1.0
   OboloCore:
     path: Core
 targets:
@@ -14,12 +17,15 @@ targets:
       properties:
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
-            CFBundleURLName: studio.anguria.obolo.mailpreview.intent
-            CFBundleURLSchemes: [studio.anguria.obolo.mailpreview]
+            CFBundleURLName: "$(PRODUCT_BUNDLE_IDENTIFIER).intent"
+            CFBundleURLSchemes: ["$(PRODUCT_BUNDLE_IDENTIFIER)"]
     sources:
       - path: App
         excludes: [Info.plist]
       - Shared
+      - path: build/private-gmail/GoogleDesktopClient.json
+        optional: true
+        buildPhase: resources
       - path: MailPreview
         excludes: ["*.entitlements", "*.applescript"]
     postBuildScripts:
@@ -31,15 +37,19 @@ targets:
         script: |
           /usr/bin/osacompile -o "$SCRIPT_OUTPUT_FILE_0" "$SCRIPT_INPUT_FILE_0"
     dependencies:
+      - package: AppAuth
+        product: AppAuth
       - package: OboloCore
         product: OboloCore
       - sdk: CloudKit.framework
     settings:
       base:
-        PRODUCT_NAME: Obolo Mail Preview
-        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.mailpreview
+        OBOLO_PREVIEW_NAME: Obolo Mail Preview
+        OBOLO_PREVIEW_ID: studio.anguria.obolo.mailpreview
+        PRODUCT_NAME: "$(OBOLO_PREVIEW_NAME)"
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OBOLO_PREVIEW_ID)"
         MARKETING_VERSION: 1.0.1
-        CURRENT_PROJECT_VERSION: 3
+        CURRENT_PROJECT_VERSION: 4
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_MAIL_PREVIEW"
@@ -61,11 +71,15 @@ targets:
     platform: macOS
     sources:
       - MailPreviewTests
+      - MailPreview/GmailAuthorization.swift
+      - MailPreview/GmailReader.swift
       - MailPreview/MailFinder.swift
       - MailPreview/MailScanScope.swift
       - MailPreview/MailReader.swift
       - MailPreview/MailAnalysis.swift
     dependencies:
+      - package: AppAuth
+        product: AppAuth
       - package: OboloCore
         product: OboloCore
     settings:

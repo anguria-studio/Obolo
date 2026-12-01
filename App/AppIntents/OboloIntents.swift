@@ -141,7 +141,7 @@ enum OboloIntentLink: Equatable, Sendable {
     case addSubscription(SubscriptionFormPrefill)
 
     #if OBOLO_MAIL_PREVIEW
-    private static let scheme = "studio.anguria.obolo.mailpreview"
+    private static let scheme = Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview"
     #else
     private static let scheme = "studio.anguria.obolo"
     #endif

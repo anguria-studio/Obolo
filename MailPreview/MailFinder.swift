@@ -5,13 +5,16 @@ import OSLog
 
 @MainActor @Observable
 final class MailFinder {
-    enum Phase { case connect, connecting, choose, scanning, finished, stopped, incomplete }
+    enum Phase { case connect, connecting, authorizingGmail, gmailReady, choose, scanning, finished, stopped, incomplete }
     var phase: Phase = .connect
     var accounts: [MailAccount] = []
     private(set) var selectedID: String?
     var checkingFolders = false
     var unavailableFolders = 0
     @ObservationIgnored private var reader = MailReader()
+    @ObservationIgnored private let authorization = GmailAuthorization()
+    @ObservationIgnored private var gmail: GmailReader?
+    private(set) var gmailAddress: String?
     var detail = ""
     var error: String?
     var subjectCount = 0
@@ -21,18 +24,47 @@ final class MailFinder {
     var total = 0
     var skipped = 0
     var suggestions: [MailSuggestion] = []
-    private static let log = Logger(subsystem: "studio.anguria.obolo.mailpreview", category: "MailScan")
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
     @ObservationIgnored private var work: Task<Void, Never>?
 
     var scanSummary: String {
         let subjects = subjectCount == 1 ? "subject" : "subjects"
         let analyzed = checked - skipped
         let messages = analyzed == 1 ? "message" : "messages"
+        if gmailAddress != nil {
+            return "\(total) billing \(total == 1 ? "match" : "matches") in Gmail · \(analyzed) \(messages) analyzed"
+        }
         return "\(subjectCount) \(subjects) checked · \(analyzed) billing \(messages) analyzed"
     }
 
     var suggestionCount: String {
         suggestions.count == 1 ? "1 suggestion" : "\(suggestions.count) suggestions"
+    }
+
+    func connectGmail() {
+        disconnect()
+        phase = .authorizingGmail
+        let gmail = GmailReader { [authorization] in try await authorization.accessToken() }
+        work = Task {
+            do {
+                try await authorization.connect()
+                try Task.checkCancellation()
+                let address = try await gmail.account()
+                try Task.checkCancellation()
+                self.gmail = gmail
+                gmailAddress = address
+                phase = .gmailReady
+            } catch {
+                guard !Task.isCancelled else { return }
+                disconnect()
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func newScan() {
+        error = nil
+        if gmailAddress != nil { phase = .gmailReady } else { disconnect() }
     }
 
     func connect() {
@@ -92,7 +124,7 @@ final class MailFinder {
     }
 
     func scan() {
-        guard let id = selectedID, !checkingFolders, !mailboxes.isEmpty else { return }
+        guard phase == .gmailReady || (phase == .choose && selectedID != nil && !checkingFolders && !mailboxes.isEmpty) else { return }
         cancel()
         error = nil
         guard case .available = SystemLanguageModel.default.availability else {
@@ -114,39 +146,105 @@ final class MailFinder {
         let started = ContinuousClock.now
         work = Task {
             do {
-                var selector = BillingCandidate.Selector()
-                for period in window.months {
-                    let month = period.start.formatted(.dateTime.month(.wide).year())
-                    var batch = [BillingCandidate]()
-                    for box in mailboxes {
-                        try Task.checkCancellation()
-                        detail = "Checking \(month) in \(box.label)…"
-                        let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
-                        let args = ["headers", id] + bounds + [String(box.handle)]
-                        let headers = try await reader.fetch(args, as: [MailHeader].self)
-                        try Task.checkCancellation()
-                        subjectCount += headers.count
-                        let fetched = Date()
-                        batch += headers.filter(\.isBilling).map {
-                            BillingCandidate(header: $0, mailbox: box, date: fetched.addingTimeInterval(-$0.age))
-                        }
-                    }
-                    let candidates = selector.select(batch)
-                    total += candidates.count
-                    Self.log.notice("Date slice from \(Int(period.start.timeIntervalSince1970)). Cumulative subjects: \(self.subjectCount). New billing matches: \(candidates.count).")
-                    for candidate in candidates {
-                        try Task.checkCancellation()
-                        try await analyze(candidate, accountID: id, month: month)
-                    }
+                if let gmail {
+                    try await scanGmail(gmail, window: window)
+                } else if let id = selectedID {
+                    try await scanMail(id, window: window)
                 }
+                try Task.checkCancellation()
                 phase = .finished
                 let elapsed = started.duration(to: .now).components.seconds
-                Self.log.notice("Scan complete. Subjects: \(self.subjectCount). Analyzed: \(self.checked - self.skipped). Failed: \(self.skipped). Suggestions: \(self.suggestions.count). Elapsed seconds: \(elapsed).")
+                Self.log.notice("Scan complete. Matches: \(self.total). Analyzed: \(self.checked - self.skipped). Failed: \(self.skipped). Suggestions: \(self.suggestions.count). Elapsed seconds: \(elapsed).")
             } catch {
                 guard !Task.isCancelled else { return }
-                Self.log.error("Scan incomplete. Subjects checked: \(self.subjectCount). Messages processed: \(self.checked).")
+                Self.log.error("Scan incomplete. Messages processed: \(self.checked).")
                 self.error = error.localizedDescription
                 phase = .incomplete
+            }
+        }
+    }
+
+    private func scanMail(_ id: String, window: MailScanWindow) async throws {
+        var selector = BillingCandidate.Selector()
+        for period in window.months {
+            let month = period.start.formatted(.dateTime.month(.wide).year())
+            var batch = [BillingCandidate]()
+            for box in mailboxes {
+                try Task.checkCancellation()
+                detail = "Checking \(month) in \(box.label)…"
+                let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
+                let args = ["headers", id] + bounds + [String(box.handle)]
+                let headers = try await reader.fetch(args, as: [MailHeader].self)
+                try Task.checkCancellation()
+                subjectCount += headers.count
+                let fetched = Date()
+                batch += headers.filter(\.isBilling).map {
+                    BillingCandidate(header: $0, mailbox: box, date: fetched.addingTimeInterval(-$0.age))
+                }
+            }
+            let candidates = selector.select(batch)
+            total += candidates.count
+            Self.log.notice("Date slice from \(Int(period.start.timeIntervalSince1970)). Cumulative subjects: \(self.subjectCount). New billing matches: \(candidates.count).")
+            for candidate in candidates {
+                try Task.checkCancellation()
+                try await analyze(candidate, accountID: id, month: month)
+            }
+        }
+    }
+
+    func scanGmail(_ reader: GmailReader, window: MailScanWindow) async throws {
+        var seen = Set<String>()
+        for period in window.months {
+            let month = period.start.formatted(.dateTime.month(.wide).year())
+            var pageToken: String?
+            var usedTokens = Set<String>()
+            repeat {
+                try Task.checkCancellation()
+                detail = "Searching Gmail · \(month)…"
+                let page = try await reader.page(in: period, token: pageToken)
+                try Task.checkCancellation()
+                let matches = (page.messages ?? []).filter { seen.insert($0.id).inserted }
+                total += matches.count
+                Self.log.notice("Gmail search page. Cumulative billing matches: \(self.total).")
+                for match in matches {
+                    try Task.checkCancellation()
+                    detail = "Reading Gmail message \(checked + 1) of \(total) found · \(month)…"
+                    do {
+                        let (message, date) = try await reader.message(match.id)
+                        try Task.checkCancellation()
+                        if date >= window.start && date <= window.end {
+                            detail = "Analyzing message \(checked + 1) on this Mac · \(month)…"
+                            do {
+                                try await collect(message, date: date)
+                            } catch {
+                                try Task.checkCancellation()
+                                skipped += 1
+                            }
+                        } else {
+                            total -= 1
+                            continue
+                        }
+                    } catch let failure as GmailAPIError where failure.status == 404 {
+                        skipped += 1
+                    }
+                    checked += 1
+                }
+                pageToken = page.nextPageToken
+                if let pageToken, !usedTokens.insert(pageToken).inserted {
+                    throw FinderError("Gmail repeated a page of results. Start a new scan to retry.")
+                }
+            } while pageToken != nil
+        }
+    }
+
+    private func collect(_ message: BillingMessage, date: Date) async throws {
+        let items = try await MailAnalysis.analyze(message, date: date)
+        try Task.checkCancellation()
+        for item in items {
+            if let index = suggestions.firstIndex(where: { $0.id == item.id }) {
+                if suggestions[index].date < item.date { suggestions[index] = item }
+            } else {
+                suggestions.append(item)
             }
         }
     }
@@ -161,11 +259,7 @@ final class MailFinder {
             try Task.checkCancellation()
             detail = "Analyzing billing message \(ordinal) · \(month)…"
             Self.log.notice("Analyzing billing message \(ordinal).")
-            let items = try await MailAnalysis.analyze(message, date: candidate.date)
-            try Task.checkCancellation()
-            for item in items where !suggestions.contains(where: { $0.id == item.id }) {
-                suggestions.append(item)
-            }
+            try await collect(message, date: candidate.date)
         } catch {
             try Task.checkCancellation()
             skipped += 1
@@ -188,7 +282,11 @@ final class MailFinder {
     func disconnect() {
         cancel()
         phase = .connect
+        authorization.disconnect()
+        gmail = nil
+        gmailAddress = nil
         reader = MailReader()
+        unavailableFolders = 0
         checkingFolders = false
         mailboxes = []
         accounts = []
