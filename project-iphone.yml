@@ -65,11 +65,14 @@ targets:
           - Geist-Medium.ttf
           - GeistMono-Regular.ttf
           - GeistMono-Medium.ttf
+        UIBackgroundModes:
+          - remote-notification
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone
+        CODE_SIGN_ENTITLEMENTS: Configuration/Phone.entitlements
         PRODUCT_NAME: Obolo
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
