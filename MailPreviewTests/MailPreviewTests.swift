@@ -103,7 +103,7 @@ struct MailPreviewTests {
         #expect(change.prefill.anchorDate == nil)
     }
 
-    @Test func billingPDFSelection() throws {
+    static func sampleInvoicePDF() throws -> Data {
         let pdf = NSMutableData()
         let consumer = try #require(CGDataConsumer(data: pdf as CFMutableData))
         var bounds = CGRect(x: 0, y: 0, width: 300, height: 100)
@@ -114,7 +114,12 @@ struct MailPreviewTests {
         CTLineDraw(CTLineCreateWithAttributedString(text), context)
         context.endPDFPage()
         context.closePDF()
-        let attachment = "--mail\r\nContent-Type: application/pdf; name=invoice.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + (pdf as Data).base64EncodedString() + "\r\n--mail--"
+        return pdf as Data
+    }
+
+    @Test func billingPDFSelection() throws {
+        let pdf = try Self.sampleInvoicePDF()
+        let attachment = "--mail\r\nContent-Type: application/pdf; name=invoice.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + pdf.base64EncodedString() + "\r\n--mail--"
         #expect(MailReader.invoiceText(in: attachment).first?.contains("Monthly renewal") == true)
         #expect(MailReader.invoiceText(in: attachment.replacingOccurrences(of: "invoice.pdf", with: "photo.pdf")).isEmpty)
     }

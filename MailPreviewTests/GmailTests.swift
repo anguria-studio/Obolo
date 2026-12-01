@@ -25,6 +25,16 @@ private final class FixtureGmail: URLProtocol, @unchecked Sendable {
               {"mimeType":"text/html","body":{"data":"c2tpcA"}},
               {"mimeType":"text/plain","body":{"data":"\(plain)"}}]}}
             """
+        case ("pdfmessage", _):
+            fixture = """
+            {"internalDate":"1700000000000","payload":{"mimeType":"multipart/mixed","parts":[
+              {"mimeType":"application/pdf","filename":"invoice-0042.pdf","body":{"attachmentId":"pdfattachment","size":3000}},
+              {"mimeType":"application/pdf","filename":"photo.pdf","body":{"attachmentId":"unrelated","size":3000}}]}}
+            """
+        case ("pdfattachment", _):
+            let pdf = try! MailPreviewTests.sampleInvoicePDF()
+            let encoded = pdf.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            fixture = "{\"data\":\"\(encoded)\"}"
         case ("alternative", _):
             let plain = Data("Read your purchase details online.".utf8).base64EncodedString()
             let html = Data("<p>Claude Pro</p><p>Amount paid $20.00</p>".utf8).base64EncodedString()
@@ -115,6 +125,11 @@ struct GmailTests {
             _ = try await reader.message("forbidden")
             Issue.record("Expected an authorization failure")
         } catch let error as GmailAPIError { #expect(error.status == 403) }
+    }
+
+    @Test func gmailReadsTheTextOfAnAttachedInvoice() async throws {
+        let (message, _) = try await reader().message("pdfmessage")
+        #expect(message.body.contains("Monthly renewal"))
     }
 
     @Test @MainActor func gmailScanFollowsPageTokensDeduplicatesAndSurvivesRemovedMessages() async throws {
