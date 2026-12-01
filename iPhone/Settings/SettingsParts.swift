@@ -200,6 +200,10 @@ struct SettingsLines: View {
     var detail: String?
     var detailColor = PhoneDS.Palette.inkMuted
 
+    /// The detail takes more than its one line: its row grows around it.
+    @State private var isWrapped = false
+    private static let detailLine: CGFloat = 20
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: title)
@@ -213,8 +217,10 @@ struct SettingsLines: View {
                     .foregroundStyle(detailColor)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: Bool.self) { $0.size.height > Self.detailLine } action: { isWrapped = $0 }
             }
         }
+        .padding(.vertical, detail != nil && isWrapped ? 12 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

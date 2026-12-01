@@ -543,7 +543,7 @@ final class PhoneLibrary {
 
     /// How far a pass over the missing logos has come; `nil` while none runs.
     private(set) var logoFetchProgress: (done: Int, total: Int)?
-    /// What the last pass came to, in the Mac's words.
+    /// What the last pass came to.
     private(set) var logoFetchResult: String?
 
     /// How many have a website to ask and no logo, by the phone's rules: an icon chosen by hand
@@ -565,13 +565,21 @@ final class PhoneLibrary {
         return !FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
     }
 
-    /// "3 subscriptions without one · 11 need a website".
+    /// "1 missing · 4 need a website".
     var missingLogosText: String {
         let missing = missingLogoCount, others = logosWithoutWebsiteCount
-        let website = "\(others) \(others == 1 ? "needs" : "need") a website"
-        if missing == 0 { return others == 0 ? "Every subscription has a logo" : "\(others == 1 ? "1 subscription needs" : "\(others) subscriptions need") a website" }
-        let text = "\(missing) \(missing == 1 ? "subscription" : "subscriptions") without one"
-        return others == 0 ? text : "\(text) · \(website)"
+        let parts = [
+            missing > 0 ? "\(missing) missing" : nil,
+            others > 0 ? "\(others) \(others == 1 ? "needs" : "need") a website" : nil,
+        ].compactMap { $0 }
+        return parts.isEmpty ? "Every subscription has a logo" : parts.joined(separator: " · ")
+    }
+
+    /// What the last pass came to, or where logos come from; and what to do about the others.
+    var logosNote: String {
+        let others = logosWithoutWebsiteCount > 0
+        if let logoFetchResult { return logoFetchResult + (others ? " Add a website in Edit to find the others." : "") }
+        return "Obolo looks for each subscription’s icon on its website." + (others ? " Add one in Edit." : "")
     }
 
     /// Every missing logo, four at a time, each written as it lands. It goes on while the app
@@ -609,8 +617,8 @@ final class PhoneLibrary {
 
     static func words(fetched: Int, failed: Int) -> String {
         let logos = fetched == 1 ? "1 logo" : "\(fetched) logos"
-        let others = failed == 1 ? "1 subscription" : "\(failed) subscriptions"
-        return failed == 0 ? "Obolo fetched \(logos)." : "Obolo fetched \(logos). It found no logo for \(others)."
+        if failed == 0 { return "Fetched \(logos)." }
+        return fetched == 0 ? "No logo found for \(failed)." : "Fetched \(logos), none found for \(failed)."
     }
 
     /// In a folder of its own, so that its name is the one shown.

@@ -48,15 +48,7 @@ struct DataPage: View {
                     path.append(.restore)
                 }
             }
-            SettingsSection(
-                title: "Logos",
-                note: model.logosWithoutWebsiteCount > 0
-                    ? "Obolo looks for each subscription’s icon on its website. Add one in Edit to find its logo."
-                    : "Obolo looks for each subscription’s icon on its website.",
-                result: model.logoFetchResult
-            ) {
-                logos
-            }
+            SettingsSection(title: "Logos", note: "\(model.logosNote)") { logos }
         }
         .fileImporter(isPresented: $picksCSV, allowedContentTypes: Self.csvTypes) { read($0) }
         .alert(problem?.title ?? "", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
@@ -81,7 +73,7 @@ struct DataPage: View {
             }
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 60)
+        .frame(minHeight: 68)
     }
 
     private var lastBackup: String? {

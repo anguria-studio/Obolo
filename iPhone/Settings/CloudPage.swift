@@ -184,7 +184,6 @@ struct CloudPage: View {
                 .accessibilityIdentifier("cloud-\(button)")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
         .frame(minHeight: 60)
     }
 

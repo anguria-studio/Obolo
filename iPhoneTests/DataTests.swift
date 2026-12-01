@@ -214,11 +214,11 @@ struct DataTests {
 
     // MARK: Logos
 
-    @Test("The words after a pass over the logos are the Mac's")
+    @Test("The words after a pass over the logos say the parts that apply")
     func logoWords() {
-        #expect(PhoneLibrary.words(fetched: 3, failed: 0) == "Obolo fetched 3 logos.")
-        #expect(PhoneLibrary.words(fetched: 1, failed: 1) == "Obolo fetched 1 logo. It found no logo for 1 subscription.")
-        #expect(PhoneLibrary.words(fetched: 0, failed: 2) == "Obolo fetched 0 logos. It found no logo for 2 subscriptions.")
+        #expect(PhoneLibrary.words(fetched: 3, failed: 0) == "Fetched 3 logos.")
+        #expect(PhoneLibrary.words(fetched: 1, failed: 1) == "Fetched 1 logo, none found for 1.")
+        #expect(PhoneLibrary.words(fetched: 0, failed: 2) == "No logo found for 2.")
     }
 
     /// Never a logo, and never through Google.
@@ -267,10 +267,23 @@ struct DataTests {
         ) { Self.now }
         await library.load()
         #expect(library.missingLogoCount == 2 && library.logosWithoutWebsiteCount == 2)
-        #expect(library.missingLogosText == "2 subscriptions without one · 2 need a website")
+        #expect(library.missingLogosText == "2 missing · 2 need a website")
+        #expect(library.logosNote == "Obolo looks for each subscription’s icon on its website. Add one in Edit.")
         await library.fetchMissingLogos()
         #expect(await Set(fetcher.asked) == ["plain.com", "lost.com"])
         #expect(await !fetcher.usedGoogle)
-        #expect(library.logoFetchProgress == nil && library.logoFetchResult == "Obolo fetched 0 logos. It found no logo for 2 subscriptions.")
+        #expect(library.logoFetchProgress == nil && library.logoFetchResult == "No logo found for 2.")
+        #expect(library.logosNote == "No logo found for 2. Add a website in Edit to find the others.")
+        // Only the parts that apply.
+        for name in ["None", "Page"] {
+            let id = try #require(library.document.subscriptions.first { $0.name == name }?.id)
+            try await library.delete(id)
+        }
+        #expect(library.missingLogosText == "2 missing" && library.logosNote == "No logo found for 2.")
+        for name in ["Plain", "Lost"] {
+            let id = try #require(library.document.subscriptions.first { $0.name == name }?.id)
+            try await library.delete(id)
+        }
+        #expect(library.missingLogosText == "Every subscription has a logo")
     }
 }
