@@ -11,6 +11,7 @@ private actor FakeSync: CloudSyncService {
     private(set) var approvals: [SyncedDocument] = []
     private(set) var resolved: [SyncRecordID] = []
     private(set) var stops = 0
+    private(set) var latest = 0
     private(set) var replays = 0
     private(set) var receive: CloudSyncRemoteChangeHandler?
     private(set) var report: CloudSyncStatusHandler?
@@ -28,6 +29,7 @@ private actor FakeSync: CloudSyncService {
     }
 
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) { saved.append(snapshot) }
+    func fetchLatest() { latest += 1 }
     func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice) { resolved.append(recordID) }
     func approveCurrentAccount(localDocument: SyncedDocument) { approvals.append(localDocument) }
 
@@ -522,5 +524,49 @@ struct PhoneSyncTests {
         guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(destination, image, nil)
         return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+
+    // MARK: Trace
+
+    @Test("The trace has no names, amounts, currencies or whole ids, and stays small")
+    func trace() throws {
+        let id = UUID().uuidString.lowercased()
+        #expect(CloudSyncTrace.id("subscription:\(id)") == "subscription:\(id.prefix(4))")
+        #expect(CloudSyncTrace.id("manual-rate:USD") == "manual-rate" && CloudSyncTrace.id("preferences") == "preferences")
+        #expect(CloudSyncTrace.id("somebody@example.com") == "other" && CloudSyncTrace.id("future:secret") == "other")
+        #expect(CloudSyncTrace.ids((0..<30).map { _ in "subscription:\(id)" }).hasPrefix("30["))
+        #expect(CloudSyncTrace.error(CKError(.zoneBusy)) == "CK\(CKError.Code.zoneBusy.rawValue)")
+        #expect(CloudSyncTrace.zone(CKRecordZone.ID(zoneName: "Private name")) == "other-zone")
+        let trace = CloudSyncTrace()
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: CloudSyncTrace.fileName)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        // Nowhere to write: nothing happens.
+        trace.log("before")
+        trace.use(file)
+        for number in 0..<60 { trace.log("\(number) " + String(repeating: "x", count: 10_000)) }
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.utf8.count <= CloudSyncTrace.limit && text.contains("59 x") && !text.contains(" 0 x") && !text.contains("before"))
+        #expect(text.hasPrefix("20"))
+        let copy = try trace.copyForExport()
+        defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
+        #expect(try String(contentsOf: copy, encoding: .utf8) == text)
+    }
+
+    @Test("Coming forward looks once more only while sync is on")
+    func active() async throws {
+        let setup = try await setUp()
+        setup.sync.appBecameActive()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(setup.made == 0)
+        await setup.sync.turnOn()
+        await setup.sync.settle()
+        setup.sync.appBecameActive()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await setup.service.latest == 1)
+        let report = try #require(await setup.service.report)
+        await report(CloudSyncSnapshot(phase: .paused, requiresAccountApproval: true))
+        setup.sync.appBecameActive()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await setup.service.latest == 1)
     }
 }

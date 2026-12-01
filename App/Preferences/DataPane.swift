@@ -162,6 +162,10 @@ struct DataPane: View {
             PrefRow("Development test zone") {
                 PrefValue(CloudKitRecordCodec.zoneName)
             }
+            PrefRow("Export trace") {
+                Button("Export") { exportTrace() }
+                    .prefButton()
+            }
             #endif
             PrefRow(
                 "Sync with iCloud",
@@ -466,6 +470,16 @@ struct DataPane: View {
             }
         }
     }
+
+    #if OBOLO_SYNC_VALIDATION
+    private func exportTrace() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Obolo \(CloudSyncTrace.fileName)"
+        guard panel.runModal() == .OK, let url = panel.url, let copy = try? CloudSyncTrace.shared.copyForExport() else { return }
+        _ = try? FileManager.default.replaceItemAt(url, withItemAt: copy)
+        if !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) { try? FileManager.default.copyItem(at: copy, to: url) }
+    }
+    #endif
 
     private func report(_ text: String, isError: Bool = false) {
         message = text

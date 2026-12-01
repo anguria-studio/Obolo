@@ -16,6 +16,7 @@ targetTemplates:
     sources:
       - Shared/CloudSyncService.swift
       - Shared/CloudKitSyncService.swift
+      - Shared/CloudSyncTrace.swift
     dependencies:
       - package: OboloCore
         product: OboloCore

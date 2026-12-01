@@ -153,6 +153,9 @@ struct PhoneValidationView: View {
 
     private var exportSection: some View {
         Section("JSON Files") {
+            if let trace = CloudSyncTrace.shared.url {
+                ShareLink("Export trace", item: trace)
+            }
             Button("Export Local Library to Files") {
                 prepareExport(name: "obolo-phone") { try await model.exportLocalJSON() }
             }

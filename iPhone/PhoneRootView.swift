@@ -105,6 +105,9 @@ struct PhoneRootView: View {
             guard phase == .active else { return }
             model.refreshLedger()
             Task { await model.refreshRates() }
+            #if OBOLO_PHONE_DEV
+            CloudSyncTrace.shared.log("app active")
+            #endif
             model.sync?.appBecameActive()
         }
     }

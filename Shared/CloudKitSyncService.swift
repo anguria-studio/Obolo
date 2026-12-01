@@ -861,7 +861,16 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         self.container = container
         self.automaticallySync = automaticallySync
         self.clock = clock
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        CloudSyncTrace.shared.use(stateStore.url.deletingLastPathComponent().appending(
+            path: CloudSyncTrace.fileName, directoryHint: .notDirectory
+        ))
+        #endif
     }
+
+    #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+    private nonisolated func trace(_ line: String) { CloudSyncTrace.shared.log(line) }
+    #endif
 
     func start(
         localDocument: SyncedDocument,
@@ -876,6 +885,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         self.receiveRemoteChanges = receiveRemoteChanges
         self.reportStatus = reportStatus
         latestLocalSnapshot = CloudSyncLocalSnapshot(document: localDocument)
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        trace("session start")
+        #endif
         await reportStatus(CloudSyncSnapshot(phase: .preparing))
 
         do {
@@ -951,14 +963,26 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     func fetchLatest() async {
         guard isRunning, let syncEngine, CloudSyncActiveFetch.isDue(state, last: lastActiveFetch, now: clock()) else { return }
         lastActiveFetch = clock()
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        trace("active fetch: asked")
+        #endif
         do {
             try await syncEngine.fetchChanges()
+            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+            trace("active fetch: done")
+            #endif
         } catch {
+            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+            trace("active fetch: error=\(CloudSyncTrace.error(error))")
+            #endif
             Self.log.notice("Cloud sync did not fetch on becoming active: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     func stop() async {
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        trace("session stop")
+        #endif
         isRunning = false
         sessionNumber += 1
         firstFetchTask?.cancel()
@@ -1156,6 +1180,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        traceEvent(event, engine: syncEngine)
+        #endif
         // An AppModel-initiated replay may already be waiting for the store. Let it
         // commit before handling the next change to either of its snapshots.
         switch event {
@@ -1165,7 +1192,12 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         default:
             break
         }
-        guard isRunning, self.syncEngine === syncEngine else { return }
+        guard isRunning, self.syncEngine === syncEngine else {
+            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+            trace("  ignored: \(isRunning ? "another engine's" : "stopped")")
+            #endif
+            return
+        }
         do {
             switch event {
             case .stateUpdate(let update):
@@ -1222,6 +1254,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             }
         } catch {
             if state?.initialMergeCompleted == false { firstFetchError = error }
+            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+            trace("  handler error=\(CloudSyncTrace.error(error))")
+            #endif
             Self.log.error("Cloud sync cannot handle an event: \(error.localizedDescription, privacy: .public)")
             await publishStatus(
                 phase: .failed,
@@ -1297,6 +1332,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             asked: options.scope, needsApproval: state?.accountNeedsApproval == true, isIsolated: isIsolated
         )
         options.scope = scope.scope
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        trace("fetch options: reason=\(context.reason == .manual ? "manual" : "scheduled") asked=\(CloudSyncTrace.scope(context.options.scope)) given=\(CloudSyncTrace.scope(scope.scope)) engine=\(self.syncEngine === syncEngine ? "current" : "other")")
+        #endif
         if isIsolated { options.prioritizedZoneIDs = options.prioritizedZoneIDs.filter { scope.scope.contains($0) } }
         return options
     }
@@ -1315,6 +1353,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         #endif
         let engine = CKSyncEngine(configuration)
         syncEngine = engine
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        trace("engine made: automatic=\(configuration.automaticallySync) token=\(state.engineState == nil ? "none" : "kept") zoneCreated=\(state.zoneCreated)")
+        #endif
         guard !state.accountNeedsApproval else { return }
         if !state.initialMergeCompleted {
             startFirstFetch(using: engine)
@@ -1333,6 +1374,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             saved: event.modifications.map(\.record), deleted: event.deletions.map(\.recordID)
         ) else { return }
         if !state.initialMergeCompleted { firstSyncBatchID = UUID() }
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        trace("staged: \(CloudSyncTrace.ids((state.pendingRemoteRecordIDs ?? []).map(\.sortKey).sorted())) unread=\(state.unreadRecords?.count ?? 0)")
+        #endif
         try keepRemoteChanges(state)
         try await replayRemoteChangesIfNeeded()
     }
@@ -1489,7 +1533,15 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         )
         let task = Task {
             defer { remoteReplayTask = nil }
-            guard let merge = await receiveRemoteChanges(base, remote, firstSync) else { return false }
+            guard let merge = await receiveRemoteChanges(base, remote, firstSync) else {
+                #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+                trace("merge: refused, \(state.pendingRemoteRecordIDs?.count ?? 0) records wait")
+                #endif
+                return false
+            }
+            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+            trace("merge: applied, local=\(merge.result.changesForLocalStore.changes.count) remote=\(merge.result.changesForRemoteStore.changes.count) conflicts=\(merge.result.conflicts.count)")
+            #endif
             return try await self.finishRemoteReplay(merge, of: remote)
         }
         remoteReplayTask = task
@@ -1739,6 +1791,39 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         await publishStatus(phase: currentPhase, message: state?.phaseMessage)
     }
 
+    #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+    private func traceEvent(_ event: CKSyncEngine.Event, engine: CKSyncEngine) {
+        let mine = self.syncEngine === engine ? "" : " (other engine)"
+        let line = switch event {
+        case .stateUpdate(let update):
+            "stateUpdate: token \(Self.tokenData(update.stateSerialization) == Self.tokenData(state?.engineState) ? "same" : "changed") accepted=\(state?.acceptsToken(firstFetchFailed: firstFetchError != nil) == true)"
+        case .accountChange: "accountChange"
+        case .fetchedDatabaseChanges(let changes):
+            "fetchedDatabaseChanges: modified=\(changes.modifications.map { CloudSyncTrace.zone($0.zoneID) }) deleted=\(changes.deletions.map { CloudSyncTrace.zone($0.zoneID) })"
+        case .fetchedRecordZoneChanges(let changes):
+            "fetchedRecordZoneChanges: saved=\(CloudSyncTrace.ids(changes.modifications.map { $0.record.recordID.recordName })) deleted=\(CloudSyncTrace.ids(changes.deletions.map { $0.recordID.recordName }))"
+        case .sentDatabaseChanges(let sent):
+            "sentDatabaseChanges: saved=\(sent.savedZones.map { CloudSyncTrace.zone($0.zoneID) }) failed=\(sent.failedZoneSaves.map { CloudSyncTrace.error($0.error) })"
+        case .sentRecordZoneChanges(let sent):
+            "sentRecordZoneChanges: saved=\(CloudSyncTrace.ids(sent.savedRecords.map { $0.recordID.recordName })) deleted=\(CloudSyncTrace.ids(sent.deletedRecordIDs.map(\.recordName))) failed=\(sent.failedRecordSaves.map { CloudSyncTrace.error($0.error) } + sent.failedRecordDeletes.values.map { CloudSyncTrace.error($0) })"
+        case .willFetchChanges: "willFetchChanges"
+        case .willFetchRecordZoneChanges(let fetch): "willFetchRecordZoneChanges: \(CloudSyncTrace.zone(fetch.zoneID))"
+        case .didFetchRecordZoneChanges(let fetch):
+            "didFetchRecordZoneChanges: \(CloudSyncTrace.zone(fetch.zoneID)) error=\(CloudSyncTrace.error(fetch.error))"
+        case .didFetchChanges:
+            "didFetchChanges: unfetched=\(engine.state.zoneIDsWithUnfetchedServerChanges.map(CloudSyncTrace.zone))"
+        case .willSendChanges: "willSendChanges: pending=\(engine.state.pendingRecordZoneChanges.count)"
+        case .didSendChanges: "didSendChanges"
+        @unknown default: "unknown event"
+        }
+        trace(line + mine)
+    }
+
+    private static func tokenData(_ token: CKSyncEngine.State.Serialization?) -> Data? {
+        token.flatMap { try? JSONEncoder().encode($0) }
+    }
+    #endif
+
     private func noteZoneFetch(error: CKError.Code?) throws {
         guard var state else { return }
         let before = state.zoneFetchError
@@ -1796,6 +1881,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         message: String? = nil
     ) async {
         guard let reportStatus else { return }
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        trace("status: \(phase.rawValue) pending=\(state?.pendingChanges.count ?? 0)")
+        #endif
         await reportStatus(CloudSyncSnapshot(
             phase: phase,
             pendingChangeCount: state?.pendingChanges.count ?? 0,

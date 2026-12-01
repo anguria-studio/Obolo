@@ -48,6 +48,7 @@ targets:
       - path: Shared/AppPaths.swift
       - path: Shared/CloudSyncService.swift
       - path: Shared/CloudKitSyncService.swift
+      - path: Shared/CloudSyncTrace.swift
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
       - path: App/Resources/Fonts
@@ -120,6 +121,7 @@ targets:
       - path: Shared/AppPaths.swift
       - path: Shared/CloudSyncService.swift
       - path: Shared/CloudKitSyncService.swift
+      - path: Shared/CloudSyncTrace.swift
       - path: iPhone/Sync
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift

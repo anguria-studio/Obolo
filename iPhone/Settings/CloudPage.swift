@@ -39,6 +39,11 @@ struct CloudPage: View {
                 }
                 if sync.isOn, let environment = sync.environment {
                     fact("Test iCloud") { Text(verbatim: environment.zone) }
+                    #if OBOLO_PHONE_DEV
+                    SettingsLinkRow(label: "Export trace", value: "") {
+                        if let trace = try? CloudSyncTrace.shared.copyForExport() { ShareFile.present(trace) }
+                    }
+                    #endif
                 }
             }
             notes

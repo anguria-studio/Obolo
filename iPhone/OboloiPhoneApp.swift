@@ -4,6 +4,9 @@ import UserNotifications
 
 @main
 struct OboloiPhoneApp: App {
+    #if OBOLO_PHONE_DEV
+    @UIApplicationDelegateAdaptor(TracedPushes.self) private var pushes
+    #endif
     @State private var library = PhoneLibrary(
         store: Self.store,
         logoFetcher: Self.logoFetcher,
@@ -104,3 +107,15 @@ struct OboloiPhoneApp: App {
         }
     }
 }
+
+#if OBOLO_PHONE_DEV
+/// Only notes that a push came: the sync engine listens for its own. The wait gives its fetch
+/// the time the system allows a push that wakes the app.
+final class TracedPushes: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        CloudSyncTrace.shared.log("push received: \(application.applicationState == .active ? "active" : "not active")")
+        try? await Task.sleep(for: .seconds(15))
+        return .newData
+    }
+}
+#endif
