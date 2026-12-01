@@ -107,7 +107,7 @@ private struct CalendarCell: View {
     }
 }
 
-/// Up to two logos over each other's edge, or one and how many more there are.
+/// Up to two logos over each other's edge, or one and how many more there are, centred.
 private struct CalendarLogos: View {
     let day: CalendarDay
     /// What is behind them: the line around each.
@@ -117,28 +117,24 @@ private struct CalendarLogos: View {
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 6, style: .continuous) }
 
     var body: some View {
-        // Seven points in, or less where two would not fit: a narrow phone's cell.
-        GeometryReader { proxy in
-            let pair = 2 * Self.size - CalendarGridSpace.overlap
-            HStack(spacing: -CalendarGridSpace.overlap) {
-                ForEach(day.logos) { subscription in
-                    PhoneIcon(subscription: subscription, size: Self.size)
-                        .background(shape.fill(edge))
-                        .overlay(shape.strokeBorder(edge, lineWidth: 1))
-                }
-                if day.more > 0 {
-                    Text(verbatim: "+\(day.more)")
-                        .font(PhoneDS.font(.monoMedium, 9))
-                        .foregroundStyle(PhoneDS.Palette.inkMuted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: Self.size, height: Self.size)
-                        .background(shape.fill(PhoneDS.Palette.bg300))
-                        .overlay(shape.strokeBorder(edge, lineWidth: 1))
-                }
+        HStack(spacing: -CalendarGridSpace.overlap) {
+            ForEach(day.logos) { subscription in
+                PhoneIcon(subscription: subscription, size: Self.size)
+                    .background(shape.fill(edge))
+                    .overlay(shape.strokeBorder(edge, lineWidth: 1))
             }
-            .padding(.leading, max(0, min(7, (proxy.size.width - pair) / 2)))
+            if day.more > 0 {
+                Text(verbatim: "+\(day.more)")
+                    .font(PhoneDS.font(.monoMedium, 9))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: Self.size, height: Self.size)
+                    .background(shape.fill(PhoneDS.Palette.bg300))
+                    .overlay(shape.strokeBorder(edge, lineWidth: 1))
+            }
         }
+        .frame(maxWidth: .infinity)
         .frame(height: Self.size)
     }
 }
