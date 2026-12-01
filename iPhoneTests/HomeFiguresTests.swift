@@ -45,6 +45,22 @@ struct HomeFiguresTests {
         return Ledger(document: document, today: today, calendar: calendar)
     }()
 
+    @Test("With no price in the base currency it says why, not that there is nothing")
+    func unrated() {
+        func text(_ count: Int, base: String, rated: Bool = false) -> String? {
+            var rates = RateTable(base: base)
+            if rated { rates.setRate(98, for: "EUR", updatedAt: Self.today) }
+            let document = StoreDocument(
+                subscriptions: Array(Self.ledger.document.subscriptions.prefix(count)), categories: Category.seeded,
+                rates: rates, settings: Settings(baseCurrency: base)
+            )
+            return HomeFigures(ledger: Ledger(document: document, today: Self.today, calendar: Self.calendar)).unratedText
+        }
+        #expect(text(4, base: "ALL") == "The prices of your 4 subscriptions have no exchange rate to ALL.")
+        #expect(text(1, base: "ALL") == "Your subscription’s price has no exchange rate to ALL.")
+        #expect(text(4, base: "ALL", rated: true) == nil && text(4, base: "EUR") == nil && text(0, base: "ALL") == nil)
+    }
+
     @Test("The readout's figures are the ledger's")
     func readout() {
         let figures = HomeFigures(ledger: Self.ledger)

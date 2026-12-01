@@ -282,7 +282,7 @@ struct HomeScreen: View {
     private func categoryChart(_ figures: HomeFigures) -> some View {
         ZStack {
             if figures.breakdown.slices.isEmpty {
-                emptyChart("Add a subscription to see where the money goes.")
+                emptyChart("Add a subscription to see where the money goes.", figures: figures)
             } else {
                 let slabs = memo.slabs(figures.breakdown)
                 let count = slabs.count
@@ -313,7 +313,7 @@ struct HomeScreen: View {
         let ring = memo.ring(figures)
         return ZStack {
             if figures.railItems.isEmpty {
-                emptyChart("Add a subscription to see what each one costs.")
+                emptyChart("Add a subscription to see what each one costs.", figures: figures)
             } else {
                 BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, isOnScreen: isOnScreen, settles: settles) { build in
                     RingChart(
@@ -382,13 +382,24 @@ struct HomeScreen: View {
         arc = category
     }
 
-    private func emptyChart(_ text: String) -> some View {
-        Text(text)
-            .font(PhoneDS.font(.sans, 15))
-            .foregroundStyle(PhoneDS.Palette.inkMuted)
-            .multilineTextAlignment(.center)
-            .frame(width: 240)
-            .position(x: ChartSpace.width / 2, y: ChartSpace.height / 2)
+    /// Nothing to draw: there are no subscriptions, or no price can be added up.
+    private func emptyChart(_ text: String, figures: HomeFigures) -> some View {
+        VStack(spacing: 10) {
+            Text(verbatim: figures.unratedText ?? text)
+                .font(PhoneDS.font(.sans, 15))
+                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            // The base currency and the rates are both there.
+            if figures.unratedText != nil {
+                Button("Open Settings", action: onSettings)
+                    .buttonStyle(FormPillStyle())
+                    .accessibilityLabel(Text(verbatim: "Open Settings"))
+                    .accessibilityIdentifier("home-unrated-settings")
+            }
+        }
+        .frame(width: 240)
+        .position(x: ChartSpace.width / 2, y: ChartSpace.height / 2)
     }
 
     // MARK: Rail

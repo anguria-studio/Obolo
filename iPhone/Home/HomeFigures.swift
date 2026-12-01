@@ -21,6 +21,8 @@ struct HomeFigures {
     let yearly: Decimal
     let attentionCount: Int
     let activeCount: Int
+    /// What bills and has no rate to the base currency, so is in no figure.
+    let unratedCount: Int
 
     let breakdown: HomeBreakdown
     /// What the picked month actually charges, paid and to come: a past month is all
@@ -41,8 +43,17 @@ struct HomeFigures {
         yearly = ledger.yearlyTotal
         attentionCount = ledger.fixableCount
         activeCount = ledger.activeCount
+        unratedCount = ledger.missingRateCount
         breakdown = ledger.homeBreakdown
         progress = ledger.monthProgress(containing: month ?? ledger.today, paidThrough: ledger.today)
+    }
+
+    /// Why the charts are empty though there are subscriptions; `nil` when there are none.
+    var unratedText: String? {
+        guard breakdown.slices.isEmpty, unratedCount > 0 else { return nil }
+        return unratedCount == 1
+            ? "Your subscription’s price has no exchange rate to \(currency)."
+            : "The prices of your \(unratedCount) subscriptions have no exchange rate to \(currency)."
     }
 
     /// The picked month is today's.
