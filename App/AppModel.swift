@@ -29,19 +29,6 @@ protocol CalendarSyncHook: Sendable {
     func reconcile(document: StoreDocument) async
 }
 
-/// The one thing `AppModel` asks the network for on its own: today's reference rates.
-///
-/// A protocol for the same reason as the two above, plus one more — the queueing in
-/// `refreshRates(force:)` is real behaviour with a real bug history, and the only way to
-/// prove "a forced refresh is never swallowed by the one already in the air" is to count
-/// the requests. A test cannot count requests it has to make to the ECB.
-protocol RateFetching: Sendable {
-    /// The published day and the rates to multiply by, for the codes that came back.
-    func fetch(base: String, symbols: [String]) async throws -> (asOf: Date, ratesToBase: [String: Decimal])
-}
-
-extension RateService: RateFetching {}
-
 // MARK: - App model
 
 /// The UI's source of truth.

@@ -81,7 +81,9 @@ struct PhoneRootView: View {
         }
         #endif
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.refreshLedger() }
+            guard phase == .active else { return }
+            model.refreshLedger()
+            Task { await model.refreshRates() }
         }
     }
 

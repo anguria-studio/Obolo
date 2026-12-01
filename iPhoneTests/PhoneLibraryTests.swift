@@ -275,7 +275,10 @@ struct PhoneLibraryTests {
     private func makeLibrary(store: DocumentStore, logos: PhoneLogoFiles = .standard) -> PhoneLibrary {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        return PhoneLibrary(store: store, logos: logos, calendar: calendar) {
+        // Nothing is ever asked over the network.
+        return PhoneLibrary(
+            store: store, logos: logos, rateService: RatesOffline(), defaults: UserDefaults(suiteName: UUID().uuidString)!, calendar: calendar
+        ) {
             day(15).startOfDay(in: calendar)
         }
     }

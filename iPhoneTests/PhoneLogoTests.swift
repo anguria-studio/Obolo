@@ -169,7 +169,8 @@ struct PhoneLogoTests {
         let folder = temporaryDirectory()
         let files = PhoneLogoFiles(directory: folder.appending(path: "Icons", directoryHint: .isDirectory))
         let model = PhoneLibrary(
-            store: DocumentStore(url: folder.appending(path: DocumentStore.fileName)), logos: files, logoFetcher: StubFetcher(logo: nil)
+            store: DocumentStore(url: folder.appending(path: DocumentStore.fileName)), logos: files, logoFetcher: StubFetcher(logo: nil),
+            rateService: RatesOffline(), defaults: UserDefaults(suiteName: UUID().uuidString)!
         )
         await model.load()
         return (model, files, folder)

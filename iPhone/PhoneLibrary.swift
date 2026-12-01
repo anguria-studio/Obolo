@@ -28,12 +28,30 @@ final class PhoneLibrary {
     private let logos: PhoneLogoFiles
     /// Looks logos up for the form.
     let logoFetcher: any LogoFetching
+    private let rateService: any RateFetching
+    /// Where this phone keeps when it last had an answer that changed no rate: not worth a
+    /// write of the library.
+    private let defaults: UserDefaults
     private let now: () -> Date
 
     private(set) var ledger: Ledger
     private(set) var isLoaded = false
     private(set) var isBusy = false
+    /// The write under way is of rates: one the user asks for waits for it, and is not refused.
+    @ObservationIgnored private var isWritingRates = false
     private(set) var loadError: String?
+
+    /// What one refresh of the rates asks for.
+    private struct RateRequest: Equatable {
+        let base: String
+        let symbols: [String]
+    }
+
+    /// The refresh in progress, one at a time, and what it is asking for.
+    @ObservationIgnored private var rateRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var inFlightRateRequest: RateRequest?
+    /// The single queued follow-up, and whether it is forced. `nil` is nothing queued.
+    @ObservationIgnored private var queuedRateRefresh: Bool?
 
     var document: StoreDocument { ledger.document }
 
@@ -41,12 +59,16 @@ final class PhoneLibrary {
         store: DocumentStore,
         logos: PhoneLogoFiles = .standard,
         logoFetcher: any LogoFetching = LogoFetcher(),
+        rateService: any RateFetching = RateService(),
+        defaults: UserDefaults = .standard,
         calendar: Calendar = .autoupdatingCurrent,
         now: @escaping () -> Date = Date.init
     ) {
         self.store = store
         self.logos = logos
         self.logoFetcher = logoFetcher
+        self.rateService = rateService
+        self.defaults = defaults
         self.calendar = calendar
         self.now = now
         ledger = Ledger(document: .initial(), today: now(), calendar: calendar)
@@ -62,6 +84,8 @@ final class PhoneLibrary {
 
         do {
             apply(try await readDocument())
+            // After the first figures, never before them.
+            Task { await refreshRates() }
         } catch {
             // readDocument records the error and leaves the last readable snapshot intact.
         }
@@ -202,6 +226,7 @@ final class PhoneLibrary {
                 logos.delete(previous)
             }
         }
+        refreshRatesForNewCurrencies()
         return subscription
     }
 
@@ -248,16 +273,114 @@ final class PhoneLibrary {
         if let filename = removed.icon.imageFilename { logos.delete(filename) }
     }
 
+    // MARK: Exchange rates
+
+    /// Asks for today's reference rates of the currencies this library uses, by the Mac's
+    /// rules (`AppModel.refreshRates`): once a day, or at once when forced, and never while
+    /// automatic rates are off. Silent: a failure leaves the stored rates as they are.
+    ///
+    /// One request at a time. A caller that wants what is already being asked waits for it; a
+    /// forced one, or one for other currencies, queues one more pass, which reads the library
+    /// when it runs.
+    func refreshRates(force: Bool = false) async {
+        guard isLoaded, loadError == nil else { return }
+        let request = RateRequest(
+            base: document.settings.baseCurrency, symbols: document.rates.currenciesNeedingRates(in: document)
+        )
+        if let inFlight = rateRefreshTask {
+            if force || request != inFlightRateRequest { queuedRateRefresh = (queuedRateRefresh ?? false) || force }
+            await inFlight.value
+            return
+        }
+        inFlightRateRequest = request
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var force = force
+            repeat {
+                await performRateRefresh(force: force)
+                // Any pass after the first takes its own answer from the queue.
+                force = false
+            } while queuedRateRefresh != nil
+            rateRefreshTask = nil
+            inFlightRateRequest = nil
+        }
+        rateRefreshTask = task
+        await task.value
+    }
+
+    private func performRateRefresh(force: Bool) async {
+        let force = force || (queuedRateRefresh ?? false)
+        queuedRateRefresh = nil
+        guard shouldRefreshRates(force: force) else { return }
+        let base = document.settings.baseCurrency
+        let symbols = document.rates.currenciesNeedingRates(in: document)
+        inFlightRateRequest = RateRequest(base: base, symbols: symbols)
+        guard let result = try? await rateService.fetch(base: base, symbols: symbols) else { return }
+        await storeRates(result.ratesToBase, asOf: result.asOf, base: base)
+    }
+
+    private func shouldRefreshRates(force: Bool) -> Bool {
+        guard document.settings.autoUpdateRates else { return false }
+        return RateRefreshPolicy.shouldRefresh(
+            lastCheckedAt: [document.rates.lastCheckedAt, lastUnchangedCheck].compactMap { $0 }.max(),
+            automaticAsOf: document.rates.automaticAsOf,
+            now: now(),
+            force: force,
+            hasCurrenciesNeedingRates: !document.rates.currenciesNeedingRates(in: document).isEmpty
+        )
+    }
+
+    private static let lastUnchangedCheckKey = "ratesLastUnchangedCheck"
+
+    private var lastUnchangedCheck: Date? { defaults.object(forKey: Self.lastUnchangedCheckKey) as? Date }
+
+    /// Folds the answer in, leaving typed rates alone, in a write of its own. One that changes
+    /// no rate writes nothing.
+    private func storeRates(_ ratesToBase: [String: Decimal], asOf: Date, base: String) async {
+        while isBusy { try? await Task.sleep(for: .milliseconds(20)) }
+        isWritingRates = true
+        defer { isWritingRates = false }
+        guard !isBusy, isLoaded, loadError == nil else { return }
+        isBusy = true
+        defer { isBusy = false }
+        guard var next = try? await readDocument() else { return }
+        // The base may have changed while the request was in the air.
+        guard next.settings.baseCurrency == base else { return }
+        let checked = DocumentStore.storedDate(now())
+        var rates = next.rates
+        rates.applyAutomatic(ratesToBase, asOf: asOf, checkedAt: next.rates.lastCheckedAt ?? checked)
+        guard rates != next.rates else {
+            defaults.set(checked, forKey: Self.lastUnchangedCheckKey)
+            return
+        }
+        rates.lastCheckedAt = checked
+        next.rates = rates
+        guard (try? await store.save(next)) != nil else { return }
+        apply(next)
+    }
+
+    /// A currency with nothing to convert it is worth a request of its own.
+    private func refreshRatesForNewCurrencies() {
+        let missing = document.rates.currenciesNeedingRates(in: document).contains { !document.rates.hasRate(for: $0) }
+        guard missing else { return }
+        Task { await refreshRates(force: true) }
+    }
+
     /// Claims the library for one write, and re-reads it first, so that a completed write
     /// elsewhere is visible and a file which no longer decodes is left intact. The caller
     /// gives it back (`isBusy`).
     private func beginWrite() async throws -> StoreDocument {
+        while isBusy, isWritingRates { try? await Task.sleep(for: .milliseconds(10)) }
         guard !isBusy else { throw WriteError.busy }
         guard isLoaded, loadError == nil else { throw WriteError.notLoaded }
         isBusy = true
         do {
             let latest = try await readDocument()
-            if latest != document { apply(latest) }
+            if latest != document {
+                apply(latest)
+                // Changed elsewhere, it can bring a currency of its own.
+                refreshRatesForNewCurrencies()
+            }
             return latest
         } catch {
             isBusy = false

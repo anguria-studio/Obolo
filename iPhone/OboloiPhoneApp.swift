@@ -6,6 +6,7 @@ struct OboloiPhoneApp: App {
     @State private var library = PhoneLibrary(
         store: Self.store,
         logoFetcher: Self.logoFetcher,
+        rateService: Self.rateService,
         now: PhoneClock.now
     )
 
@@ -28,6 +29,16 @@ struct OboloiPhoneApp: App {
         if UserDefaults.standard.string(forKey: "fixture") != nil { return PhoneFixture.LogoStub() }
         #endif
         return LogoFetcher()
+    }
+
+    private static var rateService: any RateFetching {
+        #if DEBUG
+        // A fixture, or a held clock, is a test: nothing is asked over the network.
+        if UserDefaults.standard.string(forKey: "fixture") != nil || UserDefaults.standard.string(forKey: "today") != nil {
+            return PhoneFixture.RatesStub()
+        }
+        #endif
+        return RateService()
     }
 
     var body: some Scene {

@@ -57,6 +57,18 @@ enum PhoneFixture: String, CaseIterable {
         func fetchDarkVersion(domain: String) async -> Data? { nil }
     }
 
+    /// What rate lookups answer in a fixture: `-rateStub 0.95` gives every currency that rate,
+    /// anything else has no connection.
+    struct RatesStub: RateFetching {
+        let rate = Decimal(string: UserDefaults.standard.string(forKey: "rateStub") ?? "")
+
+        func fetch(base: String, symbols: [String]) async throws -> (asOf: Date, ratesToBase: [String: Decimal]) {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let rate else { throw RateService.Failure.offline }
+            return (PhoneClock.now(), Dictionary(uniqueKeysWithValues: symbols.map { ($0, rate) }))
+        }
+    }
+
     /// The store to open for `-fixture`, if one was asked for.
     static func requestedStore() -> DocumentStore? {
         guard let fixture = UserDefaults.standard.string(forKey: "fixture").flatMap(PhoneFixture.init) else { return nil }
