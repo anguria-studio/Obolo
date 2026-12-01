@@ -259,7 +259,8 @@ struct FormRulesTests {
         rate["chf"] = " 1,05 "
         #expect(rate.value("CHF") == Decimal(string: "1.05") && !rate.isEmpty)
         #expect(rate.applied(to: table, currency: "CHF").rate(for: "CHF") == Decimal(string: "1.05"))
-        for text in ["", "0", "0,00", "abc", "1.2.3", "-1", "1 2"] {
+        // Edit keeps its row marked while it is one of these.
+        for text in ["", "0", ",", "0,", "0,0", "0,00", "abc", "1.2.3", "-1", "1 2"] {
             rate["CHF"] = text
             #expect(rate.value("CHF") == nil && rate.applied(to: table, currency: "CHF") == table)
         }
