@@ -213,17 +213,18 @@ struct FormSegments<Value: Hashable>: View {
 struct FormPillStyle: ButtonStyle {
     var height: CGFloat = 32
     var isPrimary = false
+    var isDestructive = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .phoneLabel(color: isPrimary ? PhoneDS.Palette.accentInk : PhoneDS.Palette.ink)
+            .phoneLabel(color: isPrimary ? PhoneDS.Palette.accentInk : isDestructive ? PhoneDS.Palette.danger : PhoneDS.Palette.ink)
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 12)
             .frame(height: height)
             .background(Capsule().fill(isPrimary ? PhoneDS.Palette.accent : .clear))
-            .overlay(Capsule().strokeBorder(isPrimary ? .clear : PhoneDS.Palette.lineStrong, lineWidth: 1))
+            .overlay(Capsule().strokeBorder(isPrimary ? .clear : isDestructive ? PhoneDS.Palette.danger : PhoneDS.Palette.lineStrong, lineWidth: 1))
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.5)
             .frame(height: 44)
             .contentShape(Rectangle())

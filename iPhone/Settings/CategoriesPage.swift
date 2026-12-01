@@ -227,7 +227,7 @@ private struct CategoryPatch: View {
     }
 }
 
-/// A category's name, its colour, and the way to delete it.
+/// A category's name and its colour, and the way to delete it.
 private struct CategoryPanel: View {
     let model: PhoneLibrary
     let id: OboloCore.Category.ID
@@ -275,7 +275,7 @@ private struct CategoryPanel: View {
                 line
                 hues(category)
                 line
-                deletion(category)
+                pills(category)
             }
             .frame(width: width)
         }
@@ -352,37 +352,23 @@ private struct CategoryPanel: View {
         .padding(.vertical, 8)
     }
 
-    @ViewBuilder
-    private func deletion(_ category: OboloCore.Category) -> some View {
-        if let reason = model.document.reasonToKeep(category) {
-            Text(verbatim: reason)
-                .font(PhoneDS.font(.sans, 13))
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .accessibilityIdentifier("category-reason")
-        } else {
-            let message = model.document.deleteMessage(for: category)
-            Button { confirms = true } label: {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Delete category")
-                        .font(PhoneDS.font(.sans, 16))
-                        .foregroundStyle(PhoneDS.Palette.danger)
-                    Text(verbatim: message.hasSuffix(".") ? String(message.dropLast()) : message)
-                        .font(PhoneDS.font(.mono, 12))
-                        .tracking(0.24)
-                        .foregroundStyle(PhoneDS.Palette.inkMuted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-                .padding(.horizontal, 16)
-                .contentShape(Rectangle())
+    /// Delete, where it may go, and Done.
+    private func pills(_ category: OboloCore.Category) -> some View {
+        HStack(spacing: 8) {
+            if model.document.canDelete(category) {
+                Button { confirms = true } label: { Text(verbatim: "Delete") }
+                    .buttonStyle(FormPillStyle(isDestructive: true))
+                    .accessibilityLabel(Text(verbatim: "Delete category"))
+                    .accessibilityIdentifier("category-delete")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("category-delete")
+            Spacer(minLength: 0)
+            Button(action: onClose) { Text(verbatim: "Done") }
+                .buttonStyle(FormPillStyle(isPrimary: true))
+                .accessibilityLabel(Text(verbatim: "Done"))
+                .accessibilityIdentifier("category-done")
         }
+        .padding(.horizontal, 16)
+        // The pills' touch reaches 6 pt past what is drawn.
+        .padding(.vertical, 6)
     }
 }

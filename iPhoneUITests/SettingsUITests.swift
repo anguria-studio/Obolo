@@ -107,7 +107,7 @@ final class SettingsUITests: XCTestCase {
         XCTAssertLessThan(app.buttons["category-delete"].frame.maxY, app.keyboards.firstMatch.frame.minY)
         name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "Tools\n")
         sleep(1)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        app.buttons["category-done"].tap()
         XCTAssertTrue(row("Tools").waitForExistence(timeout: 3))
         sleep(1)
         XCTAssertFalse(row("Software").exists)
@@ -131,9 +131,9 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(row("Other").label.hasPrefix("Other, "), row("Other").label)
         sleep(1)
 
-        // Other stays, and says why.
+        // Other stays.
         row("Other").tap()
-        XCTAssertTrue(app.staticTexts["category-reason"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["category-done"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["category-delete"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         sleep(1)
