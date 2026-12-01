@@ -348,7 +348,8 @@ struct SubscriptionFormSheet: View {
 
     /// "1 $ in €", typed in place.
     private var rateRow: some View {
-        let isMarked = marksMissing && rate[currency].isEmpty
+        // Until it is a rate: a zero, or a comma alone, fills nothing in.
+        let isMarked = marksMissing && rate.value(currency) == nil
         let label = "1 \(SubscriptionDraft.symbol(of: currency, locale: locale)) in "
             + SubscriptionDraft.symbol(of: model.document.settings.baseCurrency, locale: locale)
         return FormRow(LocalizedStringKey(label)) {
