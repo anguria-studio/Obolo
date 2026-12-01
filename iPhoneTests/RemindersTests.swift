@@ -215,5 +215,11 @@ struct RemindersTests {
         let loaded = count
         try await library.setAutoUpdateRates(!library.document.settings.autoUpdateRates)
         #expect(count > loaded)
+        try await library.setNotificationsEnabled(false)
+        try await library.setDefaultReminderLead(7)
+        try await library.setNotificationTime(DateComponents(hour: 18, minute: 30))
+        let settings = try await store.load().settings
+        #expect(!settings.notificationsEnabled && settings.defaultReminderLeadDays == 7)
+        #expect(settings.notificationTime == DateComponents(hour: 18, minute: 30))
     }
 }

@@ -9,6 +9,7 @@ struct SettingsSheet: View {
     }
 
     let model: PhoneLibrary
+    let reminders: PhoneReminders
 
     @State private var path: [Page] = []
     @State private var problem: String?
@@ -17,7 +18,7 @@ struct SettingsSheet: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            SettingsRootPage(model: model, path: $path, write: write, onClose: { dismiss() })
+            SettingsRootPage(model: model, reminders: reminders, path: $path, write: write, onClose: { dismiss() })
                 .navigationDestination(for: Page.self) { page in
                     switch page {
                     case .rates: RatesPage(model: model, write: write)
@@ -48,6 +49,7 @@ typealias SettingsWrite = (@escaping @MainActor () async throws -> Void) -> Void
 
 private struct SettingsRootPage: View {
     let model: PhoneLibrary
+    let reminders: PhoneReminders
     @Binding var path: [SettingsSheet.Page]
     let write: SettingsWrite
     let onClose: () -> Void
@@ -74,6 +76,7 @@ private struct SettingsRootPage: View {
                     path.append(.categories)
                 }
             }
+            RemindersSection(model: model, reminders: reminders, write: write)
             SettingsSection(title: "Your data") {
                 SettingsLinkRow(label: "Import & export", value: "") { path.append(.data) }
             }

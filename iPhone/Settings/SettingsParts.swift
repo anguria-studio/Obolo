@@ -127,6 +127,8 @@ struct SettingsLinkRow: View {
     var isMono = false
     /// A panel, rather than a page.
     var isPanel = false
+    /// Its wheels are open under it.
+    var isOpen = false
     var onFrame: (CGRect) -> Void = { _ in }
     let action: () -> Void
 
@@ -141,11 +143,12 @@ struct SettingsLinkRow: View {
                 Text(verbatim: value)
                     .font(PhoneDS.font(isMono ? .mono : .sans, 15))
                     .monospacedDigit()
-                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
                     .lineLimit(1)
                 Image(systemName: isPanel ? "chevron.down" : "chevron.right")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
                     .frame(width: 16)
                     .padding(.leading, 4)
             }

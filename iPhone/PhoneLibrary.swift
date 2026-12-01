@@ -416,6 +416,18 @@ final class PhoneLibrary {
         if isOn { Task { await refreshRates(force: true) } }
     }
 
+    func setNotificationsEnabled(_ isOn: Bool) async throws {
+        try await change { $0.settings.notificationsEnabled = isOn }
+    }
+
+    func setDefaultReminderLead(_ days: Int) async throws {
+        try await change { $0.settings.defaultReminderLeadDays = days }
+    }
+
+    func setNotificationTime(_ time: DateComponents) async throws {
+        try await change { $0.settings.notificationTime = DateComponents(hour: time.hour, minute: time.minute) }
+    }
+
     /// A typed rate. One that is not above zero keeps the old.
     func setRate(_ value: Decimal, for currency: String) async throws {
         guard value > 0 else { return }

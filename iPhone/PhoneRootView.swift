@@ -81,7 +81,7 @@ struct PhoneRootView: View {
             SubscriptionFormSheet(model: model, original: nil, draft: route.draft)
         }
         .sheet(isPresented: $showsSettings) {
-            SettingsSheet(model: model)
+            SettingsSheet(model: model, reminders: reminders)
         }
         #if DEBUG
         .onAppear {
