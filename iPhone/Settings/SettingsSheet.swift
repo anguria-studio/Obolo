@@ -3,12 +3,16 @@ import SwiftUI
 
 /// Settings, over Home. Every change applies at once.
 struct SettingsSheet: View {
-    enum Page: Hashable { case rates, categories }
+    enum Page: Hashable {
+        case rates, categories, data
+        case importing(ImportFile)
+    }
 
     let model: PhoneLibrary
 
     @State private var path: [Page] = []
     @State private var problem: String?
+    @State private var notes = DataNotes()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -18,6 +22,8 @@ struct SettingsSheet: View {
                     switch page {
                     case .rates: RatesPage(model: model, write: write)
                     case .categories: CategoriesPage(model: model, write: write)
+                    case .data: DataPage(model: model, path: $path, notes: $notes)
+                    case .importing(let file): ImportPage(model: model, file: file, path: $path, notes: $notes)
                     }
                 }
         }
@@ -66,6 +72,9 @@ private struct SettingsRootPage: View {
                 SettingsLinkRow(label: "Categories", value: "\(model.document.categories.count)", isMono: true) {
                     path.append(.categories)
                 }
+            }
+            SettingsSection(title: "Your data") {
+                SettingsLinkRow(label: "Import & export", value: "") { path.append(.data) }
             }
             footer
         }

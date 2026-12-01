@@ -430,6 +430,64 @@ final class PhoneLibrary {
         Task { await refreshRates(force: true) }
     }
 
+    // MARK: Import, export and backup
+
+    /// What a CSV holds, against the library as it is. Nothing is written.
+    func previewImport(_ data: Data, named name: String) throws -> ImportPreview {
+        var preview = try CSVImporter.preview(data: data, document: document, calendar: calendar, locale: .current, now: now())
+        preview.sourceName = name
+        return preview
+    }
+
+    /// Writes the picked rows, by line. The file is read again against the library as it is
+    /// now: it may have changed since the rows were shown.
+    func importCSV(_ data: Data, selected: Set<Int>, createMissingCategories: Bool) async throws -> ImportResult {
+        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
+        let latest = try await beginWrite()
+        defer { isBusy = false }
+        let preview = try CSVImporter.preview(data: data, document: latest, calendar: calendar, locale: .current, now: now())
+        var next = latest
+        let result = CSVImporter.apply(preview.keeping(selected), to: &next, createMissingCategories: createMissingCategories)
+        if result.inserted > 0 { next.settings.hasCompletedFirstRun = true }
+        if next != latest {
+            try await store.save(next)
+            apply(next)
+        }
+        refreshRatesForNewCurrencies()
+        return result
+    }
+
+    /// The Mac's CSV, in a file of its own to be shared.
+    func exportCSV() throws -> URL {
+        let url = try Self.temporaryFile("Obolo.csv")
+        try CSVExporter.export(document).write(to: url, options: .atomic)
+        return url
+    }
+
+    /// The whole library as the Mac backs it up, in a file of its own to be shared.
+    func backUp() async throws -> URL {
+        let url = try Self.temporaryFile("Obolo \(now().formatted(.iso8601.year().month().day())).json")
+        try await store.backup(to: url)
+        return url
+    }
+
+    /// In a folder of its own, so that its name is the one shown.
+    private static func temporaryFile(_ name: String) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appending(path: name, directoryHint: .notDirectory)
+    }
+
+    private static let lastBackupKey = "lastBackup"
+
+    /// When a backup was last shared from this phone.
+    private(set) var lastBackup: Date? {
+        get { access(keyPath: \.lastBackup); return defaults.object(forKey: Self.lastBackupKey) as? Date }
+        set { withMutation(keyPath: \.lastBackup) { defaults.set(newValue, forKey: Self.lastBackupKey) } }
+    }
+
+    func backupWasShared() { lastBackup = now() }
+
     /// Trimmed; an empty name keeps the old.
     func renameCategory(_ id: OboloCore.Category.ID, to name: String) async throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -84,6 +84,9 @@ private struct EdgeSwipeBack: UIViewControllerRepresentable {
 struct SettingsSection<Content: View>: View {
     var title: String?
     var note: LocalizedStringKey?
+    /// What just happened, under the note's place.
+    var result: String?
+    var resultIsError = false
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -101,6 +104,14 @@ struct SettingsSection<Content: View>: View {
                 Text(note)
                     .font(PhoneDS.font(.sans, 13))
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+            }
+            if let result {
+                Text(verbatim: result)
+                    .font(PhoneDS.font(.sans, 13))
+                    .foregroundStyle(resultIsError ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16)
@@ -146,6 +157,32 @@ struct SettingsLinkRow: View {
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityValue(value)
         .accessibilityIdentifier("settings-\(label)")
+    }
+}
+
+/// A row with a second line that opens something.
+struct SettingsActionRow: View {
+    let title: String
+    let detail: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                SettingsLines(title: title, detail: detail)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .frame(width: 16)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: detail == nil ? 50 : 60)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityHint(Text(verbatim: detail ?? ""))
+        .accessibilityIdentifier("settings-\(title)")
     }
 }
 

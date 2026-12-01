@@ -38,6 +38,7 @@ targets:
       - path: Shared/RateService.swift
       - path: Shared/AttentionIssue.swift
       - path: Shared/CategoryRules.swift
+      - path: Shared/ImportSelection.swift
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
       - path: App/Resources/Fonts
@@ -98,6 +99,7 @@ targets:
       - path: Shared/RateService.swift
       - path: Shared/AttentionIssue.swift
       - path: Shared/CategoryRules.swift
+      - path: Shared/ImportSelection.swift
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift
       - path: Shared/HomeBuildLog.swift
