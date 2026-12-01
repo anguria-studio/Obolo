@@ -246,4 +246,45 @@ struct FormRulesTests {
             #expect(same == draft() || same.subscription() == Self.full)
         }
     }
+
+    // MARK: What is missing
+
+    @Test("A rate is asked for only where there is none, and is read above zero")
+    func rate() {
+        var table = RateTable(base: "EUR")
+        table.setRate(2, for: "USD", updatedAt: .distantPast)
+        var rate = FormRate()
+        #expect(!rate.isAsked("EUR", rates: table) && !rate.isAsked("usd", rates: table) && rate.isAsked("CHF", rates: table))
+        #expect(rate.isEmpty && rate.value("CHF") == nil)
+        rate["chf"] = " 1,05 "
+        #expect(rate.value("CHF") == Decimal(string: "1.05") && !rate.isEmpty)
+        #expect(rate.applied(to: table, currency: "CHF").rate(for: "CHF") == Decimal(string: "1.05"))
+        for text in ["", "0", "0,00", "abc", "1.2.3", "-1", "1 2"] {
+            rate["CHF"] = text
+            #expect(rate.value("CHF") == nil && rate.applied(to: table, currency: "CHF") == table)
+        }
+        // Each currency has its own.
+        rate["CHF"] = "1.1"
+        #expect(rate["GBP"].isEmpty && rate.value("GBP") == nil)
+        // One that arrives hides an empty row, and keeps a typed one.
+        table.applyAutomatic(["CHF": 1, "GBP": 1], asOf: .distantPast)
+        #expect(rate.isAsked("CHF", rates: table) && !rate.isAsked("GBP", rates: table))
+    }
+
+    @Test("A date is missing from what is billed, unless it is a trial with an end")
+    func missingDate() {
+        var draft = SubscriptionDraft(
+            Subscription(name: "A", categoryID: Category.seeded[0].id, price: 5, currency: "EUR", cycle: .monthly), isNew: false
+        )
+        #expect(draft.lacksDate)
+        draft.status = .trial
+        #expect(draft.lacksDate)
+        draft.hasEndDate = true
+        #expect(!draft.lacksDate)
+        draft.status = .cancelled
+        #expect(!draft.lacksDate)
+        draft.status = .active
+        draft.hasAnchor = true
+        #expect(!draft.lacksDate)
+    }
 }

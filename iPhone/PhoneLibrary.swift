@@ -163,7 +163,7 @@ final class PhoneLibrary {
     @discardableResult
     func save(
         _ draft: SubscriptionDraft, replacing original: Subscription? = nil, copying source: Subscription? = nil,
-        logo: FormLogo.Found? = nil
+        logo: FormLogo.Found? = nil, rate: (currency: String, value: Decimal)? = nil
     ) async throws -> Subscription {
         guard var subscription = draft.subscription() else { throw WriteError.invalidDraft }
         if let original, original.id != subscription.id { throw WriteError.invalidDraft }
@@ -209,9 +209,13 @@ final class PhoneLibrary {
         if let logo, let filename = logos.store(logo.logo, dark: logo.dark, for: subscription.id) {
             subscription.icon = .image(filename)
         }
-        if subscription != stored {
+        // A rate typed in the form: the Mac's own kind, kept with the subscription or not at all.
+        var rates = latest.rates
+        if let rate, rate.value > 0 { rates.setRate(rate.value, for: rate.currency, updatedAt: DocumentStore.storedDate(today)) }
+        if subscription != stored || rates != latest.rates {
             var next = latest
             next.upsert(subscription)
+            next.rates = rates
             do {
                 try await store.save(next)
             } catch {

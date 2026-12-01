@@ -27,6 +27,22 @@ extension View {
     }
 }
 
+extension View {
+    /// The row to fill in.
+    func formMark(_ isOn: Bool) -> some View {
+        overlay {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(PhoneDS.Palette.warning.opacity(0.08))
+                .strokeBorder(PhoneDS.Palette.warning.opacity(0.45), lineWidth: 1)
+                .padding(1)
+                .opacity(isOn ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .animation(.easeOut(duration: 0.15), value: isOn)
+    }
+}
+
 /// A label and its field.
 struct FormRow<Field: View>: View {
     let label: LocalizedStringKey
@@ -56,6 +72,8 @@ struct FormButtonRow<Leading: View>: View {
     let value: String
     var isMono = false
     var isEmpty = false
+    /// It is what is missing: its empty value is a warning.
+    var isMarked = false
     /// Its wheels are open under it; `nil` where it opens something else.
     var isOpen: Bool?
     let onFrame: (CGRect) -> Void
@@ -63,13 +81,14 @@ struct FormButtonRow<Leading: View>: View {
     let trailing: Leading
 
     init(
-        _ label: String, value: String, isMono: Bool = false, isEmpty: Bool = false, isOpen: Bool? = nil,
+        _ label: String, value: String, isMono: Bool = false, isEmpty: Bool = false, isMarked: Bool = false, isOpen: Bool? = nil,
         onFrame: @escaping (CGRect) -> Void = { _ in }, action: @escaping () -> Void, @ViewBuilder trailing: () -> Leading
     ) {
         self.label = label
         self.value = value
         self.isMono = isMono
         self.isEmpty = isEmpty
+        self.isMarked = isMarked
         self.isOpen = isOpen
         self.onFrame = onFrame
         self.action = action
@@ -87,7 +106,7 @@ struct FormButtonRow<Leading: View>: View {
                 trailing
                 Text(verbatim: value)
                     .font(PhoneDS.font(isMono ? .mono : .sans, 15))
-                    .foregroundStyle(isOpen == true ? PhoneDS.Palette.accent : isEmpty ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink)
+                    .foregroundStyle(isOpen == true ? PhoneDS.Palette.accent : isMarked ? PhoneDS.Palette.warning : isEmpty ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11))
@@ -110,10 +129,10 @@ struct FormButtonRow<Leading: View>: View {
 
 extension FormButtonRow where Leading == EmptyView {
     init(
-        _ label: String, value: String, isMono: Bool = false, isEmpty: Bool = false, isOpen: Bool? = nil,
+        _ label: String, value: String, isMono: Bool = false, isEmpty: Bool = false, isMarked: Bool = false, isOpen: Bool? = nil,
         onFrame: @escaping (CGRect) -> Void = { _ in }, action: @escaping () -> Void
     ) {
-        self.init(label, value: value, isMono: isMono, isEmpty: isEmpty, isOpen: isOpen, onFrame: onFrame, action: action) { EmptyView() }
+        self.init(label, value: value, isMono: isMono, isEmpty: isEmpty, isMarked: isMarked, isOpen: isOpen, onFrame: onFrame, action: action) { EmptyView() }
     }
 }
 
@@ -123,9 +142,10 @@ struct FormTextField: View {
     let prompt: String
     let face: PhoneDS.Face
     var axis: Axis = .horizontal
+    var promptColor = PhoneDS.Palette.inkDisabled
 
     var body: some View {
-        TextField("", text: $text, prompt: Text(verbatim: prompt).foregroundStyle(PhoneDS.Palette.inkDisabled), axis: axis)
+        TextField("", text: $text, prompt: Text(verbatim: prompt).foregroundStyle(promptColor), axis: axis)
             .font(PhoneDS.font(face, 15))
             .foregroundStyle(PhoneDS.Palette.ink)
             .tint(PhoneDS.Palette.accent)

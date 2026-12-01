@@ -754,9 +754,8 @@ final class TabBarUITests: XCTestCase {
         XCTAssertTrue(home.waitForSelected(timeout: 5))
         XCTAssertFalse(app.staticTexts["form-title"].exists)
 
-        // The ⚠ pill opens All.
-        app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "attention")).firstMatch.tap()
         let all = app.tabBars.buttons["All"].firstMatch
+        all.tap()
         XCTAssertTrue(all.waitForSelected())
 
         // Scrolling the list down minimises the bar; scrolling up brings it back.

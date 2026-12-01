@@ -14,7 +14,7 @@ struct HomeScreen: View {
     let model: PhoneLibrary
     /// The month panel, which the app's shell shows over everything.
     @Binding var monthPanel: MonthPanelRequest?
-    let onAttention: () -> Void
+    let onAttention: (CGRect) -> Void
     let onSettings: () -> Void
 
     @State private var chart: HomeChart = .subs

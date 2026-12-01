@@ -36,6 +36,7 @@ targets:
       - path: Shared/LogoFetcher.swift
       - path: Shared/LogoRaster.swift
       - path: Shared/RateService.swift
+      - path: Shared/AttentionIssue.swift
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
       - path: App/Resources/Fonts
@@ -93,6 +94,7 @@ targets:
       - path: Shared/LogoFetcher.swift
       - path: Shared/LogoRaster.swift
       - path: Shared/RateService.swift
+      - path: Shared/AttentionIssue.swift
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift
       - path: Shared/HomeBuildLog.swift

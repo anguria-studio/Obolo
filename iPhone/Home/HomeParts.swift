@@ -433,10 +433,12 @@ struct HomeTopBar: View {
     /// The pill was tapped; its frame, in the screen's coordinates.
     let onMonths: (CGRect) -> Void
     let attentionCount: Int
-    let onAttention: () -> Void
+    /// The ⚠ pill was tapped; its frame, in the screen's coordinates.
+    let onAttention: (CGRect) -> Void
     let onSettings: () -> Void
 
     @State private var pillFrame: CGRect = .zero
+    @State private var attentionFrame: CGRect = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -466,19 +468,13 @@ struct HomeTopBar: View {
             Spacer(minLength: 0)
 
             if attentionCount > 0 {
-                Button(action: onAttention) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.system(size: 12, weight: .regular))
-                        Text(verbatim: "\(attentionCount)")
-                    }
-                    .phoneLabel(color: PhoneDS.Palette.warning)
-                    .padding(.horizontal, 13)
-                    .frame(height: 32)
-                    .overlay(Capsule().stroke(PhoneDS.Palette.warning.opacity(0.35), lineWidth: 1))
-                    .contentShape(Capsule())
+                Button { onAttention(attentionFrame) } label: {
+                    AttentionPill(count: attentionCount)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { attentionFrame = $0 }
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("home-attention")
                 .accessibilityLabel("\(attentionCount) \(attentionCount == 1 ? "subscription needs" : "subscriptions need") attention")
             }
 

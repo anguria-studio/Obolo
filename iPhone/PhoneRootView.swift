@@ -22,6 +22,9 @@ struct PhoneRootView: View {
     @State private var newSubscription: NewSubscription?
     @State private var showsSettings = false
     @State private var monthPanel: MonthPanelRequest?
+    @State private var attentionPanel: AttentionRequest?
+    /// What is being fixed, from Home's ⚠ pill.
+    @State private var fixing: FixRoute?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -30,7 +33,7 @@ struct PhoneRootView: View {
                 HomeScreen(
                     model: model,
                     monthPanel: $monthPanel,
-                    onAttention: { section = .all },
+                    onAttention: openAttention,
                     onSettings: { showsSettings = true }
                 )
                 .lastTabAction(presentAdd)
@@ -64,6 +67,10 @@ struct PhoneRootView: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(PhoneDS.Palette.accent)
         .monthPanel($monthPanel)
+        .attentionPanel($attentionPanel)
+        .sheet(item: $fixing) { route in
+            SubscriptionFormSheet(model: model, original: route.original, draft: route.draft, marksMissing: true)
+        }
         .preferredColorScheme(.dark)
         .sheet(item: $newSubscription) { route in
             SubscriptionFormSheet(model: model, original: nil, draft: route.draft)
@@ -123,6 +130,27 @@ struct PhoneRootView: View {
     private func presentAdd() {
         guard model.isLoaded, model.loadError == nil else { return }
         newSubscription = NewSubscription(draft: model.newDraft())
+    }
+
+    /// One thing to fix opens at once; of more, the panel asks which.
+    private func openAttention(under pill: CGRect) {
+        let rows = model.ledger.issueRows
+        if rows.count == 1 {
+            fix(rows[0].id)
+        } else if rows.count > 1 {
+            PhonePanels.withoutAnimation { attentionPanel = AttentionRequest(anchor: pill, rows: rows, onPick: fix) }
+        }
+    }
+
+    private func fix(_ id: Subscription.ID) {
+        guard let subscription = model.subscription(id) else { return }
+        fixing = FixRoute(original: subscription, draft: model.editDraft(subscription))
+    }
+
+    private struct FixRoute: Identifiable {
+        let id = UUID()
+        let original: Subscription
+        let draft: SubscriptionDraft
     }
 
     private struct NewSubscription: Identifiable {

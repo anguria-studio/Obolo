@@ -39,7 +39,7 @@ struct HomeFigures {
         previousMonth = calendar.date(byAdding: .month, value: -1, to: ledger.today) ?? ledger.today
         change = ledger.monthlyTotalChange(since: previousMonth)
         yearly = ledger.yearlyTotal
-        attentionCount = ledger.needsAttention.count
+        attentionCount = ledger.fixableCount
         activeCount = ledger.activeCount
         breakdown = ledger.homeBreakdown
         progress = ledger.monthProgress(containing: month ?? ledger.today, paidThrough: ledger.today)
@@ -251,4 +251,14 @@ enum HomeText {
     }
 
     static func payments(_ count: Int) -> String { count == 1 ? "payment" : "payments" }
+}
+
+extension AttentionIssue {
+    /// The phone's words for it.
+    var words: String {
+        switch self {
+        case .noDate: "No payment date"
+        case .missingRate(let currency): "No \(Subscription.normalizedCurrency(currency)) rate"
+        }
+    }
 }

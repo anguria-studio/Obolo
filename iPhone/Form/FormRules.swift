@@ -97,6 +97,11 @@ extension SubscriptionDraft {
         return symbol.isEmpty ? currency : symbol
     }
 
+    // MARK: What is missing
+
+    /// There is no day to be due on: a trial with an end has that one.
+    var lacksDate: Bool { !hasAnchor && status.isBilling && !(status == .trial && hasEndDate) }
+
     // MARK: Status and options
 
     mutating func select(_ status: Status, today: Date, calendar: Calendar) {
@@ -229,5 +234,43 @@ extension FormDay {
         case .firstPayment, .trialEnds: true
         case .change: false
         }
+    }
+}
+
+/// The rate of the price's currency, asked for only while it has none.
+struct FormRate: Equatable {
+    /// What was typed, for each currency the form has been in.
+    private(set) var typed: [String: String] = [:]
+
+    /// The field's text for a currency.
+    subscript(currency: String) -> String {
+        get { typed[Subscription.normalizedCurrency(currency)] ?? "" }
+        set { typed[Subscription.normalizedCurrency(currency)] = newValue }
+    }
+
+    var isEmpty: Bool { typed.values.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+
+    /// Whether the form asks for it: it has no rate, or one arrived after something was typed.
+    func isAsked(_ currency: String, rates: RateTable) -> Bool {
+        let code = Subscription.normalizedCurrency(currency)
+        guard code != rates.base else { return false }
+        return !rates.hasRate(for: code) || !self[code].trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// What was typed, as a rate: above zero, as on the Mac.
+    func value(_ currency: String) -> Decimal? {
+        let text = self[currency].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard !text.isEmpty, text.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }), text.filter({ $0 == "." }).count <= 1,
+              let value = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), value > 0
+        else { return nil }
+        return value
+    }
+
+    /// The rates with the typed one among them, for the line under the amount.
+    func applied(to rates: RateTable, currency: String) -> RateTable {
+        guard isAsked(currency, rates: rates), let value = value(currency) else { return rates }
+        var result = rates
+        result.setRate(value, for: currency, updatedAt: .distantPast)
+        return result
     }
 }

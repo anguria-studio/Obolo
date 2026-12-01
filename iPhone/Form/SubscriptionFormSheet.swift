@@ -4,7 +4,7 @@ import SwiftUI
 /// New and Edit: one form over the draft both apps share.
 struct SubscriptionFormSheet: View {
     enum Field: Hashable {
-        case name, website, amount, count, account, notes
+        case name, website, amount, count, account, notes, rate
         case price(SubscriptionDraft.PriceTarget)
     }
 
@@ -12,7 +12,10 @@ struct SubscriptionFormSheet: View {
     let original: Subscription?
     /// What a new one is a copy of.
     let copying: Subscription?
+    /// Opened to fill in what is missing, which is marked until it has a value.
+    let marksMissing: Bool
 
+    @State private var rate = FormRate()
     @State private var draft: SubscriptionDraft
     @State private var logo: FormLogo
     @State private var cycle: FormCycle
@@ -35,8 +38,11 @@ struct SubscriptionFormSheet: View {
     private let initialDraft: SubscriptionDraft
     private let initialCycle: FormCycle
 
-    init(model: PhoneLibrary, original: Subscription?, draft: SubscriptionDraft, copying: Subscription? = nil) {
+    init(
+        model: PhoneLibrary, original: Subscription?, draft: SubscriptionDraft, copying: Subscription? = nil, marksMissing: Bool = false
+    ) {
         self.model = model
+        self.marksMissing = marksMissing
         self.original = original
         self.copying = copying
         initialDraft = draft
@@ -52,7 +58,10 @@ struct SubscriptionFormSheet: View {
 
     private var today: BillingDay { BillingDay(model.ledger.today, calendar: model.calendar) }
     private var target: SubscriptionDraft.PriceTarget { typedTarget ?? draft.priceTarget(today: today) }
-    private var isDirty: Bool { draft != initialDraft || cycle != initialCycle || logo.logo(for: draft) != nil }
+    private var isDirty: Bool { draft != initialDraft || cycle != initialCycle || !rate.isEmpty || logo.logo(for: draft) != nil }
+    /// The currency of today's price.
+    private var currency: String { Subscription.normalizedCurrency(draft.currency(at: target)) }
+    private var asksRate: Bool { rate.isAsked(currency, rates: model.document.rates) }
 
     /// The draft as it would be saved, or `nil` while something is missing.
     private var prepared: SubscriptionDraft? {
@@ -119,6 +128,12 @@ struct SubscriptionFormSheet: View {
         .onChange(of: openDay) { _, day in
             if let day { reveal(day, with: reader) }
         }
+        .task {
+            guard marksMissing else { return }
+            // Once the sheet is up, the first row to fill in, if it is not in sight.
+            try? await Task.sleep(for: .milliseconds(350))
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(asksRate ? Mark.rate : Mark.firstPayment) }
+        }
     }
 
     // MARK: Top
@@ -158,7 +173,10 @@ struct SubscriptionFormSheet: View {
             defer { isSaving = false }
             do {
                 logo.websiteSettled(prepared)
-                let saved = try await model.save(prepared, replacing: original, copying: copying, logo: logo.logo(for: prepared))
+                let typedRate = asksRate ? rate.value(currency).map { (currency: currency, value: $0) } : nil
+                let saved = try await model.save(
+                    prepared, replacing: original, copying: copying, logo: logo.logo(for: prepared), rate: typedRate
+                )
                 isSaved = true
                 // One still being looked up arrives after the form has closed.
                 if logo.isFetching(prepared) {
@@ -288,7 +306,8 @@ struct SubscriptionFormSheet: View {
     private var price: some View {
         let target = target, currency = draft.currency(at: target)
         let line = draft.priceLine(
-            target: target, base: model.document.settings.baseCurrency, rates: model.document.rates,
+            target: target, base: model.document.settings.baseCurrency,
+            rates: rate.applied(to: model.document.rates, currency: currency),
             calendar: model.calendar, locale: locale
         )
         return VStack(alignment: .leading, spacing: 2) {
@@ -325,8 +344,30 @@ struct SubscriptionFormSheet: View {
 
     private var category: OboloCore.Category { model.document.category(id: draft.categoryID) ?? .unknown }
 
+    private enum Mark: Hashable { case rate, firstPayment }
+
+    /// "1 $ in €", typed in place.
+    private var rateRow: some View {
+        let isMarked = marksMissing && rate[currency].isEmpty
+        let label = "1 \(SubscriptionDraft.symbol(of: currency, locale: locale)) in "
+            + SubscriptionDraft.symbol(of: model.document.settings.baseCurrency, locale: locale)
+        return FormRow(LocalizedStringKey(label)) {
+            FormTextField(
+                text: $rate[currency], prompt: "No rate", face: .mono,
+                promptColor: isMarked ? PhoneDS.Palette.warning : PhoneDS.Palette.inkDisabled
+            )
+            .keyboardType(.decimalPad)
+            .focused($focus, equals: .rate)
+            .accessibilityLabel(Text(verbatim: "Exchange rate, \(label)"))
+            .accessibilityIdentifier("form-rate")
+        }
+        .formMark(isMarked)
+        .id(Mark.rate)
+    }
+
     private var mainCard: some View {
         FormCard {
+            if asksRate { rateRow }
             FormRow("Website") {
                 FormTextField(text: $draft.websiteText, prompt: "netflix.com", face: .mono)
                     .textContentType(.URL)
@@ -369,10 +410,14 @@ struct SubscriptionFormSheet: View {
     /// A date's row, with its wheels under it while they are open.
     private func dayRow(_ label: String, _ day: FormDay) -> some View {
         let value = draft[day: day]
+        let isMarked = marksMissing && day == .firstPayment && draft.lacksDate
         return VStack(spacing: 0) {
             FormButtonRow(
-                label, value: value.map(dayText) ?? "Optional", isMono: value != nil, isEmpty: value == nil, isOpen: openDay == day
+                label, value: value.map(dayText) ?? (isMarked ? "No date" : "Optional"), isMono: value != nil, isEmpty: value == nil,
+                isMarked: isMarked, isOpen: openDay == day
             ) { toggle(day) }
+            .formMark(isMarked)
+            .id(day == .firstPayment ? Mark.firstPayment : nil)
             wheels(day)
         }
     }

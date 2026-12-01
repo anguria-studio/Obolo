@@ -188,6 +188,35 @@ struct HomeFiguresTests {
         #expect(!before)
     }
 
+    @Test("What needs fixing: a date or a rate, of what is billed, by name; not estimates or ends")
+    func attention() {
+        func one(_ name: String, _ currency: String = "EUR", anchor: Date? = Self.day(2026, 1, 5), change: (inout Subscription) -> Void = { _ in }) -> Subscription {
+            var result = Subscription(
+                name: name, categoryID: Category.seeded[0].id, price: 5, currency: currency, cycle: .monthly,
+                anchorDate: anchor.map { BillingDay($0, calendar: Self.calendar) }
+            )
+            change(&result)
+            return result
+        }
+        let end = BillingDay(Self.day(2026, 12, 5), calendar: Self.calendar)
+        let ledger = Ledger(
+            document: StoreDocument(
+                subscriptions: [
+                    one("item 10", "usd"), one("Item 2", anchor: nil), one("Both", "CHF", anchor: nil), one("Fine"),
+                    one("Estimate") { $0.isEstimate = true },
+                    one("Trial", anchor: nil) { $0.status = .trial; $0.endsOn = end },
+                    one("Ending") { $0.endsOn = end },
+                    one("Gone", "CHF", anchor: nil) { $0.status = .cancelled },
+                ],
+                categories: Category.seeded, rates: RateTable(base: "EUR"), settings: Settings(baseCurrency: "EUR")
+            ),
+            today: Self.today, calendar: Self.calendar
+        )
+        #expect(ledger.issueRows.map(\.name) == ["Both", "Item 2", "item 10"])
+        #expect(ledger.issueRows.map { $0.issue?.words } == ["No CHF rate", "No payment date", "No USD rate"])
+        #expect(HomeFigures(ledger: ledger).attentionCount == 3 && ledger.fixableCount == 3)
+    }
+
     // MARK: Month panel
 
     @Test("The panel offers the years Months reaches, from the record's first month")

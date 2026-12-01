@@ -214,6 +214,33 @@ struct PhoneRatesTests {
         #expect(stored.subscriptions.count == 2 && stored.rates.hasRate(for: "USD"))
     }
 
+    @Test("A rate typed in the form is saved with its subscription, as the Mac's own kind, or not at all")
+    func typedInTheForm() async throws {
+        let fixture = try await Fixture(currencies: ["CHF", "CHF"])
+        await fixture.stub.fail(true)
+        let library = await fixture.opened()
+        #expect(library.ledger.missingRateCount == 2)
+        let plan = try #require(library.document.subscriptions.first)
+        // The subscription itself need not change.
+        try await library.save(library.editDraft(plan), replacing: plan, rate: (currency: "chf", value: 2))
+        let stored = try await fixture.store.load()
+        #expect(stored.rates.rate(for: "CHF") == 2 && stored.rates.source(for: "CHF") == .manual)
+        #expect(stored == library.document && library.ledger.missingRateCount == 0)
+        // Zero is no rate, the base has none, and a save that fails leaves none behind.
+        try await library.save(library.editDraft(plan), replacing: plan, rate: (currency: "USD", value: 0))
+        try await library.save(library.editDraft(plan), replacing: plan, rate: (currency: "EUR", value: 3))
+        var broken = library.editDraft(plan)
+        broken.name = ""
+        await #expect(throws: PhoneLibrary.WriteError.invalidDraft) {
+            try await library.save(broken, replacing: plan, rate: (currency: "GBP", value: 3))
+        }
+        #expect(library.document.rates == stored.rates)
+        // And it is never overwritten.
+        await fixture.stub.fail(false)
+        await library.refreshRates(force: true)
+        #expect(library.document.rates.rate(for: "CHF") == 2)
+    }
+
     @Test("Rates to a base that changed while they were in the air are dropped")
     func changedBase() async throws {
         let fixture = try await Fixture()
