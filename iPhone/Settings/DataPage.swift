@@ -49,7 +49,11 @@ struct DataPage: View {
                 }
             }
             SettingsSection(
-                title: "Logos", note: "Obolo looks for each subscription’s icon on its website.", result: model.logoFetchResult
+                title: "Logos",
+                note: model.logosWithoutWebsiteCount > 0
+                    ? "Obolo looks for each subscription’s icon on its website. Add one in Edit to find its logo."
+                    : "Obolo looks for each subscription’s icon on its website.",
+                result: model.logoFetchResult
             ) {
                 logos
             }
@@ -65,7 +69,7 @@ struct DataPage: View {
     private var logos: some View {
         let missing = model.missingLogoCount, progress = model.logoFetchProgress
         let detail = progress.map { "Fetching \($0.done) of \($0.total)" }
-            ?? (missing == 0 ? "Every subscription has a logo" : "\(missing) \(missing == 1 ? "subscription" : "subscriptions") without one")
+            ?? model.missingLogosText
         return HStack(spacing: 12) {
             SettingsLines(title: "Fetch missing logos", detail: detail)
                 .accessibilityElement(children: .combine)

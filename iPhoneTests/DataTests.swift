@@ -266,7 +266,8 @@ struct DataTests {
             store: store, logos: files, logoFetcher: fetcher, rateService: RatesOffline(), defaults: UserDefaults(suiteName: UUID().uuidString)!
         ) { Self.now }
         await library.load()
-        #expect(library.missingLogoCount == 2)
+        #expect(library.missingLogoCount == 2 && library.logosWithoutWebsiteCount == 2)
+        #expect(library.missingLogosText == "2 subscriptions without one · 2 need a website")
         await library.fetchMissingLogos()
         #expect(await Set(fetcher.asked) == ["plain.com", "lost.com"])
         #expect(await !fetcher.usedGoogle)

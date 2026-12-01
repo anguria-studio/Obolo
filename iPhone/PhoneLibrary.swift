@@ -527,13 +527,28 @@ final class PhoneLibrary {
     /// is never replaced, and an account page is not asked.
     var missingLogoCount: Int { document.subscriptions.count { logoDomain(for: $0) != nil } }
 
+    /// How many show a letter only for want of a website to ask.
+    var logosWithoutWebsiteCount: Int {
+        document.subscriptions.count { lacksLogo($0) && Subscription.normalizedDomain($0.website) == nil }
+    }
+
     private func logoDomain(for subscription: Subscription) -> String? {
-        guard FormLogo.takesLogo(subscription.icon), let domain = Subscription.normalizedDomain(subscription.website) else { return nil }
-        if let filename = subscription.icon.imageFilename, let url = logos.url(filename),
-           FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
-            return nil
-        }
-        return domain
+        lacksLogo(subscription) ? Subscription.normalizedDomain(subscription.website) : nil
+    }
+
+    private func lacksLogo(_ subscription: Subscription) -> Bool {
+        guard FormLogo.takesLogo(subscription.icon) else { return false }
+        guard let filename = subscription.icon.imageFilename, let url = logos.url(filename) else { return true }
+        return !FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+    }
+
+    /// "3 subscriptions without one · 11 need a website".
+    var missingLogosText: String {
+        let missing = missingLogoCount, others = logosWithoutWebsiteCount
+        let website = "\(others) \(others == 1 ? "needs" : "need") a website"
+        if missing == 0 { return others == 0 ? "Every subscription has a logo" : "\(others == 1 ? "1 subscription needs" : "\(others) subscriptions need") a website" }
+        let text = "\(missing) \(missing == 1 ? "subscription" : "subscriptions") without one"
+        return others == 0 ? text : "\(text) · \(website)"
     }
 
     /// Every missing logo, four at a time, each written as it lands. It goes on while the app
