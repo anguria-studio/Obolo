@@ -21,6 +21,11 @@ struct AllHeaderSlide: Equatable {
     private(set) var isPinned = false
     private var y: CGFloat = 0
 
+    /// Spelled out: before Swift 6.4 the private parts keep the made-up one in this file.
+    init(height: CGFloat = 0) {
+        self.height = height
+    }
+
     /// Off the screen: there is nothing to tap or to read.
     var isGone: Bool { height > 0 && hidden >= height - 0.5 }
 
