@@ -119,6 +119,22 @@ struct FirstSyncMatchTests {
         #expect(FirstSyncMatch.categories(local: Self.side([], [there[0]]), remote: Self.side([], there)).isEmpty)
     }
 
+    @Test("A shared category renamed here keeps its new name when a namesake here joins it")
+    func renamedShared() throws {
+        let shared = Self.category("Music"), mine = Self.category("Music", 1)
+        var renamed = shared
+        renamed.name = "Tunes"
+        let song = Self.one("Spotify", in: mine)
+        let base = Self.side([], [shared])
+        let local = Self.side([song], [renamed, mine]), remote = Self.side([], [shared])
+        let ordinary = try SyncMerge.merge(base: base, local: local, remote: remote, today: Self.today, calendar: Self.calendar)
+        let joined = try SyncMerge.merge(base: base, local: local, remote: remote, replacing: [], today: Self.today, calendar: Self.calendar)
+        #expect(ordinary.document.categories.first { $0.id == shared.id }?.name == "Tunes")
+        #expect(joined.document.categories.filter { $0.id == shared.id }.map(\.name) == ["Tunes"])
+        #expect(joined.document.subscriptions.first?.categoryID == shared.id)
+        #expect(Self.ids(joined.changesForRemoteStore).contains(.category(shared.id)))
+    }
+
     @Test("A record on both sides differs by what differs, not by the category that joined")
     func joinedConflicts() throws {
         let a = Self.category("Same"), b = Self.category("Same"), same = UUID(), other = UUID()

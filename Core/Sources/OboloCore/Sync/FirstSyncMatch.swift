@@ -104,8 +104,12 @@ extension SyncedDocument {
             return subscription
         }
         // With the other side's own in their place, so that what moved to them is at home here.
+        // One that is here already, under its own id, stays as it is here: an edit made here
+        // to it is still this side's to merge.
         let targets = Set(moved.values)
-        result.categories = categories.filter { moved[$0.id] == nil } + remote.categories.filter { targets.contains($0.id) }
+        let kept = categories.filter { moved[$0.id] == nil }
+        let keptIDs = Set(kept.map(\.id))
+        result.categories = kept + remote.categories.filter { targets.contains($0.id) && !keptIDs.contains($0.id) }
         return result
     }
 }
