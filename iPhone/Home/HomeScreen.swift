@@ -23,6 +23,8 @@ struct HomeScreen: View {
     let onImport: () -> Void
     let onAdd: () -> Void
     let onHome: () -> Void
+    var cloudLook: CloudLook.Phase = .idle
+    var onCloud: () -> Void = {}
 
     @State private var chart: HomeChart = .subs
     /// Home's one shared month, first day; `nil` is the current month. The top bar's
@@ -117,7 +119,8 @@ struct HomeScreen: View {
             case .empty, .first:
                 EmptyHome(
                     model: model, reminders: reminders, first: stage.first, isOnScreen: isSeen,
-                    onSettings: onSettings, onImport: onImport, onAdd: onAdd, onHome: onHome
+                    onSettings: onSettings, onImport: onImport, onAdd: onAdd, onHome: onHome,
+                    cloudLook: cloudLook, onCloud: onCloud
                 )
             }
         }

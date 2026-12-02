@@ -23,6 +23,8 @@ struct PhoneRootView: View {
     @State private var newSubscription: NewSubscription?
     @State private var settings: SettingsRoute?
     @State private var onboarding = Onboarding()
+    /// iCloud turned on from the empty Home.
+    @State private var cloudLook = CloudLook()
     @State private var monthPanel: MonthPanelRequest?
     @State private var attentionPanel: AttentionRequest?
     /// What is being fixed, from Home's ⚠ pill.
@@ -41,11 +43,13 @@ struct PhoneRootView: View {
                     onAttention: openAttention,
                     onSettings: { settings = SettingsRoute() },
                     reminders: reminders,
-                    stage: onboarding.stage(subscriptions),
+                    stage: stage,
                     isCovered: newSubscription != nil || settings != nil,
                     onImport: { settings = SettingsRoute(path: [.data]) },
                     onAdd: presentAdd,
-                    onHome: endOnboarding
+                    onHome: endOnboarding,
+                    cloudLook: cloudLook.phase,
+                    onCloud: lookInCloud
                 )
                 .lastTabAction(presentAdd)
             } label: {
@@ -110,6 +114,7 @@ struct PhoneRootView: View {
             #endif
             model.sync?.appBecameActive()
         }
+        .onChange(of: lookInput) { updateLook() }
     }
 
     /// Our line icon, not the filled variant the bar picks by default.
@@ -148,7 +153,7 @@ struct PhoneRootView: View {
 
     private func presentAdd() {
         guard model.isLoaded, model.loadError == nil else { return }
-        if section == .home { onboarding.addOpened(subscriptions) }
+        if section == .home { onboarding.addOpened(subscriptions, isLookingInCloud: cloudLook.phase == .looking) }
         newSubscription = NewSubscription(draft: model.newDraft())
     }
 
@@ -160,6 +165,48 @@ struct PhoneRootView: View {
     /// What the library has, cancelled ones too; `nil` while it is not read.
     private var subscriptions: [Subscription.ID]? {
         model.isLoaded && model.loadError == nil ? model.document.subscriptions.map(\.id) : nil
+    }
+
+    private var stage: Onboarding.Stage {
+        onboarding.stage(subscriptions, isLookingInCloud: cloudLook.phase == .looking)
+    }
+
+    // MARK: iCloud from the empty Home
+
+    /// What the look goes by.
+    private struct LookInput: Equatable {
+        let isOn: Bool
+        let status: CloudSyncSnapshot
+        let hasReview: Bool
+    }
+
+    private var lookInput: LookInput? {
+        model.sync.map { LookInput(isOn: $0.isOn, status: $0.status, hasReview: $0.review != nil) }
+    }
+
+    /// Turn on, once asked, or Retry, which doesn't ask.
+    private func lookInCloud() {
+        guard let sync = model.sync, cloudLook.phase != .looking else { return }
+        cloudLook.start(at: .now)
+        Task {
+            if sync.isOn { await sync.retry() } else { await sync.turnOn() }
+            cloudLook.started()
+            updateLook()
+        }
+    }
+
+    private func updateLook() {
+        guard let input = lookInput else { return }
+        let wasLooking = cloudLook.phase == .looking
+        if let left = cloudLook.update(isOn: input.isOn, status: input.status, hasReview: input.hasReview, now: .now) {
+            Task {
+                try? await Task.sleep(for: .seconds(left))
+                updateLook()
+            }
+            return
+        }
+        // What came in builds as on a first showing.
+        if wasLooking, cloudLook.phase == .idle, subscriptions?.isEmpty == false { buildLog.startOver() }
     }
 
     private func addClosed() {

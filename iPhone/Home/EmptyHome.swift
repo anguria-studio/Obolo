@@ -14,6 +14,10 @@ struct EmptyHome: View {
     let onImport: () -> Void
     let onAdd: () -> Void
     let onHome: () -> Void
+    /// iCloud turned on from here: looking, or it failed.
+    var cloudLook: CloudLook.Phase = .idle
+    /// Starts sync, or starts it again.
+    var onCloud: () -> Void = {}
 
     /// What the slab leaves its room to.
     @State private var wordsHeight: CGFloat = 198
@@ -34,7 +38,9 @@ struct EmptyHome: View {
     /// Sync, in a build that may sync; the step isn't there in another.
     private var cloud: PhoneSync? { model.sync.flatMap { $0.environment == nil ? nil : $0 } }
     private var steps: Int { cloud == nil ? 1 : 2 }
-    private var stepsDone: Int { (isRemindersOn ? 1 : 0) + (cloud?.isOn == true ? 1 : 0) }
+    private var isCloudOn: Bool { cloud?.isOn == true && cloudLook == .idle }
+    private var isLooking: Bool { cloudLook == .looking && first == nil }
+    private var stepsDone: Int { (isRemindersOn ? 1 : 0) + (isCloudOn ? 1 : 0) }
     /// The card goes when everything in it is done.
     private var isSetUp: Bool { stepsDone == steps }
 
@@ -94,7 +100,7 @@ struct EmptyHome: View {
                     dot: PhoneDS.Palette.accent, dotEdge: PhoneDS.Palette.bg100
                 ),
                 fill: summary.map { PhoneDS.category($0.category.tint) },
-                isLive: isOnScreen, buildLog: buildLog, isReady: isOnScreen
+                isLive: isOnScreen, buildLog: buildLog, isReady: isOnScreen, isLooking: isLooking
             )
             .frame(width: layout.size.width, height: layout.size.height)
             .padding(.top, gap)
@@ -106,6 +112,8 @@ struct EmptyHome: View {
                                 insertion: .opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.3).delay(0.25)),
                                 removal: .identity
                             ))
+                    } else if isLooking {
+                        lookingText.transition(.opacity)
                     } else {
                         emptyText.transition(.identity)
                     }
@@ -126,6 +134,7 @@ struct EmptyHome: View {
         .frame(width: width)
         .frame(minHeight: height)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: isSetUp)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: isLooking)
     }
 
     // MARK: Words
@@ -134,6 +143,13 @@ struct EmptyHome: View {
         VStack(spacing: 6) {
             heading("Nothing stacked up yet")
             detail("Add your subscriptions to see where the money goes and what renews when.")
+        }
+    }
+
+    private var lookingText: some View {
+        VStack(spacing: 6) {
+            heading("Looking in iCloud")
+            detail("Subscriptions you have on your Mac will stack up here.")
         }
     }
 
@@ -214,12 +230,15 @@ struct EmptyHome: View {
             if let cloud {
                 SetUpRow(
                     title: "Sync with iCloud",
-                    detail: "The same on your iPhone and Mac",
-                    button: "Turn on",
-                    isDone: cloud.isOn,
+                    detail: cloudDetail,
+                    button: cloudLook == .failed ? "Retry" : "Turn on",
+                    isDone: isCloudOn,
                     isEnabled: !cloud.isActing,
+                    note: cloudLook == .looking ? "Syncing" : nil,
+                    isWarning: cloudLook == .failed,
                     identifier: "setup-cloud",
-                    action: { asksCloud = true }
+                    // Retry starts again without asking.
+                    action: { if cloudLook == .failed { onCloud() } else { asksCloud = true } }
                 )
             }
         }
@@ -228,9 +247,17 @@ struct EmptyHome: View {
         // Settings' switch asks the same before it starts.
         .alert("Start iCloud sync?", isPresented: $asksCloud) {
             Button("Cancel", role: .cancel) {}
-            Button("Start Sync") { if let cloud { Task { await cloud.turnOn() } } }
+            Button("Start Sync", action: onCloud)
         } message: {
             Text("Obolo makes a local backup and checks iCloud. If both libraries have subscriptions, you can review the changes before syncing.")
+        }
+    }
+
+    private var cloudDetail: String {
+        switch cloudLook {
+        case .idle: "The same on your iPhone and Mac"
+        case .looking: "Looking for your subscriptions…"
+        case .failed: "Couldn't reach iCloud"
         }
     }
 
@@ -252,6 +279,9 @@ private struct SetUpRow: View {
     let button: String
     let isDone: Bool
     var isEnabled = true
+    /// In place of the pill, while it is under way.
+    var note: String?
+    var isWarning = false
     let identifier: String
     let action: () -> Void
 
@@ -275,7 +305,7 @@ private struct SetUpRow: View {
                     .foregroundStyle(isDone ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.ink)
                 Text(verbatim: detail)
                     .font(PhoneDS.font(.sans, 13))
-                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .foregroundStyle(isWarning ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.8)
@@ -286,6 +316,11 @@ private struct SetUpRow: View {
                     .phoneLabel(size: 11, color: PhoneDS.Palette.positive)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: "On"))
+            } else if let note {
+                Text(verbatim: note)
+                    .phoneLabel(size: 11)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: note))
             } else {
                 Button(button, action: action)
                     .buttonStyle(FormPillStyle(height: 30))
