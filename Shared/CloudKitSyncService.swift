@@ -1234,19 +1234,10 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 // The explicit first fetch also reports database-level failures,
                 // which this delegate event alone cannot distinguish from an empty library.
                 guard state?.initialMergeCompleted == true, state?.accountNeedsApproval == false else { return }
-                // A zone the engine itself still has to read is not up to date, whatever the
-                // reason this fetch passed it by.
-                guard !syncEngine.state.zoneIDsWithUnfetchedServerChanges.contains(CloudKitRecordCodec.zoneID) else {
-                    let phase = currentPhase
-                    await publishStatus(phase: phase == .current ? .syncing : phase, message: state?.phaseMessage)
-                    return
-                }
-                try markSyncSuccessful()
-                await publishCurrentStatus()
+                try await finishCycle(using: syncEngine)
             case .didSendChanges:
                 guard state?.accountNeedsApproval != true else { return }
-                try markSyncSuccessful()
-                await publishCurrentStatus()
+                try await finishCycle(using: syncEngine)
             case .willFetchChanges,
                  .willFetchRecordZoneChanges,
                  .willSendChanges:
@@ -1872,6 +1863,24 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
     /// A fetch or send finished. It counts as a success only if no refused remote batch
     /// is waiting (`CloudSyncStateFile.recordSuccessfulSync`).
+    /// After a fetch or a send. A zone the engine itself still has to read is not up to date,
+    /// whatever the reason this fetch passed it by or however well a send went: a send that
+    /// ends after a fetch left the zone unread must not stamp success either.
+    private func finishCycle(using syncEngine: CKSyncEngine) async throws {
+        let unread = syncEngine.state.zoneIDsWithUnfetchedServerChanges.contains(CloudKitRecordCodec.zoneID)
+        guard !unread else {
+            await publishStatus(phase: Self.phase(currentPhase, zoneUnread: true), message: state?.phaseMessage)
+            return
+        }
+        try markSyncSuccessful()
+        await publishCurrentStatus()
+    }
+
+    /// What a cycle's end says: never up to date while the zone has changes to read.
+    static func phase(_ phase: CloudSyncPhase, zoneUnread: Bool) -> CloudSyncPhase {
+        zoneUnread && phase == .current ? .syncing : phase
+    }
+
     private func markSyncSuccessful() throws {
         guard var state, state.recordSuccessfulSync(at: clock()) else { return }
         try persist(state)

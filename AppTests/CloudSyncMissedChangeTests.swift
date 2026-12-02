@@ -259,4 +259,13 @@ struct CloudSyncMissedChangeTests {
         let loaded = try #require(try store.load())
         #expect(loaded.phase == .current && !loaded.hasUnreadRecords && loaded.baseDocument == state.baseDocument)
     }
+
+    @Test("A fetch or a send that ends with the zone unread says syncing, never up to date")
+    func cycleEndWithUnreadZone() {
+        #expect(CloudKitSyncService.phase(.current, zoneUnread: true) == .syncing)
+        #expect(CloudKitSyncService.phase(.current, zoneUnread: false) == .current)
+        for phase in [CloudSyncPhase.syncing, .failed, .paused] {
+            #expect(CloudKitSyncService.phase(phase, zoneUnread: true) == phase)
+        }
+    }
 }
