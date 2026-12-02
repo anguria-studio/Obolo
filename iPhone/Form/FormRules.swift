@@ -43,16 +43,6 @@ extension SubscriptionDraft {
         self[priceAt: target] = Self.tidied(self[priceAt: target], currency: currency(at: target))
     }
 
-    /// A new change one billing cycle after the latest date on file, so that it lands on a
-    /// payment rather than on today.
-    mutating func addPriceChange(calendar: Calendar) -> UUID {
-        let last = (priceChanges.map(\.date).max() ?? anchorDate).startOfDay(in: calendar)
-        let date = calendar.date(byAdding: .month, value: max(1, cycle.months ?? 1), to: last) ?? last
-        let row = PriceChangeRow(date: BillingDay(date, calendar: calendar), priceText: "", currency: currency)
-        priceChanges.append(row)
-        return row.id
-    }
-
     // MARK: The line under the amount
 
     struct PriceLine: Equatable {

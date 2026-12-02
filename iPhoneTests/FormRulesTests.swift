@@ -107,14 +107,15 @@ struct FormRulesTests {
         #expect(draft.subscription()?.price == 8)
     }
 
-    @Test("A new change is one cycle after the last date, in the same currency")
+    @Test("A new change is on the next payment after the last date, in the same currency")
     func addsChange() {
         var draft = simple()
         let first = draft.addPriceChange(calendar: Self.calendar)
         #expect(draft.priceChanges.map(\.date) == [Self.day("2025-02-10")] && draft.priceChanges[0].id == first)
+        // Yearly from a 10 January start, the next payment after 10 February is the next January's.
         draft.cycle = .yearly
         _ = draft.addPriceChange(calendar: Self.calendar)
-        #expect(draft.priceChanges[1].date == Self.day("2026-02-10") && draft.priceChanges[1].currency == "EUR")
+        #expect(draft.priceChanges[1].date == Self.day("2026-01-10") && draft.priceChanges[1].currency == "EUR")
         // Without prices they are not saved, as on the Mac.
         #expect(draft.subscription()?.priceChanges.isEmpty == true)
         draft.priceChanges[0].priceText = "abc"
