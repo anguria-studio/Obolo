@@ -131,7 +131,27 @@ extension View {
     /// A menu in the month panel's style, under the trailing edge of its button. A row's
     /// action runs once the panel has closed, so that it can present something itself.
     func menuPanel(_ request: Binding<MenuPanelRequest?>) -> some View {
-        modifier(MenuPanelPresenter(request: request))
+        phonePanel(request, anchor: \.anchor, edge: .trailing) { shown, close in
+            MenuPanel(request: shown, onClose: { close() }) { row in
+                UISelectionFeedbackGenerator().selectionChanged()
+                close(then: row.action)
+            }
+        }
+    }
+}
+
+/// Closes a panel. What is given as `then` runs once the panel's presentation has gone, so
+/// that it can present something itself, or bring the keyboard, without waiting a guessed
+/// time for the panel to leave.
+struct PanelClose {
+    fileprivate let close: () -> Void
+    fileprivate let keep: (@escaping () -> Void) -> Void
+
+    func callAsFunction() { close() }
+
+    func callAsFunction(then action: @escaping () -> Void) {
+        keep(action)
+        close()
     }
 }
 
@@ -141,16 +161,9 @@ extension View {
         _ item: Binding<Item?>,
         anchor: @escaping (Item) -> CGRect,
         edge: HorizontalAlignment = .leading,
-        @ViewBuilder panel: @escaping (Item, _ close: @escaping () -> Void) -> Panel
+        @ViewBuilder panel: @escaping (Item, _ close: PanelClose) -> Panel
     ) -> some View {
-        fullScreenCover(item: item) { shown in
-            PhonePanelLayer(anchor: anchor(shown), edge: edge) {
-                PhonePanels.withoutAnimation { item.wrappedValue = nil }
-            } panel: { close in
-                panel(shown, close)
-            }
-            .presentationBackground(.clear)
-        }
+        modifier(PhonePanelPresenter(item: item, anchor: anchor, edge: edge, gap: 8, spotlight: { _ in EmptyView() }, panel: panel))
     }
 }
 
@@ -159,40 +172,39 @@ extension View {
     func phonePanelWithSpotlight<Item: Identifiable, Spotlight: View, Panel: View>(
         _ item: Binding<Item?>,
         anchor: @escaping (Item) -> CGRect,
+        edge: HorizontalAlignment = .leading,
+        gap: CGFloat = 6,
         @ViewBuilder spotlight: @escaping (Item) -> Spotlight,
-        @ViewBuilder panel: @escaping (Item, _ close: @escaping () -> Void) -> Panel
+        @ViewBuilder panel: @escaping (Item, _ close: PanelClose) -> Panel
     ) -> some View {
-        fullScreenCover(item: item) { shown in
-            PhonePanelLayer(anchor: anchor(shown), gap: 6) {
-                PhonePanels.withoutAnimation { item.wrappedValue = nil }
-            } spotlight: {
-                spotlight(shown)
-            } panel: { close in
-                panel(shown, close)
-            }
-            .presentationBackground(.clear)
-        }
+        modifier(PhonePanelPresenter(item: item, anchor: anchor, edge: edge, gap: gap, spotlight: spotlight, panel: panel))
     }
 }
 
-private struct MenuPanelPresenter: ViewModifier {
-    @Binding var request: MenuPanelRequest?
+/// Every panel under a button comes and goes here, and so does what a pick runs once the
+/// panel has gone: the cover's `onDismiss` is when it has.
+private struct PhonePanelPresenter<Item: Identifiable, Spotlight: View, Panel: View>: ViewModifier {
+    @Binding var item: Item?
+    let anchor: (Item) -> CGRect
+    let edge: HorizontalAlignment
+    let gap: CGFloat
+    let spotlight: (Item) -> Spotlight
+    let panel: (Item, PanelClose) -> Panel
+
     @State private var pending: (() -> Void)?
 
     func body(content: Content) -> some View {
-        content.fullScreenCover(item: $request, onDismiss: {
+        content.fullScreenCover(item: $item, onDismiss: {
             let action = pending
             pending = nil
             action?()
         }) { shown in
-            PhonePanelLayer(anchor: shown.anchor, edge: .trailing) {
-                PhonePanels.withoutAnimation { request = nil }
+            PhonePanelLayer(anchor: anchor(shown), edge: edge, gap: gap) {
+                PhonePanels.withoutAnimation { item = nil }
+            } spotlight: {
+                spotlight(shown)
             } panel: { close in
-                MenuPanel(request: shown, onClose: close) { row in
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    pending = row.action
-                    close()
-                }
+                panel(shown, PanelClose(close: close, keep: { pending = $0 }))
             }
             .presentationBackground(.clear)
         }

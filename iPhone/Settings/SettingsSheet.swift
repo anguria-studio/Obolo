@@ -125,11 +125,9 @@ private struct SettingsRootPage: View {
             FormCurrencyPanel(
                 choices: model.currencyChoices, current: model.document.settings.baseCurrency, note: "Totals are in this currency."
             ) { code in
-                close()
-                guard code != model.document.settings.baseCurrency else { return }
+                guard code != model.document.settings.baseCurrency else { return close() }
                 // Once the panel has gone, the alert can come.
-                Task {
-                    try? await Task.sleep(for: .milliseconds(250))
+                close {
                     base = code
                     asksBase = true
                 }

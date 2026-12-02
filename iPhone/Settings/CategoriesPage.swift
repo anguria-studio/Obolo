@@ -234,7 +234,7 @@ private struct CategoryPanel: View {
     let isNew: Bool
     let width: CGFloat
     let write: SettingsWrite
-    let onClose: () -> Void
+    let onClose: PanelClose
 
     @State private var name: String
     @State private var selection: TextSelection?
@@ -242,7 +242,7 @@ private struct CategoryPanel: View {
     @FocusState private var isNaming: Bool
 
     init(
-        model: PhoneLibrary, id: OboloCore.Category.ID, isNew: Bool, width: CGFloat, write: @escaping SettingsWrite, onClose: @escaping () -> Void
+        model: PhoneLibrary, id: OboloCore.Category.ID, isNew: Bool, width: CGFloat, write: @escaping SettingsWrite, onClose: PanelClose
     ) {
         self.model = model
         self.id = id
@@ -257,7 +257,7 @@ private struct CategoryPanel: View {
 
     var body: some View {
         let category = category
-        FormPanelBox(title: category.name, identifier: "category-panel", onClose: onClose) {
+        FormPanelBox(title: category.name, identifier: "category-panel", onClose: { onClose() }) {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     CategoryPatch(hue: category.tint, size: 12, radius: 3)
@@ -296,11 +296,9 @@ private struct CategoryPanel: View {
             Button("Delete", role: .destructive) {
                 // Its name is not kept on the way out: there is nothing to keep it on.
                 name = ""
-                onClose()
                 // Once the panel has gone: it is drawn from the category.
-                write {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    try await model.deleteCategory(id)
+                onClose {
+                    write { try await model.deleteCategory(id) }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -362,7 +360,7 @@ private struct CategoryPanel: View {
                     .accessibilityIdentifier("category-delete")
             }
             Spacer(minLength: 0)
-            Button(action: onClose) { Text(verbatim: "Done") }
+            Button { onClose() } label: { Text(verbatim: "Done") }
                 .buttonStyle(FormPillStyle(isPrimary: true))
                 .accessibilityLabel(Text(verbatim: "Done"))
                 .accessibilityIdentifier("category-done")

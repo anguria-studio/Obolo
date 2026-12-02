@@ -34,7 +34,7 @@ struct DetailSheet: View {
         }
         .menuPanel($menu)
         .phonePanel($cancelling, anchor: \.anchor, edge: .trailing) { route, close in
-            CancelPanel(name: route.name, end: route.end, today: model.ledger.today, calendar: model.calendar, onKeep: close) { end in
+            CancelPanel(name: route.name, end: route.end, today: model.ledger.today, calendar: model.calendar, onKeep: { close() }) { end in
                 close()
                 write { try await model.cancel(id, endsOn: end) }
             }
