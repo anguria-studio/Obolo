@@ -31,7 +31,7 @@ struct PhoneIcon: View {
             } else if case .letter(let color) = subscription.icon {
                 // Picked on purpose: the colour, as on the Mac.
                 Text(verbatim: Self.letter(of: subscription.name))
-                    .font(PhoneDS.font(.monoMedium, (size * 0.37).rounded()))
+                    .font(PhoneDS.fixedFont(.monoMedium, (size * 0.37).rounded()))
                     .foregroundStyle(PhoneDS.letterInk(color))
                     .frame(width: size, height: size)
                     .background(shape.fill(PhoneDS.letter(color)))
@@ -66,7 +66,7 @@ struct PhoneIcon: View {
         case .symbol(let name): Image(systemName: name).font(.system(size: size * 0.42))
         default:
             Text(verbatim: Self.letter(of: subscription.name))
-                .font(PhoneDS.font(.monoMedium, (size * 0.37).rounded()))
+                .font(PhoneDS.fixedFont(.monoMedium, (size * 0.37).rounded()))
         }
     }
 }

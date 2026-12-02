@@ -273,7 +273,7 @@ struct AllScreen: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .medium))
+                    .phoneSymbol(17, weight: .medium)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                 cancelledTitle.foregroundStyle(PhoneDS.Palette.ink)
             }
@@ -581,7 +581,7 @@ private struct AllSortButton: View {
             HStack(spacing: 5) {
                 Text(title)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .medium))
+                    .phoneSymbol(10, weight: .medium)
                     .rotationEffect(.degrees(isOpen ? -180 : 0))
                     .animation(reduceMotion ? nil : PhonePanels.animation, value: isOpen)
             }

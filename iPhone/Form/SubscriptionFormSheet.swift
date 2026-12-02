@@ -298,7 +298,7 @@ struct SubscriptionFormSheet: View {
                 .textInputAutocapitalization(.words)
                 .submitLabel(.done)
                 .focused($focus, equals: .name)
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .accessibilityLabel("Name")
                 .accessibilityIdentifier("form-name")
         }
@@ -334,9 +334,9 @@ struct SubscriptionFormSheet: View {
                     line.tone == .plain ? PhoneDS.Palette.inkMuted
                         : line.tone == .missing ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.warning
                 )
-                .lineLimit(1)
+                .phoneLineLimit()
                 .minimumScaleFactor(0.7)
-                .frame(height: 20)
+                .frame(minHeight: 20)
                 .accessibilityIdentifier("form-price-line")
         }
         .padding(.horizontal, 4)
@@ -440,7 +440,7 @@ struct SubscriptionFormSheet: View {
                     Task { focus = .price(.change(id)) }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "plus").font(.system(size: 11, weight: .medium))
+                        Image(systemName: "plus").phoneSymbol(11, weight: .medium)
                         Text("Add")
                     }
                 }
@@ -477,19 +477,20 @@ struct SubscriptionFormSheet: View {
                 HStack(spacing: 5) {
                     Text(dayText(change.date))
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9))
+                        .phoneSymbol(9)
                         .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
                         .rotationEffect(.degrees(isOpen ? 180 : 0))
                 }
                 .font(PhoneDS.font(.mono, 13))
                 .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.ink)
-                .lineLimit(1)
-                .fixedSize()
+                .phoneLineLimit()
+                .phoneFixedSize()
                 .padding(.horizontal, 10)
-                .frame(height: 30)
+                .largerTextPadding()
+                .frame(minHeight: 30)
                 .background(Capsule().fill(PhoneDS.Palette.bg300))
                 .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -545,13 +546,13 @@ struct SubscriptionFormSheet: View {
                 Text("More options").phoneLabel()
                 Spacer()
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11))
+                    .phoneSymbol(11)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                     .rotationEffect(.degrees(isMoreOpen ? 180 : 0))
             }
             .padding(.horizontal, 16)
             .padding(.top, 6)
-            .frame(height: 34)
+            .frame(minHeight: 34)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

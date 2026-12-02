@@ -15,7 +15,9 @@ struct CategoriesPage: View {
     @State private var dropped: [OboloCore.Category.ID]?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let pitch: CGFloat = 48
+    /// A row's height, every row the same so that a dragged one finds its place: taller
+    /// with Larger Text.
+    @ScaledMetric(relativeTo: .subheadline) private var pitch: CGFloat = 48
     private static let space = "categories"
 
     private var categories: [OboloCore.Category] {
@@ -79,7 +81,7 @@ struct CategoriesPage: View {
         .accessibilityIdentifier("category-row-\(category.name)")
         .overlay(alignment: .trailing) {
             Color.clear
-                .frame(width: 52, height: Self.pitch)
+                .frame(width: 52, height: pitch)
                 .contentShape(Rectangle())
                 .highPriorityGesture(grip(category.id, categories))
                 .accessibilityHidden(true)
@@ -87,7 +89,7 @@ struct CategoriesPage: View {
         .overlay(alignment: .top) {
             if index > 0 { PhoneDS.Palette.line.frame(height: 1) }
         }
-        .frame(height: Self.pitch)
+        .frame(height: pitch)
         .offset(y: isDragged ? dragOffset : shift(at: index, categories))
         .zIndex(isDragged ? 1 : 0)
         .animation(isDragged || reduceMotion || dragged == nil ? nil : .easeOut(duration: 0.15), value: target(categories))
@@ -106,14 +108,14 @@ struct CategoriesPage: View {
 
     private func target(_ categories: [OboloCore.Category]) -> Int? {
         guard let source = source(categories) else { return nil }
-        return min(max(source + Int((dragOffset / Self.pitch).rounded()), 0), categories.count - 1)
+        return min(max(source + Int((dragOffset / pitch).rounded()), 0), categories.count - 1)
     }
 
     /// The rows between the gap and where the dragged one would land step aside.
     private func shift(at index: Int, _ categories: [OboloCore.Category]) -> CGFloat {
         guard let source = source(categories), let target = target(categories) else { return 0 }
-        if source < target, (source + 1...target).contains(index) { return -Self.pitch }
-        if target < source, (target..<source).contains(index) { return Self.pitch }
+        if source < target, (source + 1...target).contains(index) { return -pitch }
+        if target < source, (target..<source).contains(index) { return pitch }
         return 0
     }
 
@@ -126,7 +128,7 @@ struct CategoriesPage: View {
                 }
                 guard let source = source(categories) else { return }
                 let before = target(categories)
-                dragOffset = min(max(value.translation.height, -CGFloat(source) * Self.pitch), CGFloat(categories.count - 1 - source) * Self.pitch)
+                dragOffset = min(max(value.translation.height, -CGFloat(source) * pitch), CGFloat(categories.count - 1 - source) * pitch)
                 if target(categories) != before { UISelectionFeedbackGenerator().selectionChanged() }
             }
             .onEnded { _ in
@@ -196,12 +198,12 @@ private struct CategoryRow: View {
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
             }
             Image(systemName: "line.2.horizontal")
-                .font(.system(size: 13, weight: .regular))
+                .phoneSymbol(13)
                 .foregroundStyle(PhoneDS.Palette.inkDisabled)
-                .frame(width: 16)
+                .frame(minWidth: 16)
         }
         .padding(.horizontal, 16)
-        .frame(height: 48)
+        .frame(minHeight: 48)
         .accessibilityElement(children: .ignore)
     }
 }
@@ -267,7 +269,7 @@ private struct CategoryPanel: View {
                         .tint(PhoneDS.Palette.accent)
                         .submitLabel(.done)
                         .focused($isNaming)
-                        .frame(height: 54)
+                        .frame(minHeight: 54)
                         .accessibilityLabel("Name")
                         .accessibilityIdentifier("category-name")
                 }

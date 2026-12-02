@@ -129,9 +129,9 @@ private struct AttentionPanel: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .medium))
+                    .phoneSymbol(13, weight: .medium)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    .frame(width: 16)
+                    .frame(minWidth: 16)
             }
             .padding(.horizontal, 14)
             .frame(height: Self.row)

@@ -466,7 +466,7 @@ struct HomeTopBar: View {
                 HStack(spacing: 6) {
                     Text(monthTitle)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .medium))
+                        .phoneSymbol(11, weight: .medium)
                         .rotationEffect(.degrees(isPanelOpen ? -180 : 0))
                         .animation(reduceMotion ? nil : PhonePanels.animation, value: isPanelOpen)
                 }

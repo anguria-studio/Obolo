@@ -238,7 +238,7 @@ private struct MenuPanel: View {
     }
 }
 
-/// A panel's row, 48 pt tall.
+/// A panel's row, 48 pt tall, taller when Larger Text wraps it.
 struct PanelRow: View {
     let title: String
     var detail: String?
@@ -266,19 +266,20 @@ struct PanelRow: View {
                 }
                 if leadsOn {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .medium))
+                        .phoneSymbol(13, weight: .medium)
                         .foregroundStyle(PhoneDS.Palette.inkMuted)
-                        .frame(width: picks ? 18 : 16)
+                        .frame(minWidth: picks ? 18 : 16)
                 } else if picks {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .medium))
+                        .phoneSymbol(14, weight: .medium)
                         .foregroundStyle(PhoneDS.Palette.accent)
                         .opacity(isCurrent ? 1 : 0)
-                        .frame(width: 18)
+                        .frame(minWidth: 18)
                 }
             }
             .padding(.horizontal, 16)
-            .frame(height: 48)
+            .padding(.vertical, 8)
+            .frame(minHeight: 48)
             .overlay(alignment: .top) {
                 if hasLine { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
             }

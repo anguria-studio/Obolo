@@ -23,7 +23,7 @@ struct FormCard<Content: View>: View {
 extension View {
     /// A row's place in a card.
     func formRow() -> some View {
-        padding(.horizontal, 16).frame(minHeight: 50)
+        padding(.horizontal, 16).largerTextPadding().frame(minHeight: 50)
     }
 }
 
@@ -58,7 +58,7 @@ struct FormRow<Field: View>: View {
             Text(label)
                 .font(PhoneDS.font(.sans, 15))
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .fixedSize()
+                .phoneFixedSize()
                 .accessibilityHidden(true)
             field
         }
@@ -101,18 +101,19 @@ struct FormButtonRow<Leading: View>: View {
                 Text(verbatim: label)
                     .font(PhoneDS.font(.sans, 15))
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    .fixedSize()
+                    .phoneFixedSize()
                 Spacer(minLength: 8)
                 trailing
                 Text(verbatim: value)
                     .font(PhoneDS.font(isMono ? .mono : .sans, 15))
                     .foregroundStyle(isOpen == true ? PhoneDS.Palette.accent : isMarked ? PhoneDS.Palette.warning : isEmpty ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.trailing)
+                    .phoneLineLimit()
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11))
+                    .phoneSymbol(11)
                     .foregroundStyle(isOpen == true ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
                     .rotationEffect(.degrees(isOpen == true ? 180 : 0))
-                    .frame(width: 16)
+                    .frame(minWidth: 16)
                     .padding(.leading, 4)
             }
             .formRow()
@@ -161,6 +162,7 @@ struct FormSegments<Value: Hashable>: View {
     let label: String
     var height: CGFloat = 28
     let onSelect: (Value) -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
 
     init(options: [(Value, String)], selection: Value, label: String, height: CGFloat = 28, onSelect: @escaping (Value) -> Void) {
         self.options = options.map { (value: $0.0, title: $0.1) }
@@ -171,6 +173,8 @@ struct FormSegments<Value: Hashable>: View {
     }
 
     var body: some View {
+        // Its words are labels: they grow, and the pill with them, up to the labels' cap.
+        let height = PhoneTextScale.scaled(self.height, .caption2, at: textSize, upTo: PhoneTextScale.labelCap)
         HStack(spacing: 0) {
             ForEach(options, id: \.value) { option in
                 let isOn = option.value == selection
@@ -190,7 +194,7 @@ struct FormSegments<Value: Hashable>: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: height)
                         .background { if isOn { PhoneSegmentOn() } }
-                        .frame(height: 44)
+                        .frame(height: max(44, height + 16))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -204,6 +208,7 @@ struct FormSegments<Value: Hashable>: View {
                 .overlay(Capsule().strokeBorder(PhoneDS.Palette.segmentTrackEdge, lineWidth: 1))
                 .frame(height: height + 6)
         }
+        .dynamicTypeSize(...PhoneTextScale.labelCap)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: label))
     }
@@ -215,9 +220,12 @@ struct FormPillStyle: ButtonStyle {
     var isPrimary = false
     var isDestructive = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var textSize
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        // A label: it grows with its words, up to the labels' cap.
+        let height = PhoneTextScale.scaled(self.height, .caption, at: textSize, upTo: PhoneTextScale.labelCap)
+        return configuration.label
             .phoneLabel(color: isPrimary ? PhoneDS.Palette.accentInk : isDestructive ? PhoneDS.Palette.danger : PhoneDS.Palette.ink)
             .lineLimit(1)
             .fixedSize()
@@ -226,7 +234,7 @@ struct FormPillStyle: ButtonStyle {
             .background(Capsule().fill(isPrimary ? PhoneDS.Palette.accent : .clear))
             .overlay(Capsule().strokeBorder(isPrimary ? .clear : isDestructive ? PhoneDS.Palette.danger : PhoneDS.Palette.lineStrong, lineWidth: 1))
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.5)
-            .frame(height: 44)
+            .frame(height: max(44, height + 12))
             .contentShape(Rectangle())
     }
 }
@@ -234,13 +242,17 @@ struct FormPillStyle: ButtonStyle {
 /// Add and Save.
 struct FormSaveStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var textSize
 
     func makeBody(configuration: Configuration) -> some View {
+        // On the sheet's top row, beside 40 pt circles: it grows only as far as the labels.
         configuration.label
             .font(PhoneDS.font(.sansMedium, 15))
+            .lineLimit(1)
             .foregroundStyle(PhoneDS.Palette.accentInk)
             .padding(.horizontal, 18)
-            .frame(height: 40)
+            .frame(height: PhoneTextScale.scaled(40, .subheadline, at: textSize, upTo: PhoneTextScale.labelCap))
+            .dynamicTypeSize(...PhoneTextScale.labelCap)
             .background(Capsule().fill(PhoneDS.Palette.accent))
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
             .contentShape(Capsule())
@@ -260,12 +272,17 @@ struct FormAmount: View {
     let onFrame: (CGRect) -> Void
 
     @State private var width: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// A big figure: the line grows with Larger Text up to the figures' cap.
+    private var grown: CGFloat { PhoneTextScale.scaled(1, .largeTitle, at: textSize, upTo: PhoneTextScale.figureCap) }
 
     var body: some View {
         let size = fontSize
+        let grown = grown
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             TextField("", text: $text, prompt: Text(verbatim: placeholder).foregroundStyle(PhoneDS.Palette.inkDisabled))
-                .font(PhoneDS.font(.sans, size))
+                .font(PhoneDS.fixedFont(.sans, size))
                 .tracking(-0.025 * size)
                 .monospacedDigit()
                 .foregroundStyle(PhoneDS.Palette.ink)
@@ -277,8 +294,8 @@ struct FormAmount: View {
                 .accessibilityIdentifier("form-amount")
             Button(action: onCurrency) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(verbatim: symbol).font(PhoneDS.font(.sans, 28))
-                    Image(systemName: "chevron.down").font(.system(size: 11))
+                    Text(verbatim: symbol).font(PhoneDS.fixedFont(.sans, 28 * grown))
+                    Image(systemName: "chevron.down").font(.system(size: 11 * grown))
                 }
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onFrame($0) }
@@ -289,25 +306,28 @@ struct FormAmount: View {
             .accessibilityLabel(Text(verbatim: "Currency, \(currency)"))
             .accessibilityIdentifier("form-currency")
             Text(verbatim: period)
-                .font(PhoneDS.font(.mono, 15))
+                .font(PhoneDS.fixedFont(.mono, 15 * grown))
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
                 .fixedSize()
         }
-        .frame(height: 64)
+        .frame(height: 64 * grown)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    /// 60 pt, or what lets the number, its symbol and its period share the line.
+    /// 60 pt (grown with Larger Text), or what lets the number, its symbol and its period
+    /// share the line.
     private var fontSize: CGFloat {
         func measured(_ text: String, _ face: PhoneDS.Face, _ size: CGFloat) -> CGFloat {
             let font = UIFont(name: face.rawValue, size: size) ?? .systemFont(ofSize: size)
             return (text as NSString).size(withAttributes: [.font: font]).width
         }
-        guard width > 0 else { return 60 }
-        let number = measured(text.isEmpty ? placeholder : text, .sans, 60)
-        let room = width - measured(symbol, .sans, 28) - 15 - measured(period, .mono, 15) - 24
-        return number > room ? max(20, 60 * room / number) : 60
+        let grown = grown
+        let full = 60 * grown
+        guard width > 0 else { return full }
+        let number = measured(text.isEmpty ? placeholder : text, .sans, full)
+        let room = width - measured(symbol, .sans, 28 * grown) - 15 * grown - measured(period, .mono, 15 * grown) - 24
+        return number > room ? max(20, full * room / number) : full
     }
 }
 

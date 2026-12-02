@@ -143,18 +143,19 @@ struct SettingsLinkRow: View {
                 Text(verbatim: label)
                     .font(PhoneDS.font(.sans, 15))
                     .foregroundStyle(PhoneDS.Palette.ink)
-                    .fixedSize()
+                    .phoneFixedSize()
                 Spacer(minLength: 8)
                 Text(verbatim: value)
                     .font(PhoneDS.font(isMono ? .mono : .sans, 15))
                     .monospacedDigit()
                     .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.trailing)
+                    .phoneLineLimit()
                 Image(systemName: isPanel ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 11, weight: .medium))
+                    .phoneSymbol(11, weight: .medium)
                     .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
                     .rotationEffect(.degrees(isOpen ? 180 : 0))
-                    .frame(width: 16)
+                    .frame(minWidth: 16)
                     .padding(.leading, 4)
             }
             .formRow()
@@ -179,11 +180,12 @@ struct SettingsActionRow: View {
             HStack(spacing: 12) {
                 SettingsLines(title: title, detail: detail)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .medium))
+                    .phoneSymbol(11, weight: .medium)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    .frame(width: 16)
+                    .frame(minWidth: 16)
             }
             .padding(.horizontal, 16)
+            .largerTextPadding()
             .frame(minHeight: detail == nil ? 50 : 60)
             .contentShape(Rectangle())
         }
@@ -202,22 +204,23 @@ struct SettingsLines: View {
 
     /// The detail takes more than its one line: its row grows around it.
     @State private var isWrapped = false
-    private static let detailLine: CGFloat = 20
+    /// One line of the detail.
+    @ScaledMetric(relativeTo: .caption) private var detailLine: CGFloat = 20
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: title)
                 .font(PhoneDS.font(.sans, 15))
                 .foregroundStyle(PhoneDS.Palette.ink)
-                .lineLimit(1)
+                .phoneLineLimit()
             if let detail {
                 Text(verbatim: detail)
                     .font(PhoneDS.font(.mono, 12))
                     .tracking(0.24)
                     .foregroundStyle(detailColor)
-                    .lineLimit(2)
+                    .phoneLineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: Bool.self) { $0.size.height > Self.detailLine } action: { isWrapped = $0 }
+                    .onGeometryChange(for: Bool.self) { $0.size.height > detailLine } action: { isWrapped = $0 }
             }
         }
         .padding(.vertical, detail != nil && isWrapped ? 12 : 0)

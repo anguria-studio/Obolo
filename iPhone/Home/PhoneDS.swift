@@ -85,6 +85,12 @@ enum PhoneDS {
     static func font(_ face: Face, _ size: CGFloat) -> Font {
         .custom(face.rawValue, size: size, relativeTo: PhoneTextScale.style(for: size))
     }
+
+    /// The same face at `size` whatever the text size: for text sized by the shape it sits
+    /// in, like an icon's letter.
+    static func fixedFont(_ face: Face, _ size: CGFloat) -> Font {
+        .custom(face.rawValue, fixedSize: size)
+    }
 }
 
 extension Color {
@@ -123,6 +129,78 @@ extension View {
     /// An SF Symbol beside text, `size` pt at the default text size, growing with the text.
     func phoneSymbol(_ size: CGFloat, weight: Font.Weight = .regular) -> some View {
         modifier(PhoneSymbol(size: size, weight: weight))
+    }
+}
+
+extension PhoneTextScale {
+    /// `value`, a length beside text of `style`, grown as that text grows at `size`, but no
+    /// further than at `cap`: for frames sized in code, which a cap set on the view's own
+    /// subtree does not reach.
+    static func scaled(_ value: CGFloat, _ style: Font.TextStyle, at size: DynamicTypeSize, upTo cap: DynamicTypeSize = .accessibility5) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(min(size, cap)))
+        return UIFontMetrics(forTextStyle: uiStyle(style)).scaledValue(for: value, compatibleWith: traits)
+    }
+
+    private static func uiStyle(_ style: Font.TextStyle) -> UIFont.TextStyle {
+        switch style {
+        case .largeTitle: .largeTitle
+        case .title: .title1
+        case .title2: .title2
+        case .title3: .title3
+        case .headline: .headline
+        case .subheadline: .subheadline
+        case .callout: .callout
+        case .footnote: .footnote
+        case .caption: .caption1
+        case .caption2: .caption2
+        default: .body
+        }
+    }
+}
+
+extension View {
+    /// `fixedSize()` at the standard text sizes, as the design has it; at the accessibility
+    /// sizes it may wrap instead, rather than push what shares its row past the edge.
+    func phoneFixedSize() -> some View {
+        modifier(PhoneFixedSize())
+    }
+
+    /// Room that only Larger Text adds, so that a row's text keeps clear of its edges as
+    /// it wraps: none at the default size, where the row keeps the design's height.
+    func largerTextPadding(_ edges: Edge.Set = .vertical) -> some View {
+        modifier(LargerTextPadding(edges: edges))
+    }
+
+    /// `lines` lines at the standard text sizes, as the design has it; as many as the
+    /// text needs at the accessibility sizes, where it would otherwise be cut short.
+    func phoneLineLimit(_ lines: Int = 1) -> some View {
+        modifier(PhoneLineLimit(lines: lines))
+    }
+}
+
+private struct LargerTextPadding: ViewModifier {
+    let edges: Edge.Set
+    @ScaledMetric(relativeTo: .body) private var room: CGFloat = 10
+
+    func body(content: Content) -> some View {
+        content.padding(edges, max(0, room - 10))
+    }
+}
+
+private struct PhoneFixedSize: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        content.fixedSize(horizontal: !size.isAccessibilitySize, vertical: true)
+    }
+}
+
+private struct PhoneLineLimit: ViewModifier {
+    let lines: Int
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        content.lineLimit(size.isAccessibilitySize ? nil : lines)
     }
 }
 

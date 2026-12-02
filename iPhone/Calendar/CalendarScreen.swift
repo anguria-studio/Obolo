@@ -217,7 +217,7 @@ struct CalendarScreen: View {
                         .transition(titleTransition)
                 }
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 13, weight: .medium))
+                    .phoneSymbol(13, weight: .medium)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                     .rotationEffect(.degrees(isOpen ? -180 : 0))
                     .animation(reduceMotion ? nil : PhonePanels.animation, value: isOpen)

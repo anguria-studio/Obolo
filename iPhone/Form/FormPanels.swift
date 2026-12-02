@@ -157,7 +157,9 @@ struct FormCurrencyPanel: View {
                         .foregroundStyle(PhoneDS.Palette.inkMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
-                        .frame(width: Self.width, height: 40)
+                        .largerTextPadding()
+                        .frame(width: Self.width)
+                        .frame(minHeight: 40)
                         .overlay(alignment: .bottom) { PhoneDS.Palette.line.frame(height: 1) }
                 }
                 ScrollViewReader { reader in
@@ -196,17 +198,18 @@ private struct CurrencyRow: View {
                 Text(verbatim: name ?? "")
                     .font(PhoneDS.font(.sans, 15))
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    .lineLimit(1)
+                    .phoneLineLimit()
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "checkmark")
-                    .font(.system(size: 14, weight: .medium))
+                    .phoneSymbol(14, weight: .medium)
                     .foregroundStyle(PhoneDS.Palette.accent)
                     .opacity(isCurrent ? 1 : 0)
-                    .frame(width: 18)
+                    .frame(minWidth: 18)
             }
             .padding(.horizontal, 16)
-            .frame(height: 48)
+            .largerTextPadding()
+            .frame(minHeight: 48)
             .overlay(alignment: .top) {
                 if hasLine { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
             }
@@ -241,11 +244,12 @@ private struct FormCategoryPanel: View {
                                     Text(verbatim: category.name)
                                         .font(PhoneDS.font(.sans, 15))
                                         .foregroundStyle(PhoneDS.Palette.ink)
-                                        .lineLimit(1)
+                                        .phoneLineLimit()
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.horizontal, 10)
-                                .frame(height: 44)
+                                .largerTextPadding()
+                                .frame(minHeight: 44)
                                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isCurrent ? PhoneDS.Palette.bg400 : .clear))
                                 .contentShape(Rectangle())
                             }
@@ -300,7 +304,7 @@ private struct FormIconPanel: View {
                     draft.icon = .letter(color)
                 } label: {
                     Text(verbatim: PhoneIcon.letter(of: draft.name))
-                        .font(PhoneDS.font(.mono, 16))
+                        .font(PhoneDS.fixedFont(.mono, 16))
                         .foregroundStyle(PhoneDS.letterInk(color))
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
