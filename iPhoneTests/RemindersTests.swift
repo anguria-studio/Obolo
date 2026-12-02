@@ -127,7 +127,7 @@ struct RemindersTests {
         var one = Self.one("A", anchor: Self.at(2026, 1, 20), changes: [old])
         one.currentPriceSince = BillingDay(Self.at(2026, 4, 1), calendar: Self.calendar)
         let plan = ReminderPlan.reminders(for: Self.ledger([one], now: Self.at(2026, 3, 10)))
-        let expected = [Decimal(8), 10].map { MoneyFormatting.amount($0, currency: "EUR", estimate: false) }
+        let expected = [Decimal(8), 10].map { PhoneMoney.amount($0, currency: "EUR") }
         #expect(plan[0].body == expected[0] && plan[2].body == expected[1])
     }
 
