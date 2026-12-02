@@ -119,10 +119,27 @@ public struct RateTable: Codable, Hashable, Sendable {
     }
 
     /// The table for a new base. Downloaded rates go: they answered a question nobody is
-    /// asking any more. Typed ones stay.
+    /// asking any more. Typed ones stay, converted to the new base through this table's rate
+    /// for it: with 1 USD = 0.80 EUR, a typed 1 CHF = 1 EUR becomes 1 CHF = 1.25 USD. Without
+    /// a rate for the new base they can't be converted, and go too rather than stay wrong.
     public func rebased(to newBase: String) -> RateTable {
         let code = Subscription.normalizedCurrency(newBase)
-        return RateTable(base: code, rates: rates.filter { $0.key != code && $0.value.source == .manual })
+        guard code != base else { return self }
+        guard let through = rate(for: code), through > 0 else { return RateTable(base: code) }
+        var typed: [String: Rate] = [:]
+        for (currency, rate) in rates where currency != code && rate.source == .manual {
+            // To six places, as a downloaded rate is.
+            typed[currency] = Rate(value: Normalizer.rounded(rate.value / through, scale: 6), updatedAt: rate.updatedAt, source: .manual)
+        }
+        return RateTable(base: code, rates: typed)
+    }
+
+    /// Whether a change to `newBase` loses typed rates: there are some, and nothing to
+    /// convert them with.
+    public func losesTypedRates(rebasingTo newBase: String) -> Bool {
+        let code = Subscription.normalizedCurrency(newBase)
+        guard code != base, rates.contains(where: { $0.key != code && $0.value.source == .manual }) else { return false }
+        return (rate(for: code) ?? 0) <= 0
     }
 
     // MARK: - Automatic rates

@@ -407,4 +407,28 @@ struct RateRefreshPolicyTests {
             minimumInterval: 3 * 3600
         ))
     }
+
+    // MARK: - A new base
+
+    @Test("Typed rates move to a new base through the old base's rate for it; downloaded ones go")
+    func rebasesTypedRates() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let table = RateTable(base: "EUR", rates: [
+            "CHF": Rate(value: 1, updatedAt: day, source: .manual),
+            "USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .automatic),
+            "GBP": Rate(value: Fixed.money("1.17"), updatedAt: day, source: .automatic),
+        ])
+        let usd = table.rebased(to: "usd")
+        #expect(usd.base == "USD")
+        #expect(usd.rates == ["CHF": Rate(value: Fixed.money("1.25"), updatedAt: day, source: .manual)])
+        #expect(!table.losesTypedRates(rebasingTo: "USD"))
+        // Nothing to convert with: typed rates go rather than stay wrong, and that is said first.
+        #expect(table.rebased(to: "JPY").rates.isEmpty)
+        #expect(table.losesTypedRates(rebasingTo: "JPY"))
+        // A typed rate for the new base is the base now.
+        let typedUSD = RateTable(base: "EUR", rates: ["USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .manual)])
+        #expect(typedUSD.rebased(to: "USD").rates.isEmpty)
+        #expect(!typedUSD.losesTypedRates(rebasingTo: "USD"))
+        #expect(table.rebased(to: "EUR") == table)
+    }
 }
