@@ -35,7 +35,7 @@ struct PhoneRootView: View {
     @Environment(\.homeBuildLog) private var buildLog
 
     var body: some View {
-        TabView(selection: Binding(get: { section }, set: select)) {
+        TabView(selection: Binding(get: { section }, set: { select($0) })) {
             Tab(value: Section.home) {
                 HomeScreen(
                     model: model,
