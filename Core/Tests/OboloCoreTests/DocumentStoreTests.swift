@@ -143,6 +143,26 @@ struct DocumentStoreTests {
         await #expect(throws: (any Error).self) { try await store.load() }
     }
 
+    @Test("Only an Obolo library restores; other JSON changes nothing")
+    func restoreRejectsOtherJSON() async throws {
+        let sandbox = try Sandbox()
+        let store = DocumentStore(url: sandbox.url())
+        try await store.save(SampleData.handoff())
+        let liveBytes = try Data(contentsOf: store.url)
+        let backup = sandbox.url("other.json")
+        for other in [#"{"layout":"compact"}"#, #"[]"#, #"{"subscriptions":[]}"#, #"{"subscriptions":{},"version":1}"#] {
+            try Data(other.utf8).write(to: backup)
+            await #expect(throws: DocumentStore.NotABackup.self) { try await store.restore(from: backup) }
+        }
+        #expect(try Data(contentsOf: store.url) == liveBytes)
+        // An empty library is still one, and so is one without a version, as early ones were.
+        for library in [#"{"version":1,"subscriptions":[]}"#, #"{"subscriptions":[],"settings":{}}"#] {
+            #expect((try? DocumentStore.decodeBackup(Data(library.utf8))) != nil)
+        }
+        // What Obolo writes is a backup.
+        #expect(try DocumentStore.decodeBackup(DocumentStore.encode(SampleData.handoff())).subscriptions.count == SampleData.handoff().subscriptions.count)
+    }
+
     @Test("A newer backup is rejected before it changes the live document")
     func restoreRejectsNewerBackup() async throws {
         let sandbox = try Sandbox()

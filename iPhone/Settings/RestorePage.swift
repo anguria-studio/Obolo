@@ -66,7 +66,7 @@ struct RestorePage: View {
     private func pick(_ entry: BackupEntry) {
         do {
             let data = try Data(contentsOf: entry.url)
-            _ = try DocumentStore.decode(data)
+            _ = try DocumentStore.decodeBackup(data)
             // Once the picker has gone, the question can come.
             Task {
                 try? await Task.sleep(for: .milliseconds(300))

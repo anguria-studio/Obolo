@@ -501,7 +501,7 @@ final class PhoneLibrary {
     /// Replaces everything with a backup, once it is known to be one: a bad file changes
     /// nothing. A library that could not be read is moved aside, never written over.
     func restore(_ data: Data) async throws {
-        _ = try DocumentStore.decode(data)
+        _ = try DocumentStore.decodeBackup(data)
         while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
         isBusy = true
         defer { isBusy = false }

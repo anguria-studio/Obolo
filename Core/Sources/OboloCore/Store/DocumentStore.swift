@@ -51,7 +51,7 @@ public actor DocumentStore {
     /// decoding first means a bad file is rejected before the good one is overwritten.
     @discardableResult
     public func restore(from source: URL) throws -> StoreDocument {
-        let document = try DocumentStore.decode(try Data(contentsOf: source))
+        let document = try DocumentStore.decodeBackup(try Data(contentsOf: source))
         try DocumentStore.write(document, to: url, replacingUnreadableFile: true)
         return document
     }
@@ -86,6 +86,28 @@ public actor DocumentStore {
 
     public static func decode(_ data: Data) throws -> StoreDocument {
         try makeDecoder().decode(StoreDocument.self, from: data)
+    }
+
+    /// A file offered as a backup. Decoding alone fills in whatever is missing, so any JSON
+    /// object would pass and an unrelated file would restore as an empty library. One is a
+    /// backup when it is an object with a list of subscriptions and at least one other part
+    /// every Obolo library has always written.
+    public static func decodeBackup(_ data: Data) throws -> StoreDocument {
+        let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        // A newer Obolo's library says so, whatever its shape.
+        if let version = fields?["version"] as? Int, version > StoreDocument.currentVersion { return try decode(data) }
+        guard let fields,
+              fields["subscriptions"] is [Any],
+              fields["version"] is NSNumber || fields["settings"] is [String: Any]
+                || fields["categories"] is [Any] || fields["rates"] is [String: Any]
+        else { throw NotABackup() }
+        return try decode(data)
+    }
+
+    /// The file is not an Obolo library.
+    public struct NotABackup: LocalizedError, Equatable {
+        public init() {}
+        public var errorDescription: String? { "This file isn't an Obolo backup." }
     }
 
     private static func write(_ document: StoreDocument, to url: URL, replacingUnreadableFile: Bool = false) throws {
