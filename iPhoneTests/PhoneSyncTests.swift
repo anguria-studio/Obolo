@@ -265,6 +265,31 @@ struct PhoneSyncTests {
         #expect(await setup.service.saved.last?.document.subscriptions.count == 2)
     }
 
+    @Test("A library that couldn't be read at launch, once restored, syncs where sync was on")
+    func restoredAfterDamage() async throws {
+        let setup = Setup()
+        try FileManager.default.createDirectory(at: setup.root, withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: setup.store.url)
+        try await setup.deviceStore.save(DeviceState(cloudSyncEnabled: true))
+        let sync = PhoneSync(
+            environment: CloudEnvironment(entitlements: Self.entitlements), deviceStore: setup.deviceStore,
+            makeService: { [unowned setup] in setup.service }
+        )
+        setup.library = PhoneLibrary(
+            store: setup.store, logos: PhoneLogoFiles(directory: setup.root.appending(path: "Icons", directoryHint: .isDirectory)),
+            rateService: RatesStub([:], asOf: Self.now), defaults: UserDefaults(suiteName: UUID().uuidString)!, sync: sync
+        ) { Self.now }
+        // As at launch: a library that can't be read doesn't tell sync it is there.
+        await setup.library.load()
+        #expect(setup.library.loadError != nil && !sync.isOn)
+        var backup = StoreDocument.initial()
+        backup.subscriptions = [Self.one("From a backup")]
+        try await setup.library.restore(DocumentStore.encode(backup))
+        await sync.settle()
+        #expect(sync.isOn && sync.localError == nil)
+        #expect(await setup.service.starts.last?.subscriptions.count == 1)
+    }
+
     // MARK: Merges
 
     @Test("A merge goes into the library and to the disk, and later edits carry its revision")
