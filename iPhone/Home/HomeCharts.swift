@@ -525,7 +525,6 @@ struct RingChart: View, Equatable {
     }
 
     /// The subscription segments: full colour at rest, and a pick only dims the others.
-    /// They fade a little towards the centre; the category arcs inside do not.
     private var segments: some View {
         ZStack {
             ForEach(ring.items.indices, id: \.self) { index in
@@ -543,14 +542,6 @@ struct RingChart: View, Equatable {
                     .fill(color(item.category).opacity(fill))
                     .overlay(shape.stroke(color(item.category).opacity(stroke), lineWidth: 1))
             }
-        }
-        .frame(width: ChartSpace.width, height: ChartSpace.height)
-        .mask {
-            RadialGradient(
-                stops: RingGeometry.fadeStops.map { .init(color: Color.black.opacity($0.opacity), location: $0.radius / RingGeometry.pickedOuter) },
-                center: UnitPoint(x: RingGeometry.centre.x / ChartSpace.width, y: RingGeometry.centre.y / ChartSpace.height),
-                startRadius: 0, endRadius: RingGeometry.pickedOuter
-            )
         }
     }
 

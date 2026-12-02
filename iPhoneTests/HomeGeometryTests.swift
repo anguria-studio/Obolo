@@ -276,13 +276,4 @@ struct HomeGeometryTests {
         #expect(HomeText.split("-") == ("", "-", ""))
         #expect(HomeText.signedWhole(-3.2, currency: "EUR", locale: Locale(identifier: "en_IE")).hasPrefix("−"))
     }
-
-    @Test("The ring's segments fade faintly inward: 80% at the inner edge, full from r 117")
-    func ringFade() {
-        let stops = RingGeometry.fadeStops
-        #expect(stops.map(\.radius) == [RingGeometry.inner, 117])
-        #expect(stops.map(\.opacity) == [0.8, 1])
-        // The fade stays clear of the category arcs, which sit inside it.
-        #expect(RingGeometry.categoryOuter < RingGeometry.inner)
-    }
 }
