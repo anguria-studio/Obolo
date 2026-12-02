@@ -36,9 +36,10 @@ final class PhoneLibrary {
 
     private(set) var ledger: Ledger
     private(set) var isLoaded = false
-    private(set) var isBusy = false
-    /// The write under way is of rates: one the user asks for waits for it, and is not refused.
-    @ObservationIgnored private var isWritingRates = false
+    /// Every write, one at a time and in order.
+    @ObservationIgnored let turns = WriteTurns()
+    /// A write is under way.
+    var isBusy: Bool { turns.isBusy }
     private(set) var loadError: String?
 
     /// What Settings says about the last refresh of the rates.
@@ -95,19 +96,16 @@ final class PhoneLibrary {
 
     func load() async {
         guard !isBusy else { return }
-        isBusy = true
-        defer {
-            isLoaded = true
-            isBusy = false
-        }
-
-        do {
-            apply(try await readDocument())
-            // After the first figures, never before them.
-            Task { await refreshRates() }
-            if let sync { Task { await sync.libraryDidLoad() } }
-        } catch {
-            // readDocument records the error and leaves the last readable snapshot intact.
+        await turns.run(.write) {
+            defer { isLoaded = true }
+            do {
+                apply(try await readDocument())
+                // After the first figures, never before them.
+                Task { await refreshRates() }
+                if let sync { Task { await sync.libraryDidLoad() } }
+            } catch {
+                // readDocument records the error and leaves the last readable snapshot intact.
+            }
         }
     }
 
@@ -188,9 +186,17 @@ final class PhoneLibrary {
         guard var subscription = draft.subscription() else { throw WriteError.invalidDraft }
         if let original, original.id != subscription.id { throw WriteError.invalidDraft }
 
-        let latest = try await beginWrite()
-        defer { isBusy = false }
+        return try await userWrite { latest in
+            try await write(subscription, over: latest, replacing: original, copying: source, logo: logo, rate: rate)
+        }
+    }
 
+    /// Save's write, in its turn, against the library as it is now.
+    private func write(
+        _ subscription: Subscription, over latest: StoreDocument, replacing original: Subscription?, copying source: Subscription?,
+        logo: FormLogo.Found?, rate: (currency: String, value: Decimal)?
+    ) async throws -> Subscription {
+        var subscription = subscription
         let stored = latest.subscription(id: subscription.id)
         if let original {
             guard let stored else { throw WriteError.missingSubscription }
@@ -260,9 +266,11 @@ final class PhoneLibrary {
     /// saved, unless it has been given another icon since.
     @discardableResult
     func applyLogo(_ logo: FormLogo.Found, to id: Subscription.ID) async -> Bool {
-        while isBusy { try? await Task.sleep(for: .milliseconds(50)) }
-        guard var next = try? await beginWrite() else { return false }
-        defer { isBusy = false }
+        (try? await queuedWrite { try await applyLogo(logo, to: id, in: $0) }) ?? false
+    }
+
+    private func applyLogo(_ logo: FormLogo.Found, to id: Subscription.ID, in latest: StoreDocument) async throws -> Bool {
+        var next = latest
         guard var subscription = next.subscription(id: id), FormLogo.takesLogo(subscription.icon),
               Subscription.normalizedDomain(subscription.website) == logo.domain,
               let filename = logos.store(logo.logo, dark: logo.dark, for: id)
@@ -280,25 +288,27 @@ final class PhoneLibrary {
     /// Marks a subscription cancelled: it stops charging today, and its access runs to
     /// `endsOn`.
     func cancel(_ id: Subscription.ID, endsOn: BillingDay) async throws {
-        var next = try await beginWrite()
-        defer { isBusy = false }
-        guard var subscription = next.subscription(id: id) else { throw WriteError.missingSubscription }
-        subscription.status = .cancelled
-        subscription.billingStoppedOn = BillingDay(now(), calendar: calendar)
-        subscription.endsOn = endsOn
-        next.upsert(subscription)
-        try await commit(next)
+        try await userWrite { latest in
+            var next = latest
+            guard var subscription = next.subscription(id: id) else { throw WriteError.missingSubscription }
+            subscription.status = .cancelled
+            subscription.billingStoppedOn = BillingDay(now(), calendar: calendar)
+            subscription.endsOn = endsOn
+            next.upsert(subscription)
+            try await commit(next)
+        }
     }
 
     /// Removes a subscription, and its logo after it. Sync needs nothing more: it finds a
     /// deletion by the row's absence.
     func delete(_ id: Subscription.ID) async throws {
-        var next = try await beginWrite()
-        defer { isBusy = false }
-        guard let index = next.subscriptions.firstIndex(where: { $0.id == id }) else { throw WriteError.missingSubscription }
-        let removed = next.subscriptions.remove(at: index)
-        try await commit(next)
-        if let filename = removed.icon.imageFilename { logos.delete(filename) }
+        try await userWrite { latest in
+            var next = latest
+            guard let index = next.subscriptions.firstIndex(where: { $0.id == id }) else { throw WriteError.missingSubscription }
+            let removed = next.subscriptions.remove(at: index)
+            try await commit(next)
+            if let filename = removed.icon.imageFilename { logos.delete(filename) }
+        }
     }
 
     // MARK: Exchange rates
@@ -371,25 +381,22 @@ final class PhoneLibrary {
     /// Folds the answer in, leaving typed rates alone, in a write of its own. One that changes
     /// no rate writes nothing.
     private func storeRates(_ ratesToBase: [String: Decimal], asOf: Date, base: String) async {
-        while isBusy { try? await Task.sleep(for: .milliseconds(20)) }
-        isWritingRates = true
-        defer { isWritingRates = false }
-        guard !isBusy, isLoaded, loadError == nil else { return }
-        isBusy = true
-        defer { isBusy = false }
-        guard var next = try? await readDocument() else { return }
-        // The base may have changed while the request was in the air.
-        guard next.settings.baseCurrency == base else { return }
-        let checked = DocumentStore.storedDate(now())
-        var rates = next.rates
-        rates.applyAutomatic(ratesToBase, asOf: asOf, checkedAt: next.rates.lastCheckedAt ?? checked)
-        guard rates != next.rates else {
-            defaults.set(checked, forKey: Self.lastUnchangedCheckKey)
-            return
+        await turns.run(.rates) {
+            guard isLoaded, loadError == nil else { return }
+            guard var next = try? await readDocument() else { return }
+            // The base may have changed while the request was in the air.
+            guard next.settings.baseCurrency == base else { return }
+            let checked = DocumentStore.storedDate(now())
+            var rates = next.rates
+            rates.applyAutomatic(ratesToBase, asOf: asOf, checkedAt: next.rates.lastCheckedAt ?? checked)
+            guard rates != next.rates else {
+                defaults.set(checked, forKey: Self.lastUnchangedCheckKey)
+                return
+            }
+            rates.lastCheckedAt = checked
+            next.rates = rates
+            try? await commit(next)
         }
-        rates.lastCheckedAt = checked
-        next.rates = rates
-        try? await commit(next)
     }
 
     // MARK: Settings
@@ -397,13 +404,12 @@ final class PhoneLibrary {
     /// A change of the settings, the rates or the categories, in a write of its own. It waits
     /// for one under way: two taps in a row are two changes, not a refusal.
     private func change(_ edit: (inout StoreDocument) -> Void) async throws {
-        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
-        let latest = try await beginWrite()
-        defer { isBusy = false }
-        var next = latest
-        edit(&next)
-        guard next != latest else { return }
-        try await commit(next)
+        try await queuedWrite { latest in
+            var next = latest
+            edit(&next)
+            guard next != latest else { return }
+            try await commit(next)
+        }
     }
 
     /// The Mac's change of base: typed rates stay, downloaded ones go and are asked for again.
@@ -469,16 +475,15 @@ final class PhoneLibrary {
     /// Writes the picked rows, by line. The file is read again against the library as it is
     /// now: it may have changed since the rows were shown.
     func importCSV(_ data: Data, selected: Set<Int>, createMissingCategories: Bool) async throws -> ImportResult {
-        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
-        let latest = try await beginWrite()
-        defer { isBusy = false }
-        let preview = try CSVImporter.preview(data: data, document: latest, calendar: calendar, locale: .current, now: now())
-        var next = latest
-        let result = CSVImporter.apply(preview.keeping(selected), to: &next, createMissingCategories: createMissingCategories)
-        if result.inserted > 0 { next.settings.hasCompletedFirstRun = true }
-        if next != latest { try await commit(next) }
-        refreshRatesForNewCurrencies()
-        return result
+        try await queuedWrite { latest in
+            let preview = try CSVImporter.preview(data: data, document: latest, calendar: calendar, locale: .current, now: now())
+            var next = latest
+            let result = CSVImporter.apply(preview.keeping(selected), to: &next, createMissingCategories: createMissingCategories)
+            if result.inserted > 0 { next.settings.hasCompletedFirstRun = true }
+            if next != latest { try await commit(next) }
+            refreshRatesForNewCurrencies()
+            return result
+        }
     }
 
     /// The Mac's CSV, in a file of its own to be shared.
@@ -509,23 +514,22 @@ final class PhoneLibrary {
 
     private func replace(with data: Data) async throws {
         _ = try DocumentStore.decodeBackup(data)
-        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
-        isBusy = true
-        defer { isBusy = false }
-        if loadError != nil { try moveUnreadableLibraryAside() }
-        let file = try Self.temporaryFile("restore.json")
-        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        try data.write(to: file, options: .atomic)
-        try await store.restore(from: file)
-        // Read as any library is, with an older one's rows brought up to date.
-        apply(try await readDocument())
-        isLoaded = true
-        // As any other edit, by the Mac's rule.
-        sync?.didSave(document)
-        rateRefreshState = .idle
-        // Missing rates are asked for at once, older ones by the usual day.
-        let missing = document.rates.currenciesNeedingRates(in: document).contains { !document.rates.hasRate(for: $0) }
-        Task { await refreshRates(force: missing) }
+        try await turns.run(.write) {
+            if loadError != nil { try moveUnreadableLibraryAside() }
+            let file = try Self.temporaryFile("restore.json")
+            defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            try data.write(to: file, options: .atomic)
+            try await store.restore(from: file)
+            // Read as any library is, with an older one's rows brought up to date.
+            apply(try await readDocument())
+            isLoaded = true
+            // As any other edit, by the Mac's rule.
+            sync?.didSave(document)
+            rateRefreshState = .idle
+            // Missing rates are asked for at once, older ones by the usual day.
+            let missing = document.rates.currenciesNeedingRates(in: document).contains { !document.rates.hasRate(for: $0) }
+            Task { await refreshRates(force: missing) }
+        }
     }
 
     /// As the Mac moves one: beside itself, under a name with the time. One that a newer Obolo
@@ -698,27 +702,33 @@ final class PhoneLibrary {
         Task { await refreshRates(force: true) }
     }
 
-    /// Claims the library for one write, and re-reads it first, so that a completed write
-    /// elsewhere is visible and a file which no longer decodes is left intact. The caller
-    /// gives it back (`isBusy`).
-    private func beginWrite() async throws -> StoreDocument {
-        while isBusy, isWritingRates || isMerging { try? await Task.sleep(for: .milliseconds(10)) }
-        guard !isBusy else { throw WriteError.busy }
+    /// A write a form asked for. It waits its turn behind rates and sync, but not behind another
+    /// write the user asked for: that one is refused (`busy`), as a second tap is.
+    private func userWrite<T>(_ work: (_ latest: StoreDocument) async throws -> T) async throws -> T {
+        if turns.running == .write { throw WriteError.busy }
+        return try await queuedWrite(work)
+    }
+
+    /// A write in its turn, behind every write asked for before it: two taps in a row are two
+    /// changes, not a refusal.
+    private func queuedWrite<T>(
+        as kind: WriteTurns.Kind = .write, _ work: (_ latest: StoreDocument) async throws -> T
+    ) async throws -> T {
+        try await turns.run(kind) { try await work(try await latestForWrite()) }
+    }
+
+    /// Re-reads the library for the write whose turn it is, so that a completed write elsewhere
+    /// is visible and a file which no longer decodes is left intact.
+    private func latestForWrite() async throws -> StoreDocument {
         guard isLoaded, loadError == nil else { throw WriteError.notLoaded }
-        isBusy = true
-        do {
-            let latest = try await readDocument()
-            if latest != document {
-                apply(latest)
-                sync?.didSave(latest)
-                // Changed elsewhere, it can bring a currency of its own.
-                refreshRatesForNewCurrencies()
-            }
-            return latest
-        } catch {
-            isBusy = false
-            throw error
+        let latest = try await readDocument()
+        if latest != document {
+            apply(latest)
+            sync?.didSave(latest)
+            // Changed elsewhere, it can bring a currency of its own.
+            refreshRatesForNewCurrencies()
         }
+        return latest
     }
 
     private func readDocument() async throws -> StoreDocument {
@@ -752,49 +762,43 @@ final class PhoneLibrary {
     /// `nil` in a fixture, or under a held clock.
     let sync: PhoneSync?
 
-    /// What comes from iCloud is being written: a form's Save waits for it.
-    @ObservationIgnored private var isMerging = false
-
     /// Puts what is shown on disk, and a safety copy beside it: what a session starts from.
     func writeForSync(backingUp: Bool) async throws {
-        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
-        _ = try await beginWrite()
-        defer { isBusy = false }
-        // An older library's rows may have been brought up to date as it was read.
-        if try await store.load() != document { try await store.save(document) }
-        guard backingUp else { return }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
-        let name = "Obolo before iCloud \(formatter.string(from: now())) \(UUID().uuidString.prefix(8)).json"
-        try await store.backup(
-            to: store.url.deletingLastPathComponent()
-                .appending(path: AppPaths.cloudSyncBackupsDirectoryName, directoryHint: .isDirectory)
-                .appending(path: name, directoryHint: .notDirectory)
-        )
+        try await queuedWrite { _ in
+            // An older library's rows may have been brought up to date as it was read.
+            if try await store.load() != document { try await store.save(document) }
+            guard backingUp else { return }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+            let name = "Obolo before iCloud \(formatter.string(from: now())) \(UUID().uuidString.prefix(8)).json"
+            try await store.backup(
+                to: store.url.deletingLastPathComponent()
+                    .appending(path: AppPaths.cloudSyncBackupsDirectoryName, directoryHint: .isDirectory)
+                    .appending(path: name, directoryHint: .notDirectory)
+            )
+        }
     }
 
-    /// One merge, in a write of its own: against the newest library, with nothing between.
-    /// `merge` gives the document to write, if any, the logos that go once it is written, and
-    /// what became of it.
+    /// One merge, in a write of its own: against the newest library, with nothing between. One
+    /// that comes while another write runs, a merge included, waits for it; a form's Save waits
+    /// for it in turn. `merge` gives the document to write, if any, the logos that go once it is
+    /// written, and what became of it.
     func mergeForSync<Outcome>(
         _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (document: StoreDocument?, logos: [String], outcome: Outcome)?
     ) async throws -> Outcome? {
-        while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
-        isMerging = true
-        defer { isMerging = false }
-        let latest = try await beginWrite()
-        defer { isBusy = false }
-        guard let (next, gone, outcome) = merge(latest, now(), calendar) else { return nil }
-        guard let next else { return outcome }
-        if next != latest { try await store.save(next) }
-        sync?.didMerge()
-        apply(next)
-        let named = Set(next.subscriptions.compactMap(\.icon.imageFilename))
-        for filename in gone where !named.contains(filename) { logos.delete(filename) }
-        refreshRatesForNewCurrencies()
-        return outcome
+        try await queuedWrite(as: .merge) { latest in
+            guard let (next, gone, outcome) = merge(latest, now(), calendar) else { return nil }
+            guard let next else { return outcome }
+            if next != latest { try await store.save(next) }
+            sync?.didMerge()
+            apply(next)
+            let named = Set(next.subscriptions.compactMap(\.icon.imageFilename))
+            for filename in gone where !named.contains(filename) { logos.delete(filename) }
+            refreshRatesForNewCurrencies()
+            return outcome
+        }
     }
 
     @ObservationIgnored private var arrivedLogos: [Subscription.ID] = []
