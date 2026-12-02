@@ -188,7 +188,7 @@ enum SyncWords {
     }
 
     private static func amount(_ value: Decimal, _ currency: String, _ locale: Locale) -> String {
-        MoneyFormatting.amount(value, currency: currency, locale: locale)
+        PhoneMoney.amount(value, currency: currency, locale: locale)
     }
 
     private static func period(_ cycle: BillingCycle) -> String {

@@ -72,7 +72,7 @@ extension SubscriptionDraft {
         guard let price = Self.parsePrice(self[priceAt: target], currency: code, locale: locale) else {
             return PriceLine(text: "Price is required", tone: .missing)
         }
-        func money(_ value: Decimal) -> String { MoneyFormatting.amount(value, currency: base, locale: locale) }
+        func money(_ value: Decimal) -> String { PhoneMoney.amount(value, currency: base, locale: locale) }
         var parts: [String] = []
         if code != base, let converted = Normalizer.convert(price, from: code, using: rates) {
             parts.append("\(money(Normalizer.rounded(converted))) \(cycle.shortPerUnitSuffix)")
@@ -90,11 +90,9 @@ extension SubscriptionDraft {
         return PriceLine(text: text, tone: .plain)
     }
 
-    /// The symbol as the locale writes it, read off a formatted zero ("0,00 €" → "€").
+    /// The symbol as the locale writes it: "€".
     static func symbol(of currency: String, locale: Locale = .current) -> String {
-        let symbol = MoneyFormatting.amount(0, currency: currency, locale: locale)
-            .filter { !$0.isNumber && $0 != "," && $0 != "." && !$0.isWhitespace && $0 != "-" }
-        return symbol.isEmpty ? currency : symbol
+        PhoneMoney.symbol(of: currency, locale: locale)
     }
 
     // MARK: What is missing

@@ -96,7 +96,7 @@ struct CalendarTotal: Equatable {
         self.count = count
         isUnknown = sum.total == nil
         excluded = sum.excludedCount
-        amount = sum.total.map { MoneyFormatting.amount($0, currency: currency, locale: locale) } ?? "–"
+        amount = sum.total.map { PhoneMoney.amount($0, currency: currency, locale: locale) } ?? "–"
     }
 }
 
@@ -231,10 +231,10 @@ extension AllCardText {
         self.init(
             date: row.category.name,
             dateTone: .plain,
-            amount: MoneyFormatting.amount(payment.amount, currency: payment.currency, locale: locale),
+            amount: PhoneMoney.amount(payment.amount, currency: payment.currency, locale: locale),
             period: row.cycle.compactSuffix,
             isEstimate: row.isEstimate,
-            note: inBase.map { MoneyFormatting.amount($0, currency: base, locale: locale) },
+            note: inBase.map { PhoneMoney.amount($0, currency: base, locale: locale) },
             noteIsMissing: isForeign && inBase == nil,
             spoken: [
                 row.category.name,

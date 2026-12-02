@@ -18,8 +18,14 @@ enum ReminderWords {
     static func todayTitle(name: String) -> String { "\(name) renews today" }
 
     /// "€14.99 · Direct debit", or just the amount when there is no method recorded.
-    static func body(price: Decimal, currency: String, isEstimate: Bool, paymentMethod: String) -> String {
-        let amount = MoneyFormatting.amount(price, currency: currency, estimate: isEstimate)
+    /// `amount` writes the price: the Mac's way unless a caller has its own.
+    static func body(
+        price: Decimal, currency: String, isEstimate: Bool, paymentMethod: String,
+        amount format: (_ price: Decimal, _ currency: String, _ isEstimate: Bool) -> String = {
+            MoneyFormatting.amount($0, currency: $1, estimate: $2)
+        }
+    ) -> String {
+        let amount = format(price, currency, isEstimate)
         let method = paymentMethod.trimmingCharacters(in: .whitespacesAndNewlines)
         return method.isEmpty ? amount : "\(amount) · \(method)"
     }

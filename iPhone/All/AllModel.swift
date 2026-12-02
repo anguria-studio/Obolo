@@ -197,7 +197,7 @@ extension AllCardText {
         let calendar = ledger.calendar, today = ledger.today
         let base = Subscription.normalizedCurrency(ledger.document.settings.baseCurrency)
         func money(_ value: Decimal, _ currency: String) -> String {
-            MoneyFormatting.amount(value, currency: currency, locale: locale)
+            PhoneMoney.amount(value, currency: currency, locale: locale)
         }
 
         (date, dateTone) = Self.date(row, calendar: calendar, today: today, locale: locale)

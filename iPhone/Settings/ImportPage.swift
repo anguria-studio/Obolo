@@ -98,7 +98,7 @@ struct ImportPage: View {
         let flag = ImportRowFlag(row, isDuplicate: details?.knownSubscription != nil)
         let name = row.subscription?.name ?? "Row \(row.lineNumber)"
         let category = row.categoryName.isEmpty ? OboloCore.Category.fallbackName : row.categoryName
-        let amount = row.subscription.map { MoneyFormatting.amount($0.price, currency: $0.currency, estimate: $0.isEstimate, locale: locale) }
+        let amount = row.subscription.map { PhoneMoney.amount($0.price, currency: $0.currency, estimate: $0.isEstimate, locale: locale) }
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()
             selection.setSelected(row.lineNumber, to: !isOn)

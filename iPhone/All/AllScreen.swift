@@ -204,7 +204,7 @@ struct AllScreen: View {
     /// goes first, and then it is set smaller.
     private func total(_ contents: AllContents) -> some View {
         let currency = model.document.settings.baseCurrency
-        let amount = contents.monthly.total.map { MoneyFormatting.amount($0, currency: currency) } ?? "–"
+        let amount = contents.monthly.total.map { PhoneMoney.amount($0, currency: currency) } ?? "–"
         let figure = Text(amount).foregroundStyle(PhoneDS.Palette.ink)
         let period = Text(verbatim: " / mo").font(PhoneDS.font(.mono, 12)).foregroundStyle(PhoneDS.Palette.inkMuted)
         return ViewThatFits(in: .horizontal) {
@@ -537,7 +537,7 @@ private struct AllGroupHeader: View {
                 .lineLimit(1)
             Spacer(minLength: 8)
             if let total {
-                Text(MoneyFormatting.amount(total, currency: currency, locale: locale))
+                Text(PhoneMoney.amount(total, currency: currency, locale: locale))
                     .foregroundStyle(PhoneDS.Palette.ink)
                     .fixedSize()
                 if let share {
@@ -580,7 +580,7 @@ private struct AllDueHeader: View {
             Text(label.rawValue)
             Spacer(minLength: 8)
             if let due {
-                Text(due.total.map { MoneyFormatting.amount($0, currency: currency, locale: locale) } ?? "–")
+                Text(due.total.map { PhoneMoney.amount($0, currency: currency, locale: locale) } ?? "–")
                     .foregroundStyle(due.total == nil ? PhoneDS.Palette.warning : PhoneDS.Palette.ink)
                     .monospacedDigit()
                     .fixedSize()

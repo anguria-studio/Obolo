@@ -142,7 +142,7 @@ struct DetailSheet: View {
         var text = "This can’t be undone. "
         if let paid = model.ledger.summary(id: subscription.id)?.paidSoFar, paid.count > 0 {
             let total = paid.totalsByCurrency.sorted { $0.key < $1.key }
-                .map { MoneyFormatting.amount($0.value, currency: $0.key, locale: locale) }
+                .map { PhoneMoney.amount($0.value, currency: $0.key, locale: locale) }
                 .joined(separator: " + ")
             text += "It also removes \(paid.count) \(paid.count == 1 ? "payment" : "payments") of history (\(total)). "
         }

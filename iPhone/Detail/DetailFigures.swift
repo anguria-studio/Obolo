@@ -66,7 +66,7 @@ struct DetailFigures: Equatable {
         let calendar = ledger.calendar, today = ledger.today, rates = ledger.document.rates
         let base = Subscription.normalizedCurrency(ledger.document.settings.baseCurrency)
         func money(_ value: Decimal, _ currency: String) -> String {
-            MoneyFormatting.amount(value, currency: currency, locale: locale)
+            PhoneMoney.amount(value, currency: currency, locale: locale)
         }
         func monthYear(_ date: Date) -> String {
             HomeText.monthAndYear(date, calendar: calendar, abbreviated: true, locale: locale)
@@ -169,7 +169,7 @@ struct DetailFigures: Equatable {
         case .next: "due"
         case .toCome: "to come"
         }
-        return "\(when) · \(MoneyFormatting.amount(item.amount, currency: item.currency, locale: locale)) \(state)"
+        return "\(when) · \(PhoneMoney.amount(item.amount, currency: item.currency, locale: locale)) \(state)"
     }
 
     /// "Payments by month: 18 payments made, next on 3 Dec 2026".

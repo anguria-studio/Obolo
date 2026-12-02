@@ -62,7 +62,8 @@ enum ReminderPlan {
         let lead = summary.reminderLeadDays(default: settings.defaultReminderLeadDays)
         let body = ReminderWords.body(
             price: payment.amount, currency: payment.currency, isEstimate: summary.isEstimate,
-            paymentMethod: summary.subscription.paymentMethod
+            paymentMethod: summary.subscription.paymentMethod,
+            amount: { PhoneMoney.amount($0, currency: $1, estimate: $2) }
         )
         let day = DateFormatting.iso(payment.date, calendar: calendar)
         func planned(_ kind: String, title: String, on date: Date?) -> PlannedReminder? {

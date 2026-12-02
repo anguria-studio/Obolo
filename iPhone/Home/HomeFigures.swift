@@ -207,7 +207,7 @@ struct MonthsYear {
 /// The words Home writes, with the locale deciding numbers, symbols and month names.
 enum HomeText {
     static func amount(_ value: Decimal, currency: String, locale: Locale = .current) -> String {
-        MoneyFormatting.amount(value, currency: currency, locale: locale)
+        PhoneMoney.amount(value, currency: currency, locale: locale)
     }
 
     /// The amount as VoiceOver should say it: "14,99 euros".
@@ -234,7 +234,7 @@ enum HomeText {
     static func signedWhole(_ value: Decimal, currency: String, locale: Locale = .current) -> String {
         let rounded = Normalizer.rounded(value)
         let sign = rounded < 0 ? "−" : "+"
-        return sign + MoneyFormatting.compact(abs(rounded), currency: currency, locale: locale)
+        return sign + PhoneMoney.compact(abs(rounded), currency: currency, locale: locale)
     }
 
     static func monthName(_ date: Date, calendar: Calendar, locale: Locale = .current) -> String {

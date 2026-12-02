@@ -243,9 +243,9 @@ struct CalendarModelTests {
         let anchor = Self.day(2026, 1, 25), date = Self.day(2026, 11, 25)
         let euros = Self.plan("A", 10, on: anchor), dollars = Self.plan("B", 30, "USD", on: anchor), francs = Self.plan("C", 5, "CHF", on: anchor)
         func total(_ plans: Subscription...) -> CalendarTotal { line(date, plans).total! }
-        #expect(plain(total(euros, dollars).amount) == "€25.00" && total(euros, dollars).excluded == 0 && !total(euros, dollars).isUnknown)
+        #expect(plain(total(euros, dollars).amount) == "25.00 €" && total(euros, dollars).excluded == 0 && !total(euros, dollars).isUnknown)
         let some = total(euros, francs)
-        #expect(plain(some.amount) == "€10.00" && some.excluded == 1 && !some.isUnknown)
+        #expect(plain(some.amount) == "10.00 €" && some.excluded == 1 && !some.isUnknown)
         let none = total(francs)
         #expect(none.amount == "–" && none.isUnknown)
         #expect(line(date, [francs]).spoken == "Wed 25 Nov, tomorrow, total unknown")
@@ -269,12 +269,12 @@ struct CalendarModelTests {
     func cards() {
         let date = Self.day(2026, 11, 25), anchor = Self.day(2026, 2, 25)
         let euros = card(Self.plan("A", 10, on: anchor), date)
-        #expect(euros.date == "AI tools" && euros.dateTone == .plain && plain(euros.amount) == "€10.00" && euros.period == "/mo")
+        #expect(euros.date == "AI tools" && euros.dateTone == .plain && plain(euros.amount) == "10.00 €" && euros.period == "/mo")
         #expect(euros.note == nil && !euros.noteIsMissing && !euros.isEstimate)
         let yearly = card(Self.plan("A", 10, cycle: .yearly, on: Self.day(2025, 11, 25)), date)
         #expect(yearly.period == "/yr" && yearly.note == nil)
         let dollars = card(Self.plan("A", 30, "USD", on: anchor) { $0.isEstimate = true }, date)
-        #expect(plain(dollars.note) == "€15.00" && !dollars.noteIsMissing && dollars.isEstimate)
+        #expect(plain(dollars.note) == "15.00 €" && !dollars.noteIsMissing && dollars.isEstimate)
         #expect(dollars.spoken == "AI tools, about 30.00 US dollars a month, 15.00 euros")
         let francs = card(Self.plan("A", 5, "CHF", on: anchor), date)
         #expect(francs.note == nil && francs.noteIsMissing && francs.spoken.hasSuffix(", no exchange rate"))
@@ -287,8 +287,8 @@ struct CalendarModelTests {
             $0.currentPriceSince = Self.billing(Self.day(2026, 8, 1))
         }
         let before = card(plan, Self.day(2026, 7, 25)), after = card(plan, Self.day(2026, 8, 25))
-        #expect(before.amount == MoneyFormatting.amount(10, currency: "USD", locale: Self.locale) && plain(before.note) == "€5.00")
-        #expect(plain(after.amount) == "€20.00" && after.note == nil)
+        #expect(before.amount == PhoneMoney.amount(10, currency: "USD", locale: Self.locale) && plain(before.note) == "5.00 €")
+        #expect(plain(after.amount) == "20.00 €" && after.note == nil)
     }
 
     @Test("A cancelled plan's payments stay on the days they were made")

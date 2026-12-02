@@ -126,6 +126,7 @@ targets:
       - path: iPhone/Home/MonthPickerModel.swift
       - path: iPhone/PhoneClock.swift
       - path: iPhone/PhoneTokens.swift
+      - path: iPhone/PhoneMoney.swift
       - path: iPhone/PhoneTheme.swift
       - path: Shared/HomeBuildLog.swift
       - path: iPhoneTests
