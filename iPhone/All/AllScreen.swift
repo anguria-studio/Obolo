@@ -32,8 +32,10 @@ struct AllScreen: View {
 
     /// How far the list is pulled before the search field appears.
     private static let pull: CGFloat = 56
-    /// The field and the gap under it.
-    private static let searchRoom: CGFloat = 52
+    /// The field and the gap under it: taller with Larger Text.
+    @ScaledMetric(relativeTo: .callout) private var searchRoom: CGFloat = 52
+    /// The field.
+    private var searchHeight: CGFloat { searchRoom - 12 }
 
     var body: some View {
         Group {
@@ -99,10 +101,10 @@ struct AllScreen: View {
                 let isShown = isPulledForSearch || showsSearch
                 searchField(isLive: true)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, Self.searchRoom - 40)
+                    .padding(.bottom, searchRoom - searchHeight)
                     .background(alignment: .top) { if searchRest != nil { searchGround } }
                     // Over the first card, in the room that is only there while it shows.
-                    .alignmentGuide(.top) { $0[.top] + Self.searchRoom }
+                    .alignmentGuide(.top) { $0[.top] + searchRoom }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { place in
                         searchPlace = place
                         if showsSearch, isScrollIdle, searchRest == nil { searchRest = place }
@@ -118,7 +120,7 @@ struct AllScreen: View {
         }
         // Let go with the field uncovered: this room makes the list come to rest under it, in
         // the one motion it springs back with.
-        .contentMargins(.top, showsSearch ? Self.searchRoom : 0, for: .scrollContent)
+        .contentMargins(.top, showsSearch ? searchRoom : 0, for: .scrollContent)
         // Before the header: an identifier covers everything inside it.
         .accessibilityIdentifier("subscriptions-list")
         .scrollPosition($position)
@@ -235,7 +237,7 @@ struct AllScreen: View {
                     openSorts(under: button, cancelledCount: contents.inactiveCount)
                 }
             }
-            .frame(height: 44)
+            .frame(minHeight: 44)
 
         }
         .padding(.horizontal, 16)
@@ -260,6 +262,8 @@ struct AllScreen: View {
         .tracking(0.34)
         .monospacedDigit()
         .lineLimit(1)
+        // A big figure: it grows with Larger Text only so far.
+        .dynamicTypeSize(...PhoneTextScale.figureCap)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "\(contents.monthly.total.map { HomeText.spokenAmount($0, currency: currency) } ?? "Unknown") a month"))
         .accessibilityIdentifier("all-total")
@@ -278,7 +282,7 @@ struct AllScreen: View {
                 cancelledTitle.foregroundStyle(PhoneDS.Palette.ink)
             }
             .padding(.leading, 4)
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -327,7 +331,7 @@ struct AllScreen: View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15))
+                    .phoneSymbol(15)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                 if isLive { liveField } else {
                     Text(query.isEmpty ? "Search subscriptions" : query)
@@ -350,14 +354,14 @@ struct AllScreen: View {
             }
             .padding(.leading, 13)
             .padding(.trailing, 6)
-            .frame(height: 40)
+            .frame(height: searchHeight)
             .background(Capsule().fill(PhoneDS.Palette.bg200))
             .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
 
             Button("Cancel", action: endSearch)
                 .font(PhoneDS.font(.sans, 16))
                 .foregroundStyle(PhoneDS.Palette.accent)
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .buttonStyle(.plain)
         }
     }
@@ -377,7 +381,7 @@ struct AllScreen: View {
     /// edge, so that nothing shows past it on either side.
     private var searchGround: some View {
         VStack(spacing: 0) {
-            PhoneDS.Palette.bg100.frame(height: Self.searchRoom)
+            PhoneDS.Palette.bg100.frame(height: searchRoom)
             LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: 12)
         }
@@ -436,7 +440,8 @@ struct AllScreen: View {
                 .font(PhoneDS.font(.sansMedium, 15))
                 .foregroundStyle(PhoneDS.Palette.ink)
                 .padding(.horizontal, 18)
-                .frame(height: 44)
+                .largerTextPadding()
+                .frame(minHeight: 44)
                 .overlay(Capsule().strokeBorder(PhoneDS.Palette.lineStrong, lineWidth: 1))
                 .contentShape(Capsule())
                 .buttonStyle(.plain)
@@ -588,10 +593,11 @@ private struct AllSortButton: View {
             .phoneLabel()
             .lineLimit(1)
             .padding(.horizontal, 12)
-            .frame(height: 32)
+            .largerTextPadding()
+            .frame(minHeight: 32)
             .overlay(Capsule().strokeBorder(PhoneDS.Palette.lineStrong, lineWidth: 1))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -614,7 +620,7 @@ private struct AllGroupHeader: View {
             Text(category.name)
                 .font(PhoneDS.font(.sansMedium, 15))
                 .foregroundStyle(PhoneDS.Palette.ink)
-                .lineLimit(1)
+                .phoneLineLimit()
             Spacer(minLength: 8)
             if let total {
                 Text(PhoneMoney.amount(total, currency: currency, locale: locale))
@@ -668,7 +674,7 @@ private struct AllDueHeader: View {
         }
         .phoneLabel(size: 11)
         .lineLimit(1)
-        .frame(height: 16)
+        .frame(minHeight: 16)
         .padding(.horizontal, 4)
         .padding(.bottom, 2)
         .accessibilityElement(children: .ignore)
@@ -703,36 +709,41 @@ struct AllCard: View {
     let onOpen: () -> Void
 
     private var isInactive: Bool { !row.status.isBilling }
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        // At the accessibility sizes the price goes under the name, which has the width.
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
         Button(action: onOpen) {
-            HStack(spacing: 12) {
-                PhoneIcon(subscription: row.subscription)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(row.name)
-                        .font(PhoneDS.font(.sansMedium, 17))
-                        .foregroundStyle(isInactive ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.ink)
-                        .lineLimit(1)
-                        .frame(height: 22)
-                    HStack(spacing: 7) {
-                        if showsCategory { CategorySquare(category: row.category) }
-                        Text(text.date)
-                            .font(PhoneDS.font(.mono, 13))
-                            .tracking(0.26)
-                            .foregroundStyle(dateColor)
-                            .lineLimit(1)
+            layout {
+                HStack(spacing: 12) {
+                    PhoneIcon(subscription: row.subscription)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(row.name)
+                            .font(PhoneDS.font(.sansMedium, 17))
+                            .foregroundStyle(isInactive ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.ink)
+                            .phoneLineLimit()
+                            .frame(minHeight: 22)
+                        HStack(spacing: 7) {
+                            if showsCategory { CategorySquare(category: row.category) }
+                            Text(text.date)
+                                .font(PhoneDS.font(.mono, 13))
+                                .tracking(0.26)
+                                .foregroundStyle(dateColor)
+                                .phoneLineLimit()
+                        }
+                        .frame(minHeight: 18)
                     }
-                    .frame(height: 18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .trailing, spacing: 0) {
-                    figure.frame(height: 22)
+                VStack(alignment: textSize.isAccessibilitySize ? .leading : .trailing, spacing: 0) {
+                    figure.frame(minHeight: 22)
                     if text.note != nil || text.noteIsMissing {
                         Text(text.note ?? "–")
                             .font(PhoneDS.font(.mono, 12))
                             .tracking(0.24)
                             .foregroundStyle(text.noteIsMissing ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)
-                            .frame(height: 18)
+                            .frame(minHeight: 18)
                     }
                 }
                 .lineLimit(1)

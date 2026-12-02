@@ -34,6 +34,8 @@ struct CalendarGrid: View, Equatable {
             }
         }
         .frame(height: CalendarGridSpace.height)
+        // Its days are cells of a fixed size: their text grows only a little.
+        .dynamicTypeSize(...PhoneTextScale.chartCap)
     }
 }
 
@@ -91,7 +93,7 @@ private struct CalendarCell: View {
                     if day.hasLonger { square(PhoneDS.Palette.cycleYearly) }
                 }
             }
-            .frame(height: 18)
+            .frame(minHeight: 18)
             .padding(.leading, 7)
             .padding(.trailing, 6)
             if !day.logos.isEmpty { CalendarLogos(day: day, edge: fill) }

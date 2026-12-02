@@ -198,7 +198,7 @@ struct CalendarScreen: View {
             }
         }
         .padding(.leading, 4)
-        .frame(height: 44)
+        .frame(minHeight: 44)
         // As far up as All's own title.
         .padding(.top, -2)
     }
@@ -222,7 +222,7 @@ struct CalendarScreen: View {
                     .rotationEffect(.degrees(isOpen ? -180 : 0))
                     .animation(reduceMotion ? nil : PhonePanels.animation, value: isOpen)
             }
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { titleFrame = $0 }
         }
@@ -280,7 +280,9 @@ struct CalendarScreen: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: 16)
+        .frame(minHeight: 16)
+        // The grid's columns: they grow as little as its days.
+        .dynamicTypeSize(...PhoneTextScale.chartCap)
         .accessibilityHidden(true)
     }
 
@@ -456,7 +458,7 @@ private struct CalendarDayLine: View {
                 .minimumScaleFactor(0.7)
         }
         .lineLimit(1)
-        .frame(height: 16)
+        .frame(minHeight: 16)
         .padding(.horizontal, 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: text.spoken))
