@@ -18,6 +18,7 @@ struct EmptyHome: View {
     /// What the slab leaves its room to.
     @State private var wordsHeight: CGFloat = 198
     @State private var setUpHeight: CGFloat = 102
+    @State private var asksCloud = false
     @Environment(\.homeBuildLog) private var buildLog
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -29,7 +30,13 @@ struct EmptyHome: View {
         first.flatMap { id in model.ledger.summaries.first { $0.id == id } }
     }
 
-    private var isSetUp: Bool { model.document.settings.notificationsEnabled && reminders.permission == .allowed }
+    private var isRemindersOn: Bool { model.document.settings.notificationsEnabled && reminders.permission == .allowed }
+    /// Sync, in a build that may sync; the step isn't there in another.
+    private var cloud: PhoneSync? { model.sync.flatMap { $0.environment == nil ? nil : $0 } }
+    private var steps: Int { cloud == nil ? 1 : 2 }
+    private var stepsDone: Int { (isRemindersOn ? 1 : 0) + (cloud?.isOn == true ? 1 : 0) }
+    /// The card goes when everything in it is done.
+    private var isSetUp: Bool { stepsDone == steps }
 
     var body: some View {
         GeometryReader { proxy in
@@ -189,23 +196,42 @@ struct EmptyHome: View {
 
     private var setUp: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Set up · \(Text(verbatim: "\(isSetUp ? 1 : 0) of 1").foregroundStyle(PhoneDS.Palette.ink))")
+            Text("Set up · \(Text(verbatim: "\(stepsDone) of \(steps)").foregroundStyle(PhoneDS.Palette.ink))")
                 .phoneLabel(size: 11)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 13)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: "Set up, \(isSetUp ? 1 : 0) of 1"))
+                .accessibilityLabel(Text(verbatim: "Set up, \(stepsDone) of \(steps)"))
                 .accessibilityAddTraits(.isHeader)
             SetUpRow(
                 title: "Remind me before payments",
                 detail: RemindersSection.summary(model.document.settings, calendar: model.calendar, locale: locale),
                 button: reminders.permission == .refused ? "Open" : "Allow",
-                isDone: isSetUp,
+                isDone: isRemindersOn,
+                identifier: "setup-reminders",
                 action: allow
             )
+            if let cloud {
+                SetUpRow(
+                    title: "Sync with iCloud",
+                    detail: "The same on your iPhone and Mac",
+                    button: "Turn on",
+                    isDone: cloud.isOn,
+                    isEnabled: !cloud.isActing,
+                    identifier: "setup-cloud",
+                    action: { asksCloud = true }
+                )
+            }
         }
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PhoneDS.Palette.bg200))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+        // Settings' switch asks the same before it starts.
+        .alert("Start iCloud sync?", isPresented: $asksCloud) {
+            Button("Cancel", role: .cancel) {}
+            Button("Start Sync") { if let cloud { Task { await cloud.turnOn() } } }
+        } message: {
+            Text("Obolo makes a local backup and checks iCloud. If both libraries have subscriptions, you can review the changes before syncing.")
+        }
     }
 
     /// Settings' switch, turned on; refused before, only iOS Settings can change that.
@@ -225,6 +251,8 @@ private struct SetUpRow: View {
     let detail: String
     let button: String
     let isDone: Bool
+    var isEnabled = true
+    let identifier: String
     let action: () -> Void
 
     var body: some View {
@@ -261,8 +289,9 @@ private struct SetUpRow: View {
             } else {
                 Button(button, action: action)
                     .buttonStyle(FormPillStyle(height: 30))
+                    .disabled(!isEnabled)
                     .accessibilityLabel(Text(verbatim: "\(button), \(title)"))
-                    .accessibilityIdentifier("setup-reminders")
+                    .accessibilityIdentifier(identifier)
             }
         }
         .padding(.horizontal, 16)
