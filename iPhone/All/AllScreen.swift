@@ -9,10 +9,12 @@ struct AllScreen: View {
     @State private var filter = PhoneAllFilter.active
     @State private var query = ""
     @State private var showsSearch = false
-    /// The list has been pulled far enough for the search, and is still held.
+    /// The list is held pulled past the mark: let go, and the search stays.
     @State private var isPulledForSearch = false
-    /// The list is pulled down past its top: the field shows there.
+    /// The list is pulled down past its top.
     @State private var isPulling = false
+    /// The shown field has come to rest under the header, and stays there while the list scrolls.
+    @State private var isSearchFixed = false
     @FocusState private var isTyping: Bool
     @State private var position = ScrollPosition(edge: .top)
     /// Read only by the header itself, so that following a finger redraws nothing else.
@@ -90,12 +92,14 @@ struct AllScreen: View {
             // Part of the list, just over its first card: hidden under the header until a pull
             // uncovers it, and moving with the list, never on its own.
             .overlay(alignment: .top) {
-                searchField
+                searchField(isLive: false)
                     .padding(.horizontal, 16)
                     .offset(y: -Self.searchRoom)
-                    .opacity(showsSearch || isPulling ? 1 : 0)
-                    .allowsHitTesting(showsSearch)
-                    .accessibilityHidden(!showsSearch)
+                    .opacity(isPulledForSearch || (showsSearch && !isSearchFixed) ? 1 : 0)
+                    .offset(y: isPulledForSearch || showsSearch || reduceMotion ? 0 : 8)
+                    .animation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.2), value: isPulledForSearch)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         // Let go with the field uncovered: this room makes the list come to rest under it, in
@@ -118,14 +122,14 @@ struct AllScreen: View {
         }
         .onScrollPhaseChange { old, phase in
             if phase == .idle { headerState.settle() }
-            // Let go: the field comes in as the list springs back, so that the list's room
-            // grows with that motion and never under the finger, which made it jump.
+            // Let go past the mark: the list comes to rest under the field, in the one motion it
+            // springs back with. Let go short of it: the field goes with the list.
             if old == .interacting, phase != .interacting, isPulledForSearch {
-                isPulledForSearch = false
                 if !showsSearch { reveal(focusing: false) }
-            } else if phase == .interacting {
                 isPulledForSearch = false
             }
+            // At rest, or moved on: the field that rests where the one in the list came to.
+            if showsSearch, phase == .idle || phase == .interacting { isSearchFixed = true }
         }
         // With the header gone, the cards run on under the clock, blurred and dimmed by the system.
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -134,6 +138,12 @@ struct AllScreen: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerState.slide.height = $0 }
                 // Only what is drawn moves: the room it leaves over the first card stays.
                 .modifier(AllHeaderSliding(state: headerState))
+                // Under the header, over the room the list keeps for it: the results pass beneath.
+                .overlay(alignment: .bottom) {
+                    if showsSearch, isSearchFixed {
+                        fixedSearch.alignmentGuide(.bottom) { $0[.top] }.transition(.opacity)
+                    }
+                }
         }
         .onChange(of: showsSearch || sortPanel != nil || isVoiceOverOn, initial: true) { _, pinned in headerState.pin(pinned) }
         .onChange(of: key) { _, _ in
@@ -302,21 +312,22 @@ struct AllScreen: View {
 
     // MARK: Search
 
-    private var searchField: some View {
+    /// `isLive` is the one to type in; the other only looks like it, in the list while it is
+    /// pulled.
+    private func searchField(isLive: Bool) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 15))
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
-                TextField("", text: $query, prompt: Text("Search subscriptions").foregroundStyle(PhoneDS.Palette.inkDisabled))
-                    .font(PhoneDS.font(.sans, 16))
-                    .foregroundStyle(PhoneDS.Palette.ink)
-                    .focused($isTyping)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    .accessibilityLabel("Search subscriptions")
-                    .accessibilityIdentifier("all-search")
-                if !query.isEmpty {
+                if isLive { liveField } else {
+                    Text(query.isEmpty ? "Search subscriptions" : query)
+                        .font(PhoneDS.font(.sans, 16))
+                        .foregroundStyle(query.isEmpty ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if !query.isEmpty, isLive {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 15))
@@ -342,24 +353,54 @@ struct AllScreen: View {
         }
     }
 
-    /// Pulled past the top, the field appears once the list is let go; scrolled on with nothing
-    /// in it, it goes.
+    private var liveField: some View {
+                TextField("", text: $query, prompt: Text("Search subscriptions").foregroundStyle(PhoneDS.Palette.inkDisabled))
+                    .font(PhoneDS.font(.sans, 16))
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .focused($isTyping)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Search subscriptions")
+                    .accessibilityIdentifier("all-search")
+    }
+
+    /// The field on its ground, which hides the results that pass under it.
+    private var fixedSearch: some View {
+        searchField(isLive: true)
+            .padding(.horizontal, 16)
+            .padding(.bottom, Self.searchRoom - 40)
+            .background(alignment: .top) {
+                VStack(spacing: 0) {
+                    PhoneDS.Palette.bg100.frame(height: Self.searchRoom)
+                    LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 12)
+                }
+                .allowsHitTesting(false)
+            }
+    }
+
+    /// Pulled past the mark, the field fades in, and stays once the list is let go; pulled back
+    /// short of it first, it goes. Scrolled on with nothing in it, it goes.
     private func scrolled(to y: CGFloat) {
         let pulling = y < -8
         if pulling != isPulling { isPulling = pulling }
-        if y < -Self.pull, !showsSearch {
-            if !isPulledForSearch { UISelectionFeedbackGenerator().selectionChanged() }
-            isPulledForSearch = true
+        if !showsSearch, isPulling || isPulledForSearch {
+            let isPast = y < -Self.pull
+            if isPast, !isPulledForSearch { UISelectionFeedbackGenerator().selectionChanged() }
+            if isPast != isPulledForSearch { isPulledForSearch = isPast }
         } else if y > 24, showsSearch, query.isEmpty, !isTyping {
             endSearch()
         }
     }
 
     /// Without an animation of its own: where the list is let go, its spring back does it.
+    /// Asked for by VoiceOver, it is at rest at once.
     private func reveal(focusing: Bool) {
         if isPulling {
+            isSearchFixed = false
             showsSearch = true
         } else {
+            isSearchFixed = true
             withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { showsSearch = true }
         }
         if focusing { isTyping = true }
@@ -369,6 +410,7 @@ struct AllScreen: View {
         isTyping = false
         withAnimation(.easeOut(duration: 0.2)) {
             showsSearch = false
+            isSearchFixed = false
             query = ""
         }
     }
