@@ -139,9 +139,13 @@ struct PhoneRootView: View {
     }
 
     /// The role that draws the + as the bar's separate trailing circle: `prominent` from
-    /// iOS 27; on iOS 26 the search tab is the one drawn apart.
+    /// iOS 27; on iOS 26 the search tab is the one drawn apart. An iOS 26 SDK (Xcode 26's
+    /// Swift 6.3 and earlier) has no `prominent` at all.
     private static var addRole: TabRole {
-        if #available(iOS 27.0, *) { .prominent } else { .search }
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { return .prominent }
+        #endif
+        return .search
     }
 
     /// An orange +, kept orange: the bar draws its other icons in its own colours.
