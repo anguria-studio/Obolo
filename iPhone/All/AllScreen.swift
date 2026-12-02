@@ -9,6 +9,8 @@ struct AllScreen: View {
     @State private var filter = PhoneAllFilter.active
     @State private var query = ""
     @State private var showsSearch = false
+    /// The list has been pulled far enough for the search, and is still held.
+    @State private var isPulledForSearch = false
     @FocusState private var isTyping: Bool
     @State private var position = ScrollPosition(edge: .top)
     /// Read only by the header itself, so that following a finger redraws nothing else.
@@ -97,8 +99,16 @@ struct AllScreen: View {
             headerState.slide.scroll(from: old, to: new)
             scrolled(to: new.y)
         }
-        .onScrollPhaseChange { _, phase in
+        .onScrollPhaseChange { old, phase in
             if phase == .idle { headerState.settle() }
+            // Let go: the field comes in as the list springs back, so that the list's room
+            // grows with that motion and never under the finger, which made it jump.
+            if old == .interacting, phase != .interacting, isPulledForSearch {
+                isPulledForSearch = false
+                if !showsSearch { reveal(focusing: false) }
+            } else if phase == .interacting {
+                isPulledForSearch = false
+            }
         }
         // With the header gone, the cards run on under the clock, blurred and dimmed by the system.
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -318,17 +328,19 @@ struct AllScreen: View {
         }
     }
 
-    /// Pulled past the top, the field appears; scrolled on with nothing in it, it goes.
+    /// Pulled past the top, the field appears once the list is let go; scrolled on with nothing
+    /// in it, it goes.
     private func scrolled(to y: CGFloat) {
         if y < -Self.pull, !showsSearch {
-            reveal(focusing: false)
+            if !isPulledForSearch { UISelectionFeedbackGenerator().selectionChanged() }
+            isPulledForSearch = true
         } else if y > 24, showsSearch, query.isEmpty, !isTyping {
             endSearch()
         }
     }
 
     private func reveal(focusing: Bool) {
-        withAnimation(.easeOut(duration: 0.2)) { showsSearch = true }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { showsSearch = true }
         if focusing { isTyping = true }
     }
 
