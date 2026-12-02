@@ -73,6 +73,8 @@ enum PhoneDS {
 
     /// Geist and Geist Mono, bundled from `App/Resources/Fonts` and listed in
     /// `UIAppFonts`. A missing face falls back to the system font at the same size.
+    /// Sizes are the design's at the default text size, and follow Larger Text from there
+    /// (`PhoneTextScale`).
     enum Face: String {
         case sans = "Geist-Regular"
         case sansMedium = "Geist-Medium"
@@ -81,7 +83,7 @@ enum PhoneDS {
     }
 
     static func font(_ face: Face, _ size: CGFloat) -> Font {
-        .custom(face.rawValue, fixedSize: size)
+        .custom(face.rawValue, size: size, relativeTo: PhoneTextScale.style(for: size))
     }
 }
 
@@ -110,12 +112,49 @@ extension Color {
 }
 
 extension View {
-    /// Mono 12 pt, uppercase, tracked .08em: the design's label style.
+    /// Mono 12 pt, uppercase, tracked .08em: the design's label style. It grows with Larger
+    /// Text up to `PhoneTextScale.labelCap`.
     func phoneLabel(size: CGFloat = 12, color: Color = PhoneDS.Palette.inkMuted) -> some View {
-        font(PhoneDS.font(.monoMedium, size))
-            .tracking(size * 0.08)
-            .textCase(.uppercase)
+        modifier(PhoneLabel(size: size))
             .foregroundStyle(color)
+            .dynamicTypeSize(...PhoneTextScale.labelCap)
+    }
+
+    /// An SF Symbol beside text, `size` pt at the default text size, growing with the text.
+    func phoneSymbol(_ size: CGFloat, weight: Font.Weight = .regular) -> some View {
+        modifier(PhoneSymbol(size: size, weight: weight))
+    }
+}
+
+private struct PhoneLabel: ViewModifier {
+    let size: CGFloat
+    /// .08em of the size the text is drawn at.
+    @ScaledMetric private var tracking: CGFloat
+
+    init(size: CGFloat) {
+        self.size = size
+        _tracking = ScaledMetric(wrappedValue: size * 0.08, relativeTo: PhoneTextScale.style(for: size))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .font(PhoneDS.font(.monoMedium, size))
+            .tracking(tracking)
+            .textCase(.uppercase)
+    }
+}
+
+private struct PhoneSymbol: ViewModifier {
+    let weight: Font.Weight
+    @ScaledMetric private var size: CGFloat
+
+    init(size: CGFloat, weight: Font.Weight) {
+        self.weight = weight
+        _size = ScaledMetric(wrappedValue: size, relativeTo: PhoneTextScale.style(for: size))
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: weight))
     }
 }
 
