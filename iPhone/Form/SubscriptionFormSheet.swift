@@ -174,14 +174,18 @@ struct SubscriptionFormSheet: View {
             do {
                 logo.websiteSettled(prepared)
                 let typedRate = asksRate ? rate.value(currency).map { (currency: currency, value: $0) } : nil
+                // What goes in with the save, and the lookup still under way as it starts: one
+                // that ends while the library writes is no longer fetching after it.
+                let withSave = logo.logo(for: prepared)
+                let pending = withSave == nil && logo.isFetching(prepared) ? logo.lookup : nil
                 let saved = try await model.save(
-                    prepared, replacing: original, copying: copying, logo: logo.logo(for: prepared), rate: typedRate
+                    prepared, replacing: original, copying: copying, logo: withSave, rate: typedRate
                 )
                 isSaved = true
                 // One still being looked up arrives after the form has closed.
-                if logo.isFetching(prepared) {
+                if let pending {
                     Task { [logo, model] in
-                        await logo.lookup?.value
+                        await pending.value
                         if let found = logo.logo(for: prepared) { await model.applyLogo(found, to: saved.id) }
                     }
                 }
