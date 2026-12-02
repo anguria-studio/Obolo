@@ -511,11 +511,28 @@ struct RingChart: View, Equatable {
         // A picked segment keeps its category's arc bright too.
         let bright = category ?? selected.flatMap { ring.items[at: $0]?.category }
         return ZStack {
+            segments
+            ForEach(ring.arcs.indices, id: \.self) { index in
+                let arc = ring.arcs[index], thick = category == arc.category ? RingGeometry.arcSwell : 0
+                RingSector(
+                    start: arc.start, end: arc.end,
+                    inner: RingGeometry.categoryInner - thick, outer: RingGeometry.categoryOuter + thick,
+                    centre: RingGeometry.centre
+                )
+                .fill(color(arc.category).opacity(bright == nil || bright == arc.category ? 1 : 0.25))
+            }
+        }
+    }
+
+    /// The subscription segments: full colour at rest, and a pick only dims the others.
+    /// They fade a little towards the centre; the category arcs inside do not.
+    private var segments: some View {
+        ZStack {
             ForEach(ring.items.indices, id: \.self) { index in
                 let item = ring.items[index]
                 let isLit = category.map { $0 == item.category } ?? (selected == index)
-                let fill: Double = pick == nil ? 0.6 : isLit ? 0.95 : 0.22
-                let stroke: Double = pick == nil ? 0.5 : isLit ? (category == nil ? 0.9 : 1) : (category == nil ? 0.3 : 0.2)
+                let fill: Double = pick == nil || isLit ? 0.95 : 0.22
+                let stroke: Double = pick == nil ? 0.9 : isLit ? (category == nil ? 0.9 : 1) : (category == nil ? 0.3 : 0.2)
                 let shape = RingSector(
                     start: item.start, end: item.end,
                     inner: RingGeometry.inner,
@@ -526,15 +543,14 @@ struct RingChart: View, Equatable {
                     .fill(color(item.category).opacity(fill))
                     .overlay(shape.stroke(color(item.category).opacity(stroke), lineWidth: 1))
             }
-            ForEach(ring.arcs.indices, id: \.self) { index in
-                let arc = ring.arcs[index], thick = category == arc.category ? RingGeometry.arcSwell : 0
-                RingSector(
-                    start: arc.start, end: arc.end,
-                    inner: RingGeometry.categoryInner - thick, outer: RingGeometry.categoryOuter + thick,
-                    centre: RingGeometry.centre
-                )
-                .fill(color(arc.category).opacity(bright == nil || bright == arc.category ? 1 : 0.25))
-            }
+        }
+        .frame(width: ChartSpace.width, height: ChartSpace.height)
+        .mask {
+            RadialGradient(
+                stops: RingGeometry.fadeStops.map { .init(color: Color.black.opacity($0.opacity), location: $0.radius / RingGeometry.pickedOuter) },
+                center: UnitPoint(x: RingGeometry.centre.x / ChartSpace.width, y: RingGeometry.centre.y / ChartSpace.height),
+                startRadius: 0, endRadius: RingGeometry.pickedOuter
+            )
         }
     }
 

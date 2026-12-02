@@ -434,6 +434,8 @@ enum RingGeometry {
     static let pickedOuter: CGFloat = 148
     static let categoryInner: CGFloat = 90
     static let categoryOuter: CGFloat = 96
+    /// The segments' inward fade: 80% at the inner edge, full from r 117 out.
+    static let fadeStops: [(radius: CGFloat, opacity: Double)] = [(inner, 0.8), (117, 1)]
     /// How far a picked category's arc thickens, both ways.
     static let arcSwell: CGFloat = 2.5
     /// The narrowest a segment is drawn, gap included.
