@@ -11,6 +11,8 @@ struct AllScreen: View {
     @State private var showsSearch = false
     /// The list has been pulled far enough for the search, and is still held.
     @State private var isPulledForSearch = false
+    /// The list is pulled down past its top: the field shows there.
+    @State private var isPulling = false
     @FocusState private var isTyping: Bool
     @State private var position = ScrollPosition(edge: .top)
     /// Read only by the header itself, so that following a finger redraws nothing else.
@@ -24,6 +26,8 @@ struct AllScreen: View {
 
     /// How far the list is pulled before the search field appears.
     private static let pull: CGFloat = 56
+    /// The field and the gap under it.
+    private static let searchRoom: CGFloat = 52
 
     var body: some View {
         Group {
@@ -83,7 +87,20 @@ struct AllScreen: View {
             .animation(.easeOut(duration: 0.18), value: key)
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
+            // Part of the list, just over its first card: hidden under the header until a pull
+            // uncovers it, and moving with the list, never on its own.
+            .overlay(alignment: .top) {
+                searchField
+                    .padding(.horizontal, 16)
+                    .offset(y: -Self.searchRoom)
+                    .opacity(showsSearch || isPulling ? 1 : 0)
+                    .allowsHitTesting(showsSearch)
+                    .accessibilityHidden(!showsSearch)
+            }
         }
+        // Let go with the field uncovered: this room makes the list come to rest under it, in
+        // the one motion it springs back with.
+        .contentMargins(.top, showsSearch ? Self.searchRoom : 0, for: .scrollContent)
         // Before the header: an identifier covers everything inside it.
         .accessibilityIdentifier("subscriptions-list")
         .scrollPosition($position)
@@ -200,9 +217,6 @@ struct AllScreen: View {
             }
             .frame(height: 44)
 
-            if showsSearch {
-                searchField.transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            }
         }
         .padding(.horizontal, 16)
         // As far up as Home's own bar.
@@ -331,6 +345,8 @@ struct AllScreen: View {
     /// Pulled past the top, the field appears once the list is let go; scrolled on with nothing
     /// in it, it goes.
     private func scrolled(to y: CGFloat) {
+        let pulling = y < -8
+        if pulling != isPulling { isPulling = pulling }
         if y < -Self.pull, !showsSearch {
             if !isPulledForSearch { UISelectionFeedbackGenerator().selectionChanged() }
             isPulledForSearch = true
@@ -339,8 +355,13 @@ struct AllScreen: View {
         }
     }
 
+    /// Without an animation of its own: where the list is let go, its spring back does it.
     private func reveal(focusing: Bool) {
-        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { showsSearch = true }
+        if isPulling {
+            showsSearch = true
+        } else {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { showsSearch = true }
+        }
         if focusing { isTyping = true }
     }
 
