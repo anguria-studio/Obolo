@@ -13,8 +13,12 @@ struct AllScreen: View {
     @State private var isPulledForSearch = false
     /// The list is pulled down past its top.
     @State private var isPulling = false
-    /// The shown field has come to rest under the header, and stays there while the list scrolls.
-    @State private var isSearchFixed = false
+    /// Where the shown field came to rest, in the list's own space: it stays there while the
+    /// list scrolls on. `nil` until it has.
+    @State private var searchRest: CGFloat?
+    /// The field's place in the list's space as laid out, before it is held.
+    @State private var searchPlace: CGFloat = 0
+    @State private var isScrollIdle = true
     @FocusState private var isTyping: Bool
     @State private var position = ScrollPosition(edge: .top)
     /// Read only by the header itself, so that following a finger redraws nothing else.
@@ -92,14 +96,24 @@ struct AllScreen: View {
             // Part of the list, just over its first card: hidden under the header until a pull
             // uncovers it, and moving with the list, never on its own.
             .overlay(alignment: .top) {
-                searchField(isLive: false)
+                let isShown = isPulledForSearch || showsSearch
+                searchField(isLive: true)
                     .padding(.horizontal, 16)
-                    .offset(y: -Self.searchRoom)
-                    .opacity(isPulledForSearch || (showsSearch && !isSearchFixed) ? 1 : 0)
-                    .offset(y: isPulledForSearch || showsSearch || reduceMotion ? 0 : 8)
-                    .animation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.2), value: isPulledForSearch)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    .padding(.bottom, Self.searchRoom - 40)
+                    .background(alignment: .top) { if searchRest != nil { searchGround } }
+                    // Over the first card, in the room that is only there while it shows.
+                    .alignmentGuide(.top) { $0[.top] + Self.searchRoom }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { place in
+                        searchPlace = place
+                        if showsSearch, isScrollIdle, searchRest == nil { searchRest = place }
+                    }
+                    // Once at rest it stays there; pulled down, it goes with the list.
+                    .offset(y: searchRest.map { max(0, $0 - searchPlace) } ?? 0)
+                    .opacity(isShown ? 1 : 0)
+                    .offset(y: isShown || reduceMotion ? 0 : 8)
+                    .animation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.2), value: isShown)
+                    .allowsHitTesting(showsSearch)
+                    .accessibilityHidden(!showsSearch)
             }
         }
         // Let go with the field uncovered: this room makes the list come to rest under it, in
@@ -128,8 +142,9 @@ struct AllScreen: View {
                 if !showsSearch { reveal(focusing: false) }
                 isPulledForSearch = false
             }
-            // At rest, or moved on: the field that rests where the one in the list came to.
-            if showsSearch, phase == .idle || phase == .interacting { isSearchFixed = true }
+            isScrollIdle = phase == .idle
+            // Come to rest: that is where it stays.
+            if showsSearch, phase == .idle, searchRest == nil { searchRest = searchPlace }
         }
         // With the header gone, the cards run on under the clock, blurred and dimmed by the system.
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -138,12 +153,7 @@ struct AllScreen: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerState.slide.height = $0 }
                 // Only what is drawn moves: the room it leaves over the first card stays.
                 .modifier(AllHeaderSliding(state: headerState))
-                // Under the header, over the room the list keeps for it: the results pass beneath.
-                .overlay(alignment: .bottom) {
-                    if showsSearch, isSearchFixed {
-                        fixedSearch.alignmentGuide(.bottom) { $0[.top] }.transition(.opacity)
-                    }
-                }
+
         }
         .onChange(of: showsSearch || sortPanel != nil || isVoiceOverOn, initial: true) { _, pinned in headerState.pin(pinned) }
         .onChange(of: key) { _, _ in
@@ -312,8 +322,7 @@ struct AllScreen: View {
 
     // MARK: Search
 
-    /// `isLive` is the one to type in; the other only looks like it, in the list while it is
-    /// pulled.
+    /// `isLive` is the one to type in; the other only looks like it.
     private func searchField(isLive: Bool) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
@@ -364,19 +373,16 @@ struct AllScreen: View {
                     .accessibilityIdentifier("all-search")
     }
 
-    /// The field on its ground, which hides the results that pass under it.
-    private var fixedSearch: some View {
-        searchField(isLive: true)
-            .padding(.horizontal, 16)
-            .padding(.bottom, Self.searchRoom - 40)
-            .background(alignment: .top) {
-                VStack(spacing: 0) {
-                    PhoneDS.Palette.bg100.frame(height: Self.searchRoom)
-                    LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 12)
-                }
-                .allowsHitTesting(false)
-            }
+    /// Under the held field, which hides the results that pass beneath it. From the list's
+    /// edge, so that nothing shows past it on either side.
+    private var searchGround: some View {
+        VStack(spacing: 0) {
+            PhoneDS.Palette.bg100.frame(height: Self.searchRoom)
+            LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 12)
+        }
+        .padding(.horizontal, -16)
+        .allowsHitTesting(false)
     }
 
     /// Pulled past the mark, the field fades in, and stays once the list is let go; pulled back
@@ -396,11 +402,10 @@ struct AllScreen: View {
     /// Without an animation of its own: where the list is let go, its spring back does it.
     /// Asked for by VoiceOver, it is at rest at once.
     private func reveal(focusing: Bool) {
+        searchRest = nil
         if isPulling {
-            isSearchFixed = false
             showsSearch = true
         } else {
-            isSearchFixed = true
             withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { showsSearch = true }
         }
         if focusing { isTyping = true }
@@ -410,7 +415,7 @@ struct AllScreen: View {
         isTyping = false
         withAnimation(.easeOut(duration: 0.2)) {
             showsSearch = false
-            isSearchFixed = false
+            searchRest = nil
             query = ""
         }
     }
