@@ -91,11 +91,7 @@ struct CurrenciesPane: View {
 
     /// Everything else ISO 4217 knows about, minus the ones already offered.
     private var otherCurrencies: [String] {
-        let preferred = Set(preferredCurrencies)
-        return Locale.Currency.isoCurrencies
-            .map { $0.identifier.uppercased() }
-            .filter { !preferred.contains($0) }
-            .sorted()
+        Array(model.document.currencyChoices.dropFirst(preferredCurrencies.count))
     }
 
     /// "EUR — Euro", falling back to the bare code for the ones the locale has no name

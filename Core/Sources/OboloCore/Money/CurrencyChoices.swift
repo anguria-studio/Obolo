@@ -14,11 +14,13 @@ extension StoreDocument {
         return Self.distinctCodes(candidates)
     }
 
-    /// The familiar currencies first, then every other one the system knows, alphabetically.
+    /// The familiar currencies first, then every other ISO 4217 one, alphabetically:
+    /// Obolo 1.0 offered them all for the base, so an old rate may be in any of them.
     public var currencyChoices: [String] {
-        let familiar = familiarCurrencies
-        return Self.distinctCodes(familiar + Locale.commonISOCurrencyCodes.map(Subscription.normalizedCurrency).sorted())
+        Self.distinctCodes(familiarCurrencies + Self.isoCurrencies)
     }
+
+    private static let isoCurrencies = Locale.Currency.isoCurrencies.map { $0.identifier.uppercased() }.sorted()
 
     private static func distinctCodes(_ codes: [String]) -> [String] {
         var seen = Set<String>()

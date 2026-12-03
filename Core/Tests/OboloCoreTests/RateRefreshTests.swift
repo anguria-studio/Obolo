@@ -498,7 +498,7 @@ struct RateRefreshPolicyTests {
         #expect(Set(familiar).count == familiar.count)
         let all = document.currencyChoices
         #expect(Array(all.prefix(familiar.count)) == familiar)
-        #expect(all.contains("NZD") && Set(all).count == all.count)
+        #expect(all.contains("NZD") && all.contains("CLF") && Set(all).count == all.count)
     }
 
     @Test("A rate counts through a chain of quotes, and a loop of them gives none")
