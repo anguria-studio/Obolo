@@ -77,20 +77,10 @@ extension Animation {
 
 // MARK: - Rail state
 
-/// What the thumb is doing on the rail (or on the Months columns).
+/// The position of a scrub, in chart space.
 struct ScrubState: Equatable {
-    /// The finger, in chart space (y on the rail, x on the columns); `nil` at rest.
     var finger: CGFloat?
-    /// The locked tick or column.
     var active: Int?
-    /// The last lock moved into another category (or was the first lock).
-    var crossed = false
-    /// The last lock moved up the rail (or left along the columns).
-    var movingBack = false
-    /// The thumb is past either end.
-    var overshooting = false
-
-    var isActive: Bool { active != nil }
 }
 
 // MARK: - Tap
@@ -166,11 +156,6 @@ struct CubeChart: View, Equatable {
     let reduceMotion: Bool
     /// The launch build: slabs drop in, the bottom one first.
     var build = BuildClock.done
-    /// A tap on slab `slab` (from the bottom), on piece `piece` when it is split.
-    var onSelect: (_ slab: Int, _ piece: Int?) -> Void = { _, _ in }
-    /// A tap outside the cube.
-    var onMiss: () -> Void = {}
-
     nonisolated static func == (lhs: CubeChart, rhs: CubeChart) -> Bool {
         lhs.slabs == rhs.slabs && lhs.hot == rhs.hot && lhs.piece == rhs.piece
             && lhs.reduceMotion == rhs.reduceMotion && lhs.build == rhs.build
@@ -188,12 +173,6 @@ struct CubeChart: View, Equatable {
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         .allowsHitTesting(false)
-        // One tap for the whole chart area: the cube, or outside it.
-        .overlay {
-            ChartTap { point in
-                if let hit = hits.hit(point) { onSelect(hit.slab, hit.piece) } else { onMiss() }
-            }
-        }
     }
 
     private func slab(_ index: Int) -> some View {
@@ -206,15 +185,6 @@ struct CubeChart: View, Equatable {
             .animation(.easeOut(duration: 0.22), value: hot)
     }
 
-    /// The cube as a finger finds it: as it rests, whatever is moving.
-    private var hits: CubeHitModel {
-        CubeHitModel(
-            drawn: slabs.map { ($0.z0, $0.z1) },
-            open: hot,
-            pieces: hot.flatMap { slabs[at: $0] }?.pieces.map { ($0.u0, $0.u1) } ?? [],
-            parted: !reduceMotion
-        )
-    }
 }
 
 /// One slab, closed or open into its subscriptions.
@@ -377,38 +347,24 @@ struct RailTicks: View, Equatable {
 
 // MARK: - Ruler
 
-/// What is picked on Category: a whole category, or one piece of it.
-struct CubePick: Equatable {
-    /// The finger on the ruler, in chart space; `nil` at rest, and for a tap.
-    var finger: CGFloat?
-    /// The picked category's slab, counted from the bottom.
-    var slab: Int?
-    /// The lit piece of the open slab; `nil` is the whole category.
-    var piece: Int?
-    /// The last pick moved up the stack.
-    var movingUp = false
-    /// The finger is past either end.
-    var overshooting = false
-}
-
 /// Category's ruler: a run of ticks beside each slab, in its colour. The picked
 /// category's swell, around the finger or in the middle; the others go grey.
 struct RulerTicks: View, Equatable {
     let ruler: RulerGeometry
     /// Each slab's colour, from the bottom.
     let colors: [Color]
-    let pick: CubePick
+    let scrub: ScrubState
     let reduceMotion: Bool
     /// How far each slab's ticks have faded in during the launch build; empty for all.
     var fade: [Double] = []
 
     var body: some View {
-        let peak = pick.slab.map { ruler.peak(slab: $0, finger: pick.finger) } ?? 0
+        let peak = scrub.active.map { ruler.peak(slab: $0, finger: scrub.finger) } ?? 0
         ZStack {
             ForEach(ruler.ticks.indices, id: \.self) { index in
                 let tick = ruler.ticks[index]
-                let isPicked = pick.slab == tick.slab
-                let isGrey = pick.slab != nil && !isPicked
+                let isPicked = scrub.active == tick.slab
+                let isGrey = scrub.active != nil && !isPicked
                 let length = isPicked
                     ? RulerGeometry.pickedLength(tick, peak: peak) : RulerGeometry.length
                 let thickness = isPicked ? RulerGeometry.pickedThickness : RulerGeometry.thickness
@@ -422,13 +378,13 @@ struct RulerTicks: View, Equatable {
             }
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
-        .animation(animation, value: pick)
+        .animation(animation, value: scrub)
         .allowsHitTesting(false)
     }
 
     private var animation: Animation? {
-        if reduceMotion { return pick.finger == nil ? .easeOut(duration: 0.15) : nil }
-        return pick.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0)
+        if reduceMotion { return scrub.finger == nil ? .easeOut(duration: 0.15) : nil }
+        return scrub.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0)
     }
 }
 
@@ -469,9 +425,7 @@ struct RingChart: View, Equatable {
     /// The launch build's clockwise sweep, 0…1.
     var sweep = 1.0
     @Environment(\.colorScheme) private var colorScheme
-    var onSelect: (RingHit) -> Void = { _ in }
-    /// A tap outside the ring.
-    var onMiss: () -> Void = {}
+    @Environment(\.dynamicTypeSize) private var textSize
 
     nonisolated static func == (lhs: RingChart, rhs: RingChart) -> Bool {
         lhs.ring == rhs.ring && lhs.selected == rhs.selected && lhs.category == rhs.category
@@ -497,20 +451,12 @@ struct RingChart: View, Equatable {
                         .position(RingGeometry.centre)
                 }
             words
+                // Inside the ring: they grow only a little.
+                .dynamicTypeSize(...PhoneTextScale.chartCap)
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         .animation(.easeOut(duration: 0.18), value: pick)
         .allowsHitTesting(false)
-        // One tap for the whole chart area: the ring, or outside it.
-        .overlay {
-            ChartTap { point in
-                if let hit = RingHitModel(items: ring.items, arcs: ring.arcs, grown: selected).hit(point) {
-                    onSelect(hit)
-                } else {
-                    onMiss()
-                }
-            }
-        }
     }
 
     private var rings: some View {
@@ -562,7 +508,7 @@ struct RingChart: View, Equatable {
                         .foregroundStyle(category.map { colorScheme == .light ? PhoneDS.Palette.ink : color($0) } ?? PhoneDS.Palette.inkMuted)
                         .lineLimit(1)
                         .minimumScaleFactor(category == nil ? 1 : 0.75)
-                        .frame(height: 22)
+                        .frame(height: PhoneTextScale.scaled(22, .subheadline, at: textSize, upTo: PhoneTextScale.chartCap))
                         // The ring is narrower at the name's height than across its middle.
                         .frame(maxWidth: category == nil ? 168 : 142)
                     Text(centre.amount)
@@ -571,7 +517,7 @@ struct RingChart: View, Equatable {
                         .foregroundStyle(PhoneDS.Palette.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
-                        .frame(height: 38)
+                        .frame(height: PhoneTextScale.scaled(38, .title, at: textSize, upTo: PhoneTextScale.chartCap))
                         .padding(.top, category == nil ? 4 : 0)
                     Text(centre.note)
                         .phoneLabel(size: category == nil ? 11 : 10)
@@ -622,7 +568,8 @@ struct MonthsChart: View, Equatable {
     let averageText: String
     /// The active column's total, as written above it.
     let activeText: String
-    let scrub: ScrubState
+    let selected: Int?
+    let isScrubbing: Bool
     let reduceMotion: Bool
     /// The launch build: columns grow from the baseline, the current month first.
     var build = BuildClock.done
@@ -650,7 +597,7 @@ struct MonthsChart: View, Equatable {
 
     var body: some View {
         let scale = MonthsGeometry.scale(maximum: max(columns.filter { !$0.isBeforeRecord }.map(\.charged).max() ?? 0, average))
-        let active = scrub.active
+        let active = selected
         ZStack(alignment: .topLeading) {
             // Guides with their labels in the left gutter, then the average.
             ForEach(scale.guides, id: \.self) { value in
@@ -687,6 +634,8 @@ struct MonthsChart: View, Equatable {
 
             footer
         }
+        // Its labels sit in the chart's fixed geometry: they grow only a little.
+        .dynamicTypeSize(...PhoneTextScale.chartCap)
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         .animation(.easeOut(duration: 0.14), value: active)
     }
@@ -743,15 +692,15 @@ struct MonthsChart: View, Equatable {
     }
 
     private var thumb: some View {
-        let x = scrub.active.map { MonthsGeometry.columnCentre($0) } ?? MonthsGeometry.columnCentre(0)
+        let x = selected.map { MonthsGeometry.columnCentre($0) } ?? MonthsGeometry.columnCentre(0)
         return Circle()
             .fill(PhoneDS.Palette.ink.opacity(0.07))
             .overlay(Circle().stroke(PhoneDS.Palette.ink.opacity(0.3), lineWidth: 1))
             .frame(width: 42, height: 42)
             .position(x: x, y: 286)
             .animation(reduceMotion ? nil : .glide(0.14), value: x)
-            .opacity(scrub.finger == nil ? 0 : 1)
-            .animation(.easeOut(duration: 0.2), value: scrub.finger == nil)
+            .opacity(isScrubbing ? 1 : 0)
+            .animation(.easeOut(duration: 0.2), value: isScrubbing)
             .allowsHitTesting(false)
     }
 
@@ -774,7 +723,8 @@ struct MonthsChart: View, Equatable {
         .lineLimit(1)
         .padding(.leading, 55)
         .padding(.trailing, ChartSpace.width - MonthsGeometry.right)
-        .frame(width: ChartSpace.width, height: 14)
+        .frame(width: ChartSpace.width)
+        .scaledFrame(height: 14, .caption2, upTo: PhoneTextScale.chartCap)
         .position(x: ChartSpace.width / 2, y: 344)
     }
 }

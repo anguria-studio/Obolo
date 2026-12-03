@@ -130,14 +130,14 @@ struct PhoneSyncModelTests {
         let local = model.document
         let base = SyncedDocument(document: .initial())
         let remote = SyncedDocument(document: local)
-        #expect(await receive(base, remote, FirstSyncBatch(id: UUID(), logoIDs: [])) == nil)
+        #expect(await receive(base, remote, FirstSyncBatch(id: UUID(), logoIDs: []), nil) == nil)
         #expect(model.firstSyncReview != nil)
 
         await model.cancelFirstSync()
         #expect(!model.isSyncEnabled)
         #expect(model.firstSyncReview == nil)
         #expect(await service.stopCount == 1)
-        #expect(await receive(base, remote, nil) == nil)
+        #expect(await receive(base, remote, nil, nil) == nil)
         await report(CloudSyncSnapshot(phase: .current))
         #expect(model.status == .disabled)
         #expect(model.document == local)
@@ -239,7 +239,7 @@ private actor RecordingSyncService: CloudSyncService {
     func replayRemoteChanges(approving reviewID: UUID?) async {
         guard let staged else { return }
         let batch = FirstSyncBatch(id: staged.id, logoIDs: [], approvedReviewID: reviewID)
-        _ = await receive?(staged.base, staged.remote, batch)
+        _ = await receive?(staged.base, staged.remote, batch, nil)
     }
 
     func stop() {

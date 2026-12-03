@@ -67,11 +67,7 @@ struct RestorePage: View {
         do {
             let data = try Data(contentsOf: entry.url)
             _ = try DocumentStore.decodeBackup(data)
-            // Once the picker has gone, the question can come.
-            Task {
-                try? await Task.sleep(for: .milliseconds(300))
-                picked = Picked(entry: entry, data: data)
-            }
+            picked = Picked(entry: entry, data: data)
         } catch {
             problem = "Obolo cannot restore that backup. \(DataPage.words(error))"
         }

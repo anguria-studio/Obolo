@@ -2140,13 +2140,14 @@ final class AppModel {
         await queueCloudSyncWork { [self] service in
             await service.start(
                 localDocument: projection,
-                receiveRemoteChanges: { [weak self, cloudSyncRemoteQueue] baseDocument, remoteDocument, firstSync in
+                receiveRemoteChanges: { [weak self, cloudSyncRemoteQueue] baseDocument, remoteDocument, firstSync, conflictChoice in
                     await cloudSyncRemoteQueue.perform { [weak self] in
                         guard let self else { return nil }
                         return await self.applyRemoteChanges(
                             baseDocument: baseDocument,
                             remoteDocument: remoteDocument,
                             firstSync: firstSync,
+                            conflictChoice: conflictChoice,
                             sessionID: sessionID
                         )
                     }
@@ -2172,6 +2173,7 @@ final class AppModel {
         baseDocument: SyncedDocument,
         remoteDocument: SyncedDocument,
         firstSync: FirstSyncBatch?,
+        conflictChoice: CloudSyncConflictChoice?,
         sessionID: UUID
     ) async -> CloudSyncAppliedMerge? {
         var firstWrite = true
@@ -2234,7 +2236,10 @@ final class AppModel {
             saveTask = nil
             saveIsPending = false
             do {
-                try await store.save(mergedDocument)
+                try await store.save(
+                    mergedDocument,
+                    cloudConflictChoice: conflictChoice?.receipt(for: result)
+                )
             } catch {
                 saveError = "Obolo cannot save the document. \(error.localizedDescription)"
                 // The next local save that succeeds asks for this batch again.

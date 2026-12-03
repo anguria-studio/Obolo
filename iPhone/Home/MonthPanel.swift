@@ -12,31 +12,11 @@ struct MonthPanelRequest: Identifiable {
 }
 
 extension View {
-    /// Shows the month panel over everything, the tab bar included. It is a presentation
-    /// of its own, so that behind it nothing can be touched or read by VoiceOver; the
-    /// presentation itself does not move, and the panel inside plays its own short one.
-    func monthPanel(_ request: Binding<MonthPanelRequest?>) -> some View {
-        fullScreenCover(item: request) { shown in
-            MonthPanelLayer(request: shown) {
-                PhonePanels.withoutAnimation { request.wrappedValue = nil }
-            }
-            .presentationBackground(.clear)
-        }
-    }
-}
-
-/// The panel under the pill, aligned with its leading edge.
-struct MonthPanelLayer: View {
-    let request: MonthPanelRequest
-    let onClosed: () -> Void
-
-    var body: some View {
-        PhonePanelLayer(anchor: request.anchor, onClosed: onClosed) { close in
-            MonthPanel(model: request.model, onPick: { month in
-                UISelectionFeedbackGenerator().selectionChanged()
-                request.onPick(month)
-                close()
-            }, onClose: close)
+    func monthPanel(_ request: Binding<MonthPanelRequest?>, onDismiss: @escaping () -> Void = {}) -> some View {
+        phonePanel(request, anchor: \.anchor, onDismiss: onDismiss) { shown, close in
+            MonthPanel(model: shown.model, onPick: { month in
+                close(onAccept: { UISelectionFeedbackGenerator().selectionChanged() }) { shown.onPick(month) }
+            }, onClose: { close() })
         }
     }
 }
@@ -85,9 +65,10 @@ private struct MonthPanel: View {
                 Text("This month")
                     .phoneLabel(color: model.canReturn ? PhoneDS.Palette.ink : PhoneDS.Palette.inkDisabled)
                     .padding(.horizontal, 14)
-                    .frame(height: 32)
+                    .largerTextPadding()
+                    .frame(minHeight: 32)
                     .overlay(Capsule().stroke(PhoneDS.Palette.line, lineWidth: 1))
-                    .frame(height: Self.target)
+                    .frame(minHeight: Self.target)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -135,7 +116,8 @@ private struct MonthPanel: View {
             Text(HomeText.monthAbbreviation(cell.month, calendar: model.calendar, locale: locale))
                 .phoneLabel(color: ink)
                 .frame(maxWidth: .infinity)
-                .frame(height: Self.target)
+                .largerTextPadding()
+                .frame(minHeight: Self.target)
                 .background(shape.fill(
                     cell.isCurrent ? PhoneDS.Palette.accentTint
                         : cell.isPicked ? PhoneDS.Palette.bg400 : PhoneDS.Palette.bg300

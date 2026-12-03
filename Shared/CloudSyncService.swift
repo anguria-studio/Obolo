@@ -3,7 +3,7 @@ import OboloCore
 
 /// A saved projection carries the last remote merge it includes. Earlier save
 /// notifications may still be queued when a merge writes a newer projection.
-struct CloudSyncLocalSnapshot: Sendable {
+struct CloudSyncLocalSnapshot: Equatable, Sendable {
     let document: SyncedDocument
     var remoteRevision = 0
 
@@ -22,11 +22,22 @@ struct CloudSyncAppliedMerge: Sendable {
 ///
 /// The service supplies the common base and the remote state. the app supplies the
 /// current local state, saves the merge result, and returns the result to the service.
+/// A conflict choice asks the same library write to keep a receipt of that merge.
 typealias CloudSyncRemoteChangeHandler = @Sendable (
     _ baseDocument: SyncedDocument,
     _ remoteDocument: SyncedDocument,
-    _ firstSync: FirstSyncBatch?
+    _ firstSync: FirstSyncBatch?,
+    _ conflictChoice: CloudSyncConflictChoice?
 ) async -> CloudSyncAppliedMerge?
+
+struct CloudSyncConflictChoice: Sendable {
+    let id: UUID
+    let recordID: SyncRecordID
+
+    func receipt(for merge: SyncMergeResult) -> CloudConflictChoiceReceipt {
+        CloudConflictChoiceReceipt(id: id, recordID: recordID, merge: merge)
+    }
+}
 
 enum CloudSyncPhase: String, Sendable {
     case disabled
@@ -79,6 +90,7 @@ protocol SyncedLogoStore: Sendable {
     nonisolated static func filename(for subscriptionID: UUID) -> String
     @discardableResult
     func storeArrived(imageData: Data, for subscriptionID: UUID) throws -> Bool
+    func containsArrivedImage(_ imageData: Data, for subscriptionID: UUID) throws -> Bool
     func delete(filename: String)
 }
 

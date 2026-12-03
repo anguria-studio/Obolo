@@ -158,12 +158,7 @@ enum CloudKitRecordCodec {
     ) -> URL? {
         guard let filename = safeImageFilename(for: subscription),
               let url = containedIconURL(filename: filename, in: directory),
-              let attributes = try? FileManager.default.attributesOfItem(
-                atPath: url.path(percentEncoded: false)
-              ),
-              attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? NSNumber,
-              size.intValue <= maximumIconBytes else { return nil }
+              isSafeAssetFile(url) else { return nil }
         return url
     }
 
@@ -172,7 +167,13 @@ enum CloudKitRecordCodec {
         in directory: URL
     ) -> String? {
         guard subscription.icon.imageFilename != nil else { return nil }
-        guard let url = iconAssetURL(for: subscription, in: directory),
+        guard let filename = safeImageFilename(for: subscription) else { return "missing" }
+        return iconFingerprint(filename: filename, in: directory)
+    }
+
+    static func iconFingerprint(filename: String, in directory: URL) -> String {
+        guard let url = containedIconURL(filename: filename, in: directory),
+              isSafeAssetFile(url),
               let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
             return "missing"
         }

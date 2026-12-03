@@ -1,0 +1,187 @@
+import OboloCore
+import SwiftUI
+
+/// Subs owns the ring taps and the rail scrub.
+struct HomeSubsChart: View {
+    let figures: HomeFigures
+    let ring: RingModel
+    let context: HomeChartContext
+    let onSettings: () -> Void
+
+    @State private var drag: ChartDrag?
+    @GestureState private var touching = false
+    @Environment(\.locale) private var locale
+
+    private var tick: Int? { context.pick.tick(in: figures.railItems) }
+    private var arc: Int? { context.pick.arc(in: figures.breakdown) }
+
+    var body: some View {
+        if figures.railItems.isEmpty {
+            HomeEmptyChart(text: "Add a subscription to see what each one costs.", figures: figures, onSettings: onSettings)
+        } else {
+            let geometry = RailGeometry(clusters: figures.railClusters)
+            ZStack {
+                BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, isOnScreen: context.isOnScreen, settles: context.settles) { build in
+                    RingChart(
+                        ring: ring,
+                        selected: tick,
+                        category: arc,
+                        activeCount: figures.activeCount,
+                        centre: ringCentre,
+                        sweep: build.progress(duration: HomeBuild.sweepDuration)
+                    )
+                    .equatable()
+                    .overlay {
+                        ChartTap { point in ringTapped(at: point, geometry: geometry) }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(figures.activeCount) active subscriptions")
+                    .accessibilityActions {
+                        ForEach(ring.arcs.map(\.category), id: \.self) { category in
+                            if let slice = figures.breakdown.slices[at: category] {
+                                Button(arcSpoken(slice)) { selectArc(category) }
+                            }
+                        }
+                    }
+                }
+                railLayer(geometry)
+            }
+            .onChange(of: touching) { _, isTouching in
+                if !isTouching { finishScrub() }
+            }
+            .onChange(of: context.pick) { _, pick in
+                if pick == .none { drag = nil }
+            }
+            .onDisappear(perform: finishScrub)
+        }
+    }
+
+    private func railLayer(_ geometry: RailGeometry) -> some View {
+        let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
+        let strip = RailGeometry.ringStrip
+        return ZStack {
+            RailTicks(geometry: geometry, colors: colors, scrub: ScrubState(finger: drag?.finger, active: tick), category: arc)
+                .equatable()
+                .accessibilityHidden(true)
+            Rectangle()
+                .fill(Color.black.opacity(0.001))
+                .contentShape(Rectangle())
+                .frame(width: strip.width, height: strip.height)
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .updating($touching) { _, isTouching, _ in isTouching = true }
+                        .onChanged { value in railMoved(to: strip.minY + value.location.y, geometry: geometry) }
+                )
+                .accessibilityElement()
+                .accessibilityLabel("Subscriptions")
+                .accessibilityValue(railSpoken)
+                .accessibilityHint("Swipe up or down to step through your subscriptions.")
+                .accessibilityAdjustableAction { direction in
+                    let step = direction == .increment ? 1 : -1
+                    let next = min(geometry.count - 1, max(0, (context.currentPick().tick(in: figures.railItems) ?? (step > 0 ? -1 : geometry.count)) + step))
+                    selectTick(next, geometry: geometry)
+                }
+                .accessibilityIdentifier("home-rail")
+                .position(x: strip.midX, y: strip.midY)
+        }
+    }
+
+    private func ringTapped(at point: CGPoint, geometry: RailGeometry) {
+        switch RingHitModel(items: ring.items, arcs: ring.arcs, grown: context.currentPick().tick(in: figures.railItems)).hit(point) {
+        case .item(let index): selectTick(index, geometry: geometry)
+        case .category(let index): selectArc(index)
+        case nil: context.send(.dismiss)
+        }
+    }
+
+    private func railMoved(to y: CGFloat, geometry: RailGeometry) {
+        guard let index = geometry.nearest(to: y) else { return }
+        if drag == nil { context.send(.settle) }
+        lock(index, geometry: geometry)
+        let overshooting = geometry.isOvershooting(y)
+        if overshooting, drag?.overshooting != true { context.haptics.edge() }
+        drag = ChartDrag(finger: y, overshooting: overshooting)
+    }
+
+    private func finishScrub() {
+        guard drag != nil else { return }
+        drag = nil
+        context.send(.pick(.none))
+    }
+
+    private func selectTick(_ index: Int, geometry: RailGeometry) {
+        guard geometry.rest.indices.contains(index) else { return }
+        context.send(.settle)
+        drag = nil
+        lock(index, geometry: geometry)
+    }
+
+    /// The haptic is stronger for a new category and a selection tick within one.
+    private func lock(_ index: Int, geometry: RailGeometry) {
+        guard let item = figures.railItems[at: index] else { return }
+        let current = context.currentPick()
+        let previousTick = current.tick(in: figures.railItems)
+        guard index != previousTick else { return }
+        if let previous = previousTick.flatMap({ geometry.clusters[at: $0] }) ?? current.arc(in: figures.breakdown) {
+            let cluster = geometry.clusters[at: index]
+            if previous != cluster {
+                context.haptics.cross(share: cluster.flatMap { figures.breakdown.slices[at: $0]?.share } ?? 0.5)
+            } else {
+                context.haptics.tick()
+            }
+        } else {
+            context.haptics.lock()
+        }
+        context.send(.pick(.subscription(item.id), movingBack: previousTick.map { index < $0 } ?? false))
+    }
+
+    private func selectArc(_ index: Int) {
+        guard let slice = figures.breakdown.slices[at: index] else { return }
+        context.send(.settle)
+        drag = nil
+        let current = context.currentPick()
+        guard current.arc(in: figures.breakdown) != index else {
+            context.send(.pick(.none))
+            return
+        }
+        let before = current.arc(in: figures.breakdown) ?? current.tick(in: figures.railItems).flatMap { figures.slabAndPiece(ofTick: $0)?.slab }
+        if before == nil {
+            context.haptics.lock()
+        } else if before == index {
+            context.haptics.tick()
+        } else {
+            context.haptics.cross(share: slice.share)
+        }
+        context.send(.pick(.arc(slice.id)))
+    }
+
+    private var ringCentre: RingChart.Centre? {
+        func amount(_ value: Decimal) -> String { HomeText.amount(value, currency: figures.currency, locale: locale) }
+        if let arc, let slice = figures.breakdown.slices[at: arc] {
+            let count = slice.items.count
+            return .init(
+                name: slice.category.name,
+                amount: amount(slice.monthly),
+                note: "\(SharePercent.text(slice.share, locale: locale)) of total · \(count) \(count == 1 ? "sub" : "subs")"
+            )
+        }
+        guard let tick, let item = figures.railItems[at: tick] else { return nil }
+        return .init(name: item.name, amount: amount(item.monthly), note: "\(SharePercent.text(item.share, locale: locale)) of total")
+    }
+
+    private var railSpoken: String {
+        if let arc, let slice = figures.breakdown.slices[at: arc] { return arcSpoken(slice) }
+        guard let tick, let item = figures.railItems[at: tick],
+              let place = figures.slabAndPiece(ofTick: tick)
+        else { return "\(figures.railItems.count) subscriptions, none selected" }
+        let slice = figures.breakdown.slices[place.slab]
+        let amount = HomeText.spokenAmount(item.monthly, currency: figures.currency, locale: locale)
+        return "\(item.name), \(slice.category.name), \(amount), \(SharePercent.text(item.share, spoken: true, locale: locale)) of total"
+    }
+
+    private func arcSpoken(_ slice: HomeBreakdown.Slice) -> String {
+        let count = slice.items.count
+        return "\(slice.category.name), \(HomeText.spokenAmount(slice.monthly, currency: figures.currency, locale: locale)), "
+            + "\(SharePercent.text(slice.share, spoken: true, locale: locale)) of total, \(count) \(count == 1 ? "subscription" : "subscriptions")"
+    }
+}

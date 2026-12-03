@@ -25,7 +25,7 @@ struct CancelPanel: View {
             Text(verbatim: "Mark \(name) as cancelled?")
                 .font(PhoneDS.font(.sansMedium, 17))
                 .foregroundStyle(PhoneDS.Palette.ink)
-                .lineLimit(2)
+                .phoneLineLimit(2)
                 .accessibilityAddTraits(.isHeader)
             Text("It moves to Cancelled and keeps its history.")
                 .font(PhoneDS.font(.sans, 14))

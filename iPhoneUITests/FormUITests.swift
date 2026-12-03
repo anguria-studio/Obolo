@@ -128,6 +128,7 @@ final class FormUITests: XCTestCase {
         app.buttons["form-Repeats"].tap()
         app.buttons["panel-Other…"].tap()
         XCTAssertTrue(app.textFields["form-count"].waitForValue("2"))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         app.buttons["Months"].tap()
         // At its far end, after the number.
         app.textFields["form-count"].coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()

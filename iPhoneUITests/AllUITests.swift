@@ -33,6 +33,24 @@ final class AllUITests: XCTestCase {
         XCTAssertTrue(app.buttons["all-sort"].waitForLabel("Sort by \(sort)"))
     }
 
+    func testAllSortChoicesAreReachableAtLargestTextSize() {
+        let app = launch("mixed", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let sort = app.buttons["all-sort"]
+        XCTAssertTrue(sort.waitForHittable())
+        sort.tap()
+
+        let panel = app.descendants(matching: .any)["sort-panel"].firstMatch
+        let cancelled = app.buttons["panel-Cancelled"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 3))
+        for _ in 0..<3 where !cancelled.isHittable || cancelled.frame.maxY > app.frame.maxY {
+            panel.swipeUp()
+        }
+        XCTAssertTrue(cancelled.waitForHittable())
+        XCTAssertLessThanOrEqual(cancelled.frame.maxY, app.frame.maxY)
+        cancelled.tap()
+        XCTAssertTrue(app.buttons["all-back"].waitForHittable())
+    }
+
     func testEverySortBothWays() {
         // The launch argument would win over a pick: the sort is the kept one.
         let app = launch("many", [])

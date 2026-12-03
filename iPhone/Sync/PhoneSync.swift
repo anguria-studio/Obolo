@@ -277,8 +277,8 @@ final class PhoneSync {
             defer { self?.isStarting = false }
             await service.start(
                 localDocument: local,
-                receiveRemoteChanges: { [weak self] base, remote, firstSync in
-                    await self?.receive(base: base, remote: remote, firstSync: firstSync, in: session)
+                receiveRemoteChanges: { [weak self] base, remote, firstSync, conflictChoice in
+                    await self?.receive(base: base, remote: remote, firstSync: firstSync, conflictChoice: conflictChoice, in: session)
                 },
                 reportStatus: { [weak self] snapshot in await self?.report(snapshot, in: session) }
             )
@@ -315,7 +315,7 @@ final class PhoneSync {
     }
 
     private func receive(
-        base: SyncedDocument, remote: SyncedDocument, firstSync: FirstSyncBatch?, in session: UUID
+        base: SyncedDocument, remote: SyncedDocument, firstSync: FirstSyncBatch?, conflictChoice: CloudSyncConflictChoice?, in session: UUID
     ) async -> CloudSyncAppliedMerge? {
         guard self.session == session, let library else { return nil }
         let outcome: Outcome?
@@ -325,22 +325,23 @@ final class PhoneSync {
                 guard self.session == session else { return nil }
                 let local = SyncedDocument(document: latest)
                 guard var result = try? SyncMerge.merge(base: base, local: local, remote: remote, today: today, calendar: calendar) else {
-                    return (nil, [], .unmergeable)
+                    return (nil, [], .unmergeable, nil)
                 }
                 if let review = firstSync?.requiredReview(for: result, local: local, remote: remote, previous: review) {
-                    return (nil, [], .review(review))
+                    return (nil, [], .review(review), nil)
                 }
                 // Approved: these two sides and no others. The choice is of that review.
                 var logos: [String] = []
                 if firstSync != nil, let review, let approved, approved.review == review.id, let replacing = approved.replacing {
                     guard let joined = try? SyncMerge.merge(
                         base: base, local: local, remote: remote, replacing: replacing, today: today, calendar: calendar
-                    ) else { return (nil, [], .unmergeable) }
+                    ) else { return (nil, [], .unmergeable, nil) }
                     result = joined
                     let kept = Set(joined.document.subscriptions.map(\.id))
                     logos = local.subscriptions.filter { !kept.contains($0.id) }.compactMap(\.icon.imageFilename)
                 }
-                return (result.document.applying(to: latest), logos, .merged(result))
+                let receipt = conflictChoice?.receipt(for: result)
+                return (result.document.applying(to: latest), logos, .merged(result), receipt)
             }
         } catch {
             guard self.session == session else { return nil }

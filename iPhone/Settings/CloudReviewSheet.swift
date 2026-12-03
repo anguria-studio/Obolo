@@ -323,13 +323,14 @@ private struct CloudPairsPage: View {
                 Text(verbatim: pair.remote.name)
                     .font(PhoneDS.font(.sans, 15))
                     .foregroundStyle(PhoneDS.Palette.ink)
-                    .lineLimit(1)
+                    .phoneLineLimit()
                 prices(words)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .opacity(picks && !isTicked ? 0.6 : 1)
         .padding(.horizontal, 16)
+        .largerTextPadding()
         .frame(minHeight: 64)
         .contentShape(Rectangle())
         return Group {
@@ -371,7 +372,7 @@ private struct CloudPairsPage: View {
             .tracking(0.24)
             .monospacedDigit()
             .foregroundStyle(PhoneDS.Palette.inkMuted)
-            .lineLimit(1)
+            .phoneLineLimit()
             .minimumScaleFactor(0.75)
     }
 }

@@ -40,10 +40,11 @@ struct CloudConflictPage: View {
             FormCurrencyPanel(
                 choices: conflict?.quoteChoices(from: model.currencyChoices) ?? [], current: quotedIn ?? "", note: "The currency it was typed in."
             ) { code in
-                close()
-                quotedIn = code
-                askedAgain = false
-                choice = .remote
+                close {
+                    quotedIn = code
+                    askedAgain = false
+                    choice = .remote
+                }
             } onClose: { close() }
         }
         // Decided here or elsewhere.
@@ -160,13 +161,13 @@ struct CloudConflictPage: View {
             Text(verbatim: row.label)
                 .font(PhoneDS.font(.sans, 15))
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .fixedSize()
+                .phoneFixedSize()
             Text(verbatim: row.text)
                 .font(PhoneDS.font(.mono, 15))
                 .monospacedDigit()
                 .foregroundStyle(row.differs ? PhoneDS.Palette.warning : PhoneDS.Palette.ink)
                 .multilineTextAlignment(.trailing)
-                .lineLimit(4)
+                .phoneLineLimit(4)
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
