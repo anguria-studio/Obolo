@@ -106,6 +106,9 @@ public struct SyncConflict: Codable, Hashable, Sendable, Identifiable {
             if let around = Self.valueAround(from: quote, to: code, in: typed) {
                 // 1 CHF in EUR, with the EUR already in CHF through the rates here.
                 if Self.agree(incoming.value * around, 1) {
+                    // Nothing to add, and this device's own rate for it stays: it may be
+                    // the one that leads to the base.
+                    typed[code] = before[code]
                     effects = [.alreadyKnown]
                 } else {
                     if let closing = typed.removeValue(forKey: quote) {
@@ -118,8 +121,10 @@ public struct SyncConflict: Codable, Hashable, Sendable, Identifiable {
             }
         }
 
+        // iCloud's record is always written, kept or deleted: as it is there, it has no
+        // currency, and would come back as the same conflict.
         var changes: [SyncChange] = []
-        for currency in Set(before.keys).union(typed.keys).sorted() where before[currency] != typed[currency] {
+        for currency in Set(before.keys).union(typed.keys).sorted() where before[currency] != typed[currency] || (currency == code && typed[code] != nil) {
             if let rate = typed[currency] {
                 changes.append(.save(.manualRate(currency: currency, rate: manual(rate))))
             } else {
@@ -128,7 +133,7 @@ public struct SyncConflict: Codable, Hashable, Sendable, Identifiable {
         }
         // iCloud's record goes when nothing is kept under it.
         if typed[code] == nil, !changes.contains(.delete(recordID)) { changes.insert(.delete(recordID), at: 0) }
-        return SyncRateChoice(changes: changes, effects: effects)
+        return SyncRateChoice(quotedIn: quote, changes: changes, effects: effects)
     }
 
     /// How much one `from` is in `to`, following typed quotes from `from`, when they lead
@@ -155,6 +160,8 @@ public struct SyncConflict: Codable, Hashable, Sendable, Identifiable {
 
 /// What keeping iCloud's rate of unknown currency does, for the user to see first.
 public struct SyncRateChoice: Equatable, Sendable {
+    /// The currency picked for iCloud's rate.
+    public var quotedIn: String
     public var changes: [SyncChange]
     /// Besides the rate itself.
     public var effects: [Effect]

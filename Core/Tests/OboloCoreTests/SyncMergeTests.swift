@@ -440,6 +440,48 @@ struct SyncMergeTests {
         #expect(after.manualRates["EUR"] == nil && after.manualRates["GBP"]?.base == "EUR")
     }
 
+    @Test("A queued rate the rates here already imply keeps this device's own rate for it, and writes it back")
+    func agreeingRateKeepsOwnRate() throws {
+        var document = Self.document()
+        document.preferences.baseCurrency = "USD"
+        document.schemaVersion = 2
+        document.manualRates["EUR"] = SyncedManualRate(value: Fixed.money("0.80"), updatedAt: Fixed.today, base: "GBP")
+        let pound = SyncedManualRate(value: Fixed.money("1.50"), updatedAt: Fixed.today, base: "USD")
+        document.manualRates["GBP"] = pound
+        let conflict = SyncConflict(
+            recordID: .manualRate("GBP"), base: nil,
+            local: .manualRate(currency: "GBP", rate: pound),
+            remote: .manualRate(currency: "GBP", rate: SyncedManualRate(value: Fixed.money("1.25"), updatedAt: Fixed.today.addingTimeInterval(60)))
+        )
+
+        let kept = try #require(conflict.keepingRemoteRate(quotedIn: "EUR", in: document))
+
+        #expect(kept.effects == [.alreadyKnown])
+        #expect(kept.changes == [.save(.manualRate(currency: "GBP", rate: pound))])
+        var store = StoreDocument.initial()
+        store.settings.baseCurrency = "USD"
+        store.rates = RateTable(base: "USD")
+        let rates = document.applying(SyncChangeSet(changes: kept.changes)).applying(to: store).rates
+        #expect(rates.rate(for: "GBP") == Fixed.money("1.50") && rates.rate(for: "EUR") == Fixed.money("1.20"))
+    }
+
+    @Test("A queued rate that matches this device's goes back to iCloud with its currency")
+    func matchingRateIsWrittenBack() throws {
+        var document = Self.document()
+        document.preferences.baseCurrency = "USD"
+        document.schemaVersion = 2
+        let franc = SyncedManualRate(value: 1, updatedAt: Fixed.today, base: "USD")
+        document.manualRates["CHF"] = franc
+        let conflict = SyncConflict(
+            recordID: .manualRate("CHF"), base: nil,
+            local: .manualRate(currency: "CHF", rate: franc),
+            remote: .manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: Fixed.today))
+        )
+        let kept = try #require(conflict.keepingRemoteRate(quotedIn: "USD", in: document))
+        #expect(kept.effects.isEmpty && kept.changes == [.save(.manualRate(currency: "CHF", rate: franc))])
+        #expect(kept.quotedIn == "USD")
+    }
+
     @Test("Using iCloud's rate of unknown currency keeps it in the currency the user picks")
     func unknownRateTakesTheCurrencyPicked() throws {
         var ancestor = Self.document()
