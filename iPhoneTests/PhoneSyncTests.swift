@@ -30,7 +30,10 @@ private actor FakeSync: CloudSyncService {
 
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) { saved.append(snapshot) }
     func fetchLatest() { latest += 1 }
-    func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice) { resolved.append(recordID) }
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice?) -> Bool {
+        resolved.append(reviewed.recordID)
+        return true
+    }
     func approveCurrentAccount(localDocument: SyncedDocument) { approvals.append(localDocument) }
 
     /// `id` is the first sync's batch.
@@ -475,9 +478,12 @@ struct PhoneSyncTests {
         #expect(setup.library.keptBackups.count == 2)
         #expect(await setup.service.approvals == [SyncedDocument(document: setup.library.document)])
         let id = SyncRecordID.subscription(UUID())
-        await report(CloudSyncSnapshot(phase: .current, conflicts: [SyncConflict(recordID: id, base: nil, local: nil, remote: nil)]))
-        await setup.sync.resolve(.preferences, .local)
-        await setup.sync.resolve(id, .remote)
+        let conflict = SyncConflict(recordID: id, base: nil, local: nil, remote: nil)
+        await report(CloudSyncSnapshot(phase: .current, conflicts: [conflict]))
+        await setup.sync.resolve(SyncConflict(recordID: .preferences, base: nil, local: nil, remote: nil), .local)
+        // One no longer as it was on screen.
+        await setup.sync.resolve(SyncConflict(recordID: id, base: nil, local: nil, remote: .manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: .distantPast))), .remote)
+        await setup.sync.resolve(conflict, .remote)
         #expect(await setup.service.resolved == [id])
     }
 
@@ -515,6 +521,17 @@ struct PhoneSyncTests {
         deleted.remote = nil
         #expect(SyncWords.rows(deleted, document: document, calendar: calendar, locale: locale).isEmpty)
         #expect(SyncWords.title(deleted.local) == "Netflix" && SyncWords.title(nil) == "Deleted item")
+    }
+
+    @Test("A rate in a conflict says which currency it is in, so the same number in two currencies differs")
+    func rateConflictRows() {
+        let locale = Locale(identifier: "en_GB")
+        let euros = SyncRecord.manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: .distantPast, base: "EUR"))
+        let dollars = SyncRecord.manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: .distantPast, base: "USD"))
+        let conflict = SyncConflict(recordID: .manualRate("CHF"), base: nil, local: euros, remote: dollars)
+        let rows = SyncWords.rows(conflict, document: StoreDocument.initial(), calendar: Calendar(identifier: .gregorian), locale: locale)
+        #expect(rows.map(\.local) == ["1 EUR"] && rows.map(\.remote) == ["1 USD"] && rows.map(\.differs) == [true])
+        #expect(SyncedManualRate(value: Decimal(string: "1.25")!, updatedAt: .distantPast, base: "USD").text(for: "chf", locale: locale) == "1 CHF = 1.25 USD")
     }
 
     // MARK: Logos

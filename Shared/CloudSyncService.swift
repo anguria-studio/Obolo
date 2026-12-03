@@ -20,7 +20,7 @@ struct CloudSyncAppliedMerge: Sendable {
 
 /// Applies a remote state against the newest local state.
 ///
-/// The service supplies the common base and the remote state. `AppModel` supplies the
+/// The service supplies the common base and the remote state. the app supplies the
 /// current local state, saves the merge result, and returns the result to the service.
 typealias CloudSyncRemoteChangeHandler = @Sendable (
     _ baseDocument: SyncedDocument,
@@ -72,6 +72,16 @@ actor CloudSyncRemoteQueue {
     }
 }
 
+/// The platform's logo store installs accepted CloudKit assets and refreshes its image cache.
+@MainActor
+protocol SyncedLogoStore: Sendable {
+    associatedtype StoreError: LocalizedError
+    nonisolated static func filename(for subscriptionID: UUID) -> String
+    @discardableResult
+    func storeArrived(imageData: Data, for subscriptionID: UUID) throws -> Bool
+    func delete(filename: String)
+}
+
 /// The boundary between the local document and a future CloudKit adapter.
 protocol CloudSyncService: Sendable {
     /// Prepares sync with the local document that is already safe on disk.
@@ -90,11 +100,19 @@ protocol CloudSyncService: Sendable {
     /// network upload.
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) async
 
-    /// Applies one version of a conflict that the user reviewed.
+    /// Applies one version of a conflict that the user reviewed, and says whether it did.
+    ///
+    /// `reviewed` is the conflict as the user saw it: once a newer edit has replaced it,
+    /// the choice was about something else, and nothing happens. `keeping` is what the
+    /// user saw keeping iCloud's rate would do, when it came without its currency
+    /// (`SyncConflict.needsQuoteCurrency`): without it, or once the rates here have
+    /// changed what it does, nothing happens either, and the user is asked again.
+    @discardableResult
     func resolveConflict(
-        _ recordID: SyncRecordID,
-        choice: SyncConflictChoice
-    ) async
+        _ reviewed: SyncConflict,
+        choice: SyncConflictChoice,
+        keeping: SyncRateChoice?
+    ) async -> Bool
 
     /// Starts a new sync session after the iCloud account or private zone changed.
     /// The caller must make a local backup before it calls this method.
@@ -118,9 +136,14 @@ protocol CloudSyncService: Sendable {
 
 extension CloudSyncService {
     func fetchLatest() async {}
+
+    @discardableResult
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice) async -> Bool {
+        await resolveConflict(reviewed, choice: choice, keeping: nil)
+    }
 }
 
-/// Keeps sync disabled without adding optional checks to `AppModel`.
+/// Keeps sync disabled without adding optional checks to the app.
 struct DisabledCloudSyncService: CloudSyncService {
     func start(
         localDocument: SyncedDocument,
@@ -133,9 +156,10 @@ struct DisabledCloudSyncService: CloudSyncService {
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) async {}
 
     func resolveConflict(
-        _ recordID: SyncRecordID,
-        choice: SyncConflictChoice
-    ) async {}
+        _ reviewed: SyncConflict,
+        choice: SyncConflictChoice,
+        keeping: SyncRateChoice?
+    ) async -> Bool { false }
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {}
 

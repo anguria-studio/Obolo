@@ -104,3 +104,20 @@ extension Array where Element == Category {
         first { $0.id == id }
     }
 }
+
+public extension StoreDocument {
+    var orderedCategories: [Category] { categories.sorted { $0.sortOrder < $1.sortOrder } }
+
+    /// The categories after a move, in order. `sortOrder` is a position, not an array index,
+    /// so reordering rewrites it.
+    func movingCategory(from offsets: IndexSet, to destination: Int) -> [Category] {
+        var list = orderedCategories
+        guard (0...list.count).contains(destination), offsets.allSatisfy(list.indices.contains) else { return list }
+        let moved = offsets.map { list[$0] }
+        let before = offsets.count { $0 < destination }
+        for index in offsets.reversed() { list.remove(at: index) }
+        list.insert(contentsOf: moved, at: destination - before)
+        for index in list.indices { list[index].sortOrder = index }
+        return list
+    }
+}

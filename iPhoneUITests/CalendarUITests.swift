@@ -9,7 +9,7 @@ final class CalendarUITests: XCTestCase {
 
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-today", "2026-11-24", "-fixture", "calendar", "-tab", "calendar"]
+        app.launchArguments += ["-today", "2026-11-24", "-fixture", "calendar", "-tab", "calendar"]
         app.launch()
         XCTAssertTrue(day(app, "2026-11-24").waitForExistence(timeout: 10))
         return app
@@ -40,13 +40,11 @@ final class CalendarUITests: XCTestCase {
         day(app, "2026-11-19").tap()
         XCTAssertTrue(app.buttons["Dollar plan"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["Yearly app"].exists)
-        XCTAssertTrue((app.buttons["Dollar plan"].value as? String)?.hasPrefix("AI tools, 121,71") == true)
-        sleep(1)
-        XCTAssertFalse(app.buttons["Single"].exists)
+        XCTAssertTrue((app.buttons["Dollar plan"].value as? String)?.hasPrefix("AI tools, \(testNumber(121.71, fractionDigits: 2, in: app))") == true)
+        XCTAssertTrue(app.buttons["Single"].waitForNonExistence(timeout: 3))
         day(app, "2026-11-20").tap()
         expectLine(app, hasPrefix: "Fri 20 Nov, no payments")
-        sleep(1)
-        XCTAssertFalse(app.buttons["Dollar plan"].exists)
+        XCTAssertTrue(app.buttons["Dollar plan"].waitForNonExistence(timeout: 3))
         // The picked one again stays picked.
         day(app, "2026-11-20").tap()
         XCTAssertTrue(day(app, "2026-11-20").isSelected)
@@ -64,12 +62,10 @@ final class CalendarUITests: XCTestCase {
     func testOpeningDetailAndComingBack() {
         let app = launch()
         day(app, "2026-11-19").tap()
-        XCTAssertTrue(app.buttons["Dollar plan"].waitForExistence(timeout: 2))
-        sleep(1)
+        XCTAssertTrue(app.buttons["Dollar plan"].waitForHittable())
         app.buttons["Dollar plan"].tap()
         XCTAssertTrue(app.staticTexts["detail-name"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.staticTexts["detail-name"].label, "Dollar plan")
-        sleep(1)
         app.buttons["detail-close"].tap()
         XCTAssertTrue(app.staticTexts["detail-name"].waitForNonExistence(timeout: 4))
         XCTAssertTrue(day(app, "2026-11-19").isSelected)
@@ -87,7 +83,7 @@ final class CalendarUITests: XCTestCase {
         day(app, "2026-11-15").tap()
         XCTAssertTrue(app.buttons["Day plan 01"].waitForExistence(timeout: 2))
         let last = app.buttons["Day plan 12"]
-        for _ in 0..<6 where !last.isHittable || last.frame.maxY > 770 { app.swipeUp(velocity: .slow) }
+        for _ in 0..<6 where !last.isHittable || last.frame.maxY > app.tabBars.firstMatch.frame.minY { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(last.isHittable)
         last.tap()
         XCTAssertTrue(app.staticTexts["detail-name"].waitForExistence(timeout: 3))
@@ -100,12 +96,13 @@ final class CalendarUITests: XCTestCase {
         let title = app.descendants(matching: .any)["calendar-title"].firstMatch
         let says = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Month, \(name)"), object: title)
         XCTAssertEqual(XCTWaiter().wait(for: [says], timeout: 4), .completed, title.label, line: number)
-        sleep(1)
     }
 
     /// A sideways drag on the days, from one of them.
-    private func swipe(_ app: XCUIApplication, by dx: CGFloat, y: CGFloat = 320, velocity: XCUIGestureVelocity = .default) {
-        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 201 - dx / 2, dy: y))
+    private func swipe(_ app: XCUIApplication, by dx: CGFloat, over day: XCUIElement, velocity: XCUIGestureVelocity = .default) {
+        XCTAssertTrue(day.waitForHittable())
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+            .withOffset(CGVector(dx: -dx / 2, dy: day.frame.midY - app.frame.minY))
         from.press(forDuration: 0.02, thenDragTo: from.withOffset(CGVector(dx: dx, dy: 4)), withVelocity: velocity, thenHoldForDuration: 0)
     }
 
@@ -149,32 +146,34 @@ final class CalendarUITests: XCTestCase {
 
     func testSwipes() {
         let app = launch()
-        swipe(app, by: -260)
+        swipe(app, by: -260, over: day(app, "2026-11-19"))
         expectMonth(app, "December 2026")
         XCTAssertFalse(line(app).exists)
-        swipe(app, by: 260)
+        swipe(app, by: 260, over: day(app, "2026-12-19"))
         expectMonth(app, "November 2026")
         XCTAssertTrue(day(app, "2026-11-24").isSelected)
         // A swipe that begins on a day does not pick it, and a short one comes back.
-        swipe(app, by: -60, y: 430, velocity: .slow)
+        swipe(app, by: -60, over: day(app, "2026-11-24"), velocity: .slow)
         expectMonth(app, "November 2026")
         XCTAssertTrue(day(app, "2026-11-24").isSelected)
         // Up and down is the page's: it scrolls, in the same month.
         day(app, "2026-11-15").tap()
         XCTAssertTrue(app.buttons["Day plan 01"].waitForExistence(timeout: 2))
-        let before = day(app, "2026-11-15").frame.minY
-        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 201, dy: 430))
+        let picked = day(app, "2026-11-15")
+        let before = picked.frame.minY
+        let from = picked.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         from.press(forDuration: 0.02, thenDragTo: from.withOffset(CGVector(dx: 6, dy: -200)))
-        sleep(1)
-        XCTAssertLessThan(day(app, "2026-11-15").frame.minY, before - 80)
-        XCTAssertTrue(day(app, "2026-11-15").isSelected)
+        XCTAssertTrue(picked.waitUntil(NSPredicate { element, _ in
+            guard let element = element as? XCUIElement else { return false }
+            return element.frame.minY < before - 80
+        }))
+        XCTAssertTrue(picked.isSelected)
     }
 
     func testTheMonthPanelReachesTheMonthsAhead() {
         let app = launch()
         app.descendants(matching: .any)["calendar-title"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["month-panel"].waitForExistence(timeout: 3))
-        sleep(1)
         app.buttons["Next year"].tap()
         XCTAssertEqual(app.staticTexts["month-panel-year"].label, "2027")
         app.buttons["December 2027"].tap()
@@ -190,7 +189,6 @@ final class CalendarUITests: XCTestCase {
         // This month, from the panel, picks today.
         app.descendants(matching: .any)["calendar-title"].firstMatch.tap()
         XCTAssertTrue(app.buttons["This month"].waitForExistence(timeout: 3))
-        sleep(1)
         app.buttons["This month"].tap()
         expectMonth(app, "November 2026")
         XCTAssertTrue(day(app, "2026-11-24").isSelected)

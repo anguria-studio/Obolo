@@ -21,6 +21,8 @@ struct DataPane: View {
     @State private var showCloudAccountConfirmation = false
     @State private var presentedReview: FirstSyncReview?
     @State private var pendingCloudConflict: SyncConflict?
+    /// A conflict whose iCloud rate needs the currency it was typed in.
+    @State private var quotingConflict: SyncConflict?
     @State private var cloudSyncActionInProgress = false
 
     var body: some View {
@@ -57,19 +59,48 @@ struct DataPane: View {
                 presentedReview = model.firstSyncReview
             }
         }
+        // A newer edit of what is under review: the review starts again, with it.
+        .onChange(of: model.cloudSyncStatus.conflicts) { _, conflicts in
+            func current(_ shown: SyncConflict) -> SyncConflict? { conflicts.first { $0.recordID == shown.recordID } }
+            if let shown = pendingCloudConflict, current(shown) != shown {
+                pendingCloudConflict = current(shown)
+            }
+            if let shown = quotingConflict, current(shown) != shown {
+                quotingConflict = nil
+                pendingCloudConflict = current(shown)
+            }
+        }
+        .sheet(item: $quotingConflict) { conflict in
+            QuoteCurrencySheet(
+                conflict: conflict,
+                familiar: model.document.familiarCurrencies,
+                all: model.document.currencyChoices,
+                document: SyncedDocument(document: model.document)
+            ) {
+                quotingConflict = nil
+            } use: { kept in
+                quotingConflict = nil
+                Task {
+                    // The rates changed what it does meanwhile: the user looks again.
+                    guard !(await model.resolveCloudSyncConflict(conflict, choice: .remote, keeping: kept)) else { return }
+                    quotingConflict = model.cloudSyncStatus.conflicts.first { $0.recordID == conflict.recordID }
+                }
+            }
+        }
         .sheet(item: $presentedReview) { review in
             FirstSyncReviewSheet(
                 review: review,
+                pairedResult: model.pairedFirstSyncResult(for: review),
                 isCurrent: model.firstSyncReview?.id == review.id,
                 errorMessage: model.cloudSyncRemoteChangesError,
                 isChecking: cloudSyncActionInProgress
             ) {
                 presentedReview = nil
                 disableCloudSync()
-            } confirm: {
+            } confirm: { useICloudMatches in
                 cloudSyncActionInProgress = true
                 Task {
-                    await model.confirmFirstSync(review)
+                    await model.confirmFirstSync(review, useICloudMatches: useICloudMatches)
                     cloudSyncActionInProgress = false
                 }
             } refresh: {
@@ -86,11 +117,23 @@ struct DataPane: View {
             titleVisibility: .visible
         ) {
             Button("Keep This Mac") { resolvePendingConflict(.local) }
-            Button("Use iCloud") { resolvePendingConflict(.remote) }
+            if let conflict = pendingCloudConflict, conflict.needsQuoteCurrency {
+                // Kept only in the currency it was typed in, which only the user knows.
+                Button("Use iCloud…") {
+                    pendingCloudConflict = nil
+                    quotingConflict = conflict
+                }
+            } else {
+                Button("Use iCloud") { resolvePendingConflict(.remote) }
+            }
             Button("Cancel", role: .cancel) { pendingCloudConflict = nil }
         } message: {
             if let conflict = pendingCloudConflict {
-                Text("This Mac: \(syncRecordSummary(conflict.local))\n\niCloud: \(syncRecordSummary(conflict.remote))")
+                if conflict.needsQuoteCurrency {
+                    Text("This Mac: \(syncRecordSummary(conflict.local))\n\niCloud: \(syncRecordSummary(conflict.remote))\n\nThe iCloud rate came from an older Obolo without its currency. To use it, pick the currency it was typed in.")
+                } else {
+                    Text("This Mac: \(syncRecordSummary(conflict.local))\n\niCloud: \(syncRecordSummary(conflict.remote))")
+                }
             }
         }
     }
@@ -361,7 +404,7 @@ struct DataPane: View {
         guard let conflict = pendingCloudConflict else { return }
         pendingCloudConflict = nil
         Task {
-            await model.resolveCloudSyncConflict(conflict.recordID, choice: choice)
+            await model.resolveCloudSyncConflict(conflict, choice: choice)
         }
     }
 

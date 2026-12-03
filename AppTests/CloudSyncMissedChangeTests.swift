@@ -10,6 +10,12 @@ struct CloudSyncMissedChangeTests {
     private static let before = Date(timeIntervalSince1970: 1_700_000_000)
     private static let later = Date(timeIntervalSince1970: 1_700_000_600)
 
+    private actor AccountStatus {
+        private(set) var value = CKAccountStatus.noAccount
+
+        func signIn() { value = .available }
+    }
+
     private func synced(_ name: String, id: UUID = UUID()) -> SyncedSubscription {
         SyncedSubscription(Subscription(
             id: id, name: name, categoryID: Category.fallbackID, price: 5, currency: "EUR", cycle: .monthly, createdAt: Self.before
@@ -30,10 +36,9 @@ struct CloudSyncMissedChangeTests {
         )
     }
 
-    /// As a newer Obolo would write it: this one can't read it.
-    private func newer(_ value: SyncedSubscription) throws -> CKRecord {
+    private func damaged(_ value: SyncedSubscription) throws -> CKRecord {
         let record = try record(value)
-        record[CloudKitRecordCodec.payloadKey] = Data("{\"fromTheFuture\":true}".utf8)
+        record[CloudKitRecordCodec.payloadKey] = Data("{\"subscription\":".utf8)
         return record
     }
 
@@ -63,6 +68,65 @@ struct CloudSyncMissedChangeTests {
         #expect(stampedAfter && state.lastSuccessfulSyncAt == Self.later)
     }
 
+    @Test("An upload rejection survives a restart and an unrelated successful send")
+    func rejectedUpload() throws {
+        var state = merged()
+        let failed = SyncChange.save(.subscription(synced("Retry me")))
+        let saved = SyncChange.save(.subscription(synced("Saved")))
+        state.enqueue(SyncChangeSet(changes: [failed, saved]))
+        let failedID = CloudKitRecordCodec.recordID(for: failed.recordID)
+        state.noteRecordSend(failedID, error: CKError(.quotaExceeded))
+        state.acknowledgeSentChange(saved, systemFields: nil)
+        state = try reloaded(state)
+        #expect(state.changesToSend == [failed])
+        #expect(state.phase == .failed && state.phaseMessage?.contains("storage is full") == true)
+        let stampedWhileRejected = state.recordSuccessfulSync(at: Self.later)
+        #expect(!stampedWhileRejected && state.lastSuccessfulSyncAt == Self.before)
+
+        state.noteRecordSend(failedID, error: CKError(.networkUnavailable))
+        #expect(state.phase == .syncing)
+        let stampedWhileRetrying = state.recordSuccessfulSync(at: Self.later)
+        #expect(!stampedWhileRetrying)
+        state.acknowledgeSentChange(failed, systemFields: nil)
+        let stampedAfterRetry = state.recordSuccessfulSync(at: Self.later)
+        #expect(stampedAfterRetry && state.phase == .current)
+    }
+
+    @Test("A failed zone upload prevents a successful cycle until it recovers")
+    func rejectedZoneUpload() throws {
+        var state = merged()
+        state.zoneSendError = CloudSyncStateFile.SendFailure(CKError(.quotaExceeded))
+        state = try reloaded(state)
+        #expect(state.phase == .failed)
+        let stampedWhileRejected = state.recordSuccessfulSync(at: Self.later)
+        #expect(!stampedWhileRejected)
+        state.zoneSendError = nil
+        let stampedAfterRetry = state.recordSuccessfulSync(at: Self.later)
+        #expect(stampedAfterRetry)
+    }
+
+    @Test("An upload error clears when an applied merge no longer needs that upload")
+    func canceledRejectedUpload() throws {
+        var state = merged()
+        let value = synced("A plan already in iCloud")
+        let change = SyncChange.save(.subscription(value))
+        state.enqueue(SyncChangeSet(changes: [change]))
+        state.noteRecordSend(CloudKitRecordCodec.recordID(for: change.recordID), error: CKError(.quotaExceeded))
+
+        _ = try state.ingest(saved: [try record(value)], deleted: [])
+        let remote = try #require(state.pendingRemoteDocument)
+        let local = state.baseDocument.applying(SyncChangeSet(changes: [change]))
+        let result = try SyncMerge.merge(
+            base: state.baseDocument, local: local, remote: remote, today: Self.later, calendar: .current
+        )
+        state.finishRemoteMerge(with: result, localDocument: result.document, iconFingerprints: [:])
+        #expect(state.pendingChanges.isEmpty && state.phase == .current)
+        state.noteRecordSend(CloudKitRecordCodec.recordID(for: change.recordID), error: CKError(.quotaExceeded))
+        #expect(state.phase == .current)
+        let stamped = state.recordSuccessfulSync(at: Self.later)
+        #expect(stamped)
+    }
+
     @Test("A zone that is yet to be made is no failure")
     func freshZone() {
         var state = merged()
@@ -89,9 +153,9 @@ struct CloudSyncMissedChangeTests {
     @Test("A record that doesn't decode waits, with the token, and blocks nothing else of its batch")
     func unread() throws {
         var state = merged()
-        let future = synced("From the future"), plain = synced("Plain"), gone = synced("Gone")
+        let unreadable = synced("Unreadable"), plain = synced("Plain"), gone = synced("Gone")
         let kept = try state.ingest(
-            saved: [try newer(future), try record(plain)], deleted: [CloudKitRecordCodec.recordID(for: .subscription(gone.id))]
+            saved: [try damaged(unreadable), try record(plain)], deleted: [CloudKitRecordCodec.recordID(for: .subscription(gone.id))]
         )
         #expect(kept)
         #expect(state.fetchedSubscriptionChanges.map(\.recordID).contains(.subscription(plain.id)))
@@ -101,7 +165,7 @@ struct CloudSyncMissedChangeTests {
         // Merged, the others are in; this one still isn't.
         state.pendingRemoteDocument = nil
         state.pendingRemoteRecordIDs = nil
-        #expect(state.phase != .current)
+        #expect(state.phase == .failed && state.phaseMessage == CloudSyncStateFile.damagedRecordMessage)
         let stamped = state.recordSuccessfulSync(at: Self.later)
         #expect(!stamped)
     }
@@ -109,7 +173,7 @@ struct CloudSyncMissedChangeTests {
     @Test("Alone in its batch, it is kept all the same")
     func unreadAlone() throws {
         var state = merged()
-        let kept = try state.ingest(saved: [try newer(synced("From the future"))], deleted: [])
+        let kept = try state.ingest(saved: [try damaged(synced("Unreadable"))], deleted: [])
         #expect(kept && state.hasUnreadRecords)
         #expect(!state.hasUnappliedRemoteChanges)
     }
@@ -117,10 +181,10 @@ struct CloudSyncMissedChangeTests {
     @Test("After an update it is read, and staged like any other")
     func readAgain() throws {
         var state = merged()
-        let value = synced("From the future")
+        let value = synced("Unreadable")
         let readable = try record(value)
         let payload = try #require(readable[CloudKitRecordCodec.payloadKey] as? Data)
-        _ = try state.ingest(saved: [try newer(value)], deleted: [])
+        _ = try state.ingest(saved: [try damaged(value)], deleted: [])
         // Still unreadable: it stays.
         let none = state.readUnreadRecords()
         #expect(!none && state.hasUnreadRecords)
@@ -138,20 +202,113 @@ struct CloudSyncMissedChangeTests {
     func superseded() throws {
         let value = synced("One")
         var state = merged()
-        _ = try state.ingest(saved: [try newer(value)], deleted: [])
+        _ = try state.ingest(saved: [try damaged(value)], deleted: [])
         _ = try state.ingest(saved: [try record(value)], deleted: [])
         #expect(!state.hasUnreadRecords)
-        _ = try state.ingest(saved: [try newer(value)], deleted: [])
+        _ = try state.ingest(saved: [try damaged(value)], deleted: [])
         #expect(state.hasUnreadRecords)
         _ = try state.ingest(saved: [], deleted: [CloudKitRecordCodec.recordID(for: .subscription(value.id))])
         #expect(!state.hasUnreadRecords)
     }
 
-    @Test("Before the first merge it still stops the fetch: a review must be whole")
+    @Test("A damaged record does not hold a first sync, and neither a save nor a deletion replaces it")
     func unreadFirst() throws {
         var state = CloudSyncStateFile(baseDocument: SyncedDocument(document: .initial()))
-        #expect(throws: (any Error).self) { _ = try state.ingest(saved: [try newer(synced("One"))], deleted: []) }
+        let unreadable = synced("Unreadable"), plain = synced("Plain")
+        let damaged = try damaged(unreadable)
+        _ = try state.ingest(saved: [try record(unreadable)], deleted: [])
+        let kept = try state.ingest(saved: [damaged, try record(plain)], deleted: [])
+        #expect(kept && state.hasUnreadRecords)
+        #expect(state.pendingRemoteDocument?.subscriptions == [plain])
+        state.initialFetchCompleted = true
+        #expect(state.canReplayRemoteChanges)
+
+        let remote = try #require(state.pendingRemoteDocument)
+        var local = state.baseDocument
+        local.subscriptions = [unreadable]
+        let merge = try SyncMerge.merge(base: state.baseDocument, local: local, remote: remote, today: Self.later, calendar: .current)
+        state.finishRemoteMerge(with: merge, localDocument: merge.document, iconFingerprints: [:])
+        state.initialMergeCompleted = true
+        state.zoneCreated = true
+        #expect(merge.document.subscriptions.contains(unreadable))
+        let save = SyncChange.save(.subscription(unreadable))
+        #expect(state.pendingChanges.contains(save))
+        #expect(!state.changesToSend.contains(save))
+
+        let delete = SyncChange.delete(.subscription(unreadable.id))
+        let other = SyncChange.save(.subscription(synced("Another plan")))
+        state.enqueue(SyncChangeSet(changes: [delete, other]))
+        #expect(state.changesToSend == [other])
+    }
+
+    @Test("An unreadable category does not upload inferred edits to its subscriptions")
+    func unreadableCategory() throws {
+        var state = merged()
+        let category = Category(id: UUID(), name: "Cinema", tint: .gray, sortOrder: 0)
+        var film = synced("Film")
+        film.categoryID = category.id
+        let categoryRecord = try CloudKitRecordCodec.makeRecord(
+            for: .category(category), systemFields: nil, iconsDirectory: FileManager.default.temporaryDirectory
+        )
+        categoryRecord[CloudKitRecordCodec.payloadKey] = nil
+        _ = try state.ingest(saved: [categoryRecord, try record(film)], deleted: [])
+        let remote = try #require(state.pendingRemoteDocument)
+        let merged = try SyncMerge.merge(
+            base: state.baseDocument, local: state.baseDocument, remote: remote, today: Self.later, calendar: .current
+        )
+        state.finishRemoteMerge(with: merged, localDocument: merged.document, iconFingerprints: [:])
+        #expect(state.pendingChanges.contains { $0.recordID == .subscription(film.id) })
+        #expect(!state.changesToSend.contains { $0.recordID == .subscription(film.id) })
+    }
+
+    @Test("A torn preferences record defers legacy rates until readable settings are redelivered")
+    func unreadablePreferences() throws {
+        var base = merged().baseDocument
+        base.schemaVersion = 1
+        var state = CloudSyncStateFile(baseDocument: base)
+        var otherPreferences = base.preferences
+        otherPreferences.baseCurrency = "USD"
+        let value = SyncRecord.preferences(SyncedPreferencesRecord(schemaVersion: 1, preferences: otherPreferences))
+        let icons = FileManager.default.temporaryDirectory
+        let settings = try CloudKitRecordCodec.makeRecord(for: value, systemFields: nil, iconsDirectory: icons)
+        let torn = CKRecord(recordType: settings.recordType, recordID: settings.recordID)
+        let rate = try CloudKitRecordCodec.makeRecord(
+            for: .manualRate(currency: "GBP", rate: SyncedManualRate(value: 0.8, updatedAt: Self.before)),
+            systemFields: nil, iconsDirectory: icons
+        )
+        _ = try state.ingest(saved: [torn, rate], deleted: [])
+        state.initialFetchCompleted = true
+        state = try reloaded(state)
+        #expect(state.phaseMessage == CloudSyncStateFile.damagedPreferencesMessage)
+        #expect(!state.canReplayRemoteChanges && !state.canSendRecords)
+        #expect(state.pendingRemoteDocument?.manualRates["GBP"]?.base == nil)
+
+        _ = try state.ingest(saved: [settings], deleted: [])
+        #expect(!state.hasUnreadRecords && state.canReplayRemoteChanges)
+        let remote = try #require(state.pendingRemoteDocument)
+        let result = try SyncMerge.merge(base: base, local: base, remote: remote, today: Self.later, calendar: .current)
+        #expect(result.document.preferences.baseCurrency == "USD")
+        #expect(result.document.manualRates["GBP"]?.base == "USD")
+    }
+
+    @Test("The preferences schema identifies a library that needs a newer build")
+    func newerSchema() throws {
+        var state = CloudSyncStateFile(baseDocument: SyncedDocument(document: .initial()))
+        let value = SyncRecord.preferences(SyncedPreferencesRecord(
+            schemaVersion: SyncedDocument.currentSchemaVersion + 1,
+            preferences: state.baseDocument.preferences
+        ))
+        let cloud = try CloudKitRecordCodec.makeRecord(
+            for: value, systemFields: nil, iconsDirectory: FileManager.default.temporaryDirectory
+        )
+        #expect(throws: CloudKitRecordCodec.CodecError.newerSchema) { _ = try state.ingest(saved: [cloud], deleted: []) }
         #expect(!state.acceptsToken(firstFetchFailed: true))
+
+        state = merged()
+        _ = try state.ingest(saved: [cloud, try record(synced("Plain"))], deleted: [])
+        state = try reloaded(state)
+        #expect(state.hasUnreadRecords && !state.canReplayRemoteChanges && !state.canSendRecords)
+        #expect(state.phaseMessage == CloudSyncStateFile.unreadMessage)
     }
 
     @Test("A logo that can't be read loses the logo, not its record")
@@ -229,6 +386,43 @@ struct CloudSyncMissedChangeTests {
         #expect(order.isEmpty)
     }
 
+    @Test("An enabled session resumes on account sign-in and still honors saved approval", .timeLimit(.minutes(1)))
+    @MainActor
+    func signInResumesSession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CloudSyncStateStore(url: directory.appending(path: "cloud-sync.json"))
+        var saved = merged()
+        saved.accountNeedsApproval = true
+        try store.save(saved)
+
+        let account = AccountStatus()
+        let center = NotificationCenter()
+        let service = CloudKitSyncService(
+            stateStore: store, iconsDirectory: directory, logos: LogoStore(directory: directory),
+            accountStatus: { await account.value }, notificationCenter: center
+        )
+        let reports = AsyncStream<CloudSyncSnapshot>.makeStream()
+        var statuses = reports.stream.makeAsyncIterator()
+        await service.start(localDocument: saved.baseDocument) { _, _, _ in
+            Issue.record("An account requiring approval must not apply changes")
+            return nil
+        } reportStatus: { report in
+            reports.continuation.yield(report)
+        }
+        #expect(await statuses.next()?.phase == .preparing)
+        let signedOut = try #require(await statuses.next())
+        #expect(signedOut.phase == .paused && !signedOut.requiresAccountApproval)
+
+        await account.signIn()
+        center.post(name: .CKAccountChanged, object: nil)
+        let signedIn = try #require(await statuses.next())
+        #expect(signedIn.phase == .paused && signedIn.requiresAccountApproval)
+        await service.stop()
+        #expect(await statuses.next() == .disabled)
+        reports.continuation.finish()
+    }
+
     // MARK: Looking again
 
     @Test("One fetch at a time when the app comes forward: after the first merge, at most once a minute")
@@ -243,6 +437,27 @@ struct CloudSyncMissedChangeTests {
         #expect(CloudSyncActiveFetch.isDue(merged(), last: Self.later.addingTimeInterval(-60), now: Self.later))
         // A clock that was set back doesn't stop it.
         #expect(CloudSyncActiveFetch.isDue(merged(), last: Self.later.addingTimeInterval(3_600), now: Self.later))
+    }
+
+    @Test("Only a successful activation fetch spends the allowance")
+    func activationAllowance() throws {
+        var activity = CloudSyncActiveFetch()
+        let state = merged()
+        let started = activity.begin(state, at: Self.before)
+        let first = try #require(started)
+        let overlap = activity.begin(state, at: Self.before)
+        #expect(overlap == nil)
+        activity.finish(first)
+
+        let restarted = activity.begin(state, at: Self.before)
+        let retry = try #require(restarted)
+        activity.finish(first, successfulAt: Self.before)
+        let stillInFlight = activity.begin(state, at: Self.later)
+        #expect(stillInFlight == nil)
+        activity.finish(retry, successfulAt: Self.later)
+        let tooEarly = activity.begin(state, at: Self.later + 59)
+        let due = activity.begin(state, at: Self.later + 60)
+        #expect(tooEarly == nil && due != nil)
     }
 
     @Test("A state file from before loads, and is what it was")

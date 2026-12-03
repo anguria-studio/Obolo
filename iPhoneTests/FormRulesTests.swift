@@ -250,27 +250,26 @@ struct FormRulesTests {
 
     // MARK: What is missing
 
-    @Test("A rate is asked for only where there is none, and is read above zero")
+    @Test("A provisional conversion uses the base it was entered in")
     func rate() {
         var table = RateTable(base: "EUR")
         table.setRate(2, for: "USD", updatedAt: .distantPast)
         var rate = FormRate()
-        #expect(!rate.isAsked("EUR", rates: table) && !rate.isAsked("usd", rates: table) && rate.isAsked("CHF", rates: table))
-        #expect(rate.isEmpty && rate.value("CHF") == nil)
-        rate["chf"] = " 1,05 "
-        #expect(rate.value("CHF") == Decimal(string: "1.05") && !rate.isEmpty)
+        #expect(!table.canSetProvisionalRate(for: "EUR") && !table.canSetProvisionalRate(for: "usd"))
+        #expect(table.canSetProvisionalRate(for: "CHF") && rate.isEmpty)
+        rate["chf", "EUR"] = " 1,05 "
+        #expect(rate.value("CHF", base: "EUR") == Decimal(string: "1.05") && !rate.isEmpty)
         #expect(rate.applied(to: table, currency: "CHF").rate(for: "CHF") == Decimal(string: "1.05"))
-        // Edit keeps its row marked while it is one of these.
+        #expect(rate.value("CHF", base: "GBP") == nil)
+        #expect(rate.value("GBP", base: "EUR") == nil)
         for text in ["", "0", ",", "0,", "0,0", "0,00", "abc", "1.2.3", "-1", "1 2"] {
-            rate["CHF"] = text
-            #expect(rate.value("CHF") == nil && rate.applied(to: table, currency: "CHF") == table)
+            rate["CHF", "EUR"] = text
+            #expect(rate.value("CHF", base: "EUR") == nil && rate.applied(to: table, currency: "CHF") == table)
         }
-        // Each currency has its own.
-        rate["CHF"] = "1.1"
-        #expect(rate["GBP"].isEmpty && rate.value("GBP") == nil)
-        // One that arrives hides an empty row, and keeps a typed one.
-        table.applyAutomatic(["CHF": 1, "GBP": 1], asOf: .distantPast)
-        #expect(rate.isAsked("CHF", rates: table) && !rate.isAsked("GBP", rates: table))
+        rate["CHF", "EUR"] = "1.1"
+        table.applyAutomatic(["CHF": 1], asOf: .distantPast)
+        #expect(!table.canSetProvisionalRate(for: "CHF"))
+        #expect(rate.applied(to: table, currency: "CHF") == table)
     }
 
     @Test("A date is missing from what is billed, unless it is a trial with an end")

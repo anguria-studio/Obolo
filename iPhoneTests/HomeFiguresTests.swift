@@ -179,9 +179,9 @@ struct HomeFiguresTests {
         #expect(MonthsYear.years(ledger: Self.ledger) == 2025...2027)
     }
 
-    @Test("The same months carry the diamond as on the Mac, whichever year is shown")
+    @Test("Months uses the Mac’s plotted average and peak marks, whichever year is shown")
     func peaks() {
-        // A charge every other year, so that a month outside the Mac's window has one too.
+        // A yearly charge leaves peaks outside the Mac’s window as well.
         let document = StoreDocument(
             subscriptions: [
                 Self.subscription("Plan", "20.00", anchor: Self.day(2023, 1, 5), category: "AI tools"),
@@ -191,7 +191,10 @@ struct HomeFiguresTests {
         )
         let ledger = Ledger(document: document, today: Self.today, calendar: Self.calendar)
         let mac = ledger.plottedMonths
-        let phone = MonthsYear.years(ledger: ledger).flatMap { MonthsYear(ledger: ledger, year: $0).columns }
+        let years = MonthsYear.years(ledger: ledger).map { MonthsYear(ledger: ledger, year: $0) }
+        #expect(mac.average != ledger.monthlyTotal)
+        #expect(years.allSatisfy { $0.average == mac.average })
+        let phone = years.flatMap(\.columns)
         for bucket in mac.timeline.buckets {
             guard let column = phone.first(where: { $0.start == bucket.start }) else { continue }
             #expect(column.isPeak == mac.isPeak(bucket), "\(bucket.start)")

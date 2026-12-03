@@ -73,7 +73,7 @@ struct SyncedDocumentTests {
             baseCurrency: "EUR",
             defaultReminderLeadDays: 3
         ))
-        #expect(decoded.manualRates["USD"] == SyncedManualRate(value: 0.91, updatedAt: manualDate))
+        #expect(decoded.manualRates["USD"] == SyncedManualRate(value: 0.91, updatedAt: manualDate, base: "EUR"))
         #expect(decoded.subscriptions.count == 1)
         #expect(decoded.subscriptions[0].subscription == subscription)
         #expect(decoded.subscriptions[0].icon == .image(iconName))

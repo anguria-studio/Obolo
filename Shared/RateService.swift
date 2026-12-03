@@ -95,15 +95,73 @@ actor RateService {
     }
 }
 
-/// The one thing `AppModel` asks the network for on its own: today's reference rates.
-///
-/// A protocol for the same reason as the two above, plus one more — the queueing in
-/// `refreshRates(force:)` is real behaviour with a real bug history, and the only way to
-/// prove "a forced refresh is never swallowed by the one already in the air" is to count
-/// the requests. A test cannot count requests it has to make to the ECB.
+/// A rate source that can be replaced in tests and previews.
 protocol RateFetching: Sendable {
     /// The published day and the rates to multiply by, for the codes that came back.
     func fetch(base: String, symbols: [String]) async throws -> (asOf: Date, ratesToBase: [String: Decimal])
 }
 
 extension RateService: RateFetching {}
+
+/// Coalesces simultaneous refresh requests while letting forced or changed requests run
+/// again with the latest document. Each caller waits for the queue to finish.
+@MainActor
+final class RateRefreshQueue {
+    struct Request: Equatable {
+        let base: String
+        let symbols: [String]
+
+        init(document: StoreDocument) {
+            base = document.settings.baseCurrency
+            symbols = document.rates.currenciesNeedingRates(in: document)
+        }
+    }
+
+    private var task: Task<Void, Never>?
+    private var inFlight: Request?
+    private var queuedForce: Bool?
+
+    func refresh(
+        force: Bool,
+        request: @escaping @MainActor () -> Request,
+        perform: @escaping @MainActor (Request, Bool) async -> Void
+    ) async {
+        if let task {
+            if force || request() != inFlight { queuedForce = (queuedForce ?? false) || force }
+            await task.value
+            return
+        }
+
+        inFlight = request()
+        let task = Task {
+            var force = force
+            repeat {
+                let current = request()
+                inFlight = current
+                let forceThisPass = force || (queuedForce ?? false)
+                queuedForce = nil
+                await perform(current, forceThisPass)
+                force = false
+            } while queuedForce != nil
+            inFlight = nil
+            self.task = nil
+        }
+        self.task = task
+        await task.value
+    }
+}
+
+extension StoreDocument {
+    func baseCurrencyChangeMessage(to currency: String) -> String {
+        var message = "Changing the base currency clears downloaded and provisional rates."
+        if settings.autoUpdateRates {
+            message += " Obolo checks for new reference rates when it needs them."
+        } else {
+            message += " Automatic updates are off. You can enter rates in Settings."
+        }
+        if rates.typedRatesWait(rebasingTo: currency) {
+            message += " Pinned rates are kept and count again once Obolo has the rates needed to convert them."
+        }
+        return message + " Prices without a rate stay out of your totals."
+    }
+}
