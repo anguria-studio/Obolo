@@ -218,7 +218,7 @@ private actor RecordingSyncService: CloudSyncService {
         saved.append(snapshot)
     }
 
-    func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice) {
+    func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice, quotedIn: String?) {
         resolvedIDs.append(recordID)
         resolvedChoices.append(choice)
     }
