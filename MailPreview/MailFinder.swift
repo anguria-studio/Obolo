@@ -346,6 +346,21 @@ final class MailFinder {
             MailScan.Scope(label: "\(month.start.formatted(.dateTime.month(.wide).year())) in \(box.label)", logName: "appleMail")
         }
         let located = AppleMailIndex()
+        let boxes = mailboxes
+        var listOlder: (@MainActor (String, DateInterval, String?) async throws -> MailScan.Page)?
+        if !boxes.isEmpty {
+            listOlder = { sender, period, token in
+                let boxIndex = token.flatMap(Int.init) ?? 0
+                guard boxes.indices.contains(boxIndex) else { return MailScan.Page(ids: [], nextToken: nil) }
+                let box = boxes[boxIndex]
+                let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
+                let rows = try await reader.fetch(["senderHeaders", id] + bounds + [String(box.handle), sender], as: [MailHeader].self)
+                let entries = AppleMailListing.diveEntries(rows, mailbox: box, fetched: Date())
+                for entry in entries where located.entries[entry.header.id] == nil { located.entries[entry.header.id] = entry }
+                let next = boxIndex + 1 < boxes.count ? String(boxIndex + 1) : nil
+                return MailScan.Page(ids: entries.map(\.header.id), headers: entries.map(\.header), nextToken: next, examined: rows.count)
+            }
+        }
         let source = MailScan.Source(
             list: { index, _ in
                 let (period, box) = searches[index]
@@ -384,7 +399,8 @@ final class MailFinder {
             isMessageLevel: { _ in true },
             ownerAddress: account?.address,
             ownerName: account?.fullName,
-            extractionStats: { MailExtraction.stats }
+            extractionStats: { MailExtraction.stats },
+            listOlder: listOlder
         )
         let scan = MailScan(scopes: scopes, asOf: window.end)
         attach(scan)

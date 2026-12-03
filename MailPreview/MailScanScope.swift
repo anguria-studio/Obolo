@@ -96,11 +96,22 @@ enum AppleMailListing {
         rows.compactMap { row in
             let sender = row.sender ?? ""
             guard row.isBilling || MerchantResolver.channel(forSender: sender) != .direct else { return nil }
-            let identity = row.identity.trimmingCharacters(in: .whitespacesAndNewlines)
-            let id = identity.isEmpty ? "local-\(mailbox.handle)-\(row.id)" : identity
-            let header = MailTriage.Header(id: id, sender: sender, subject: row.subject,
-                                           date: fetched.addingTimeInterval(-row.age), snippet: "")
-            return Entry(header: header, localID: row.id, mailbox: mailbox)
+            return makeEntry(row, mailbox: mailbox, fetched: fetched)
         }
+    }
+
+    /// Every header returned by a sender-filtered older-mail dive (no billing-subject gate;
+    /// `MailScan.dive` keeps only messages that cluster with the known subscription series).
+    static func diveEntries(_ rows: [MailHeader], mailbox: ScanMailbox, fetched: Date) -> [Entry] {
+        rows.map { makeEntry($0, mailbox: mailbox, fetched: fetched) }
+    }
+
+    private static func makeEntry(_ row: MailHeader, mailbox: ScanMailbox, fetched: Date) -> Entry {
+        let sender = row.sender ?? ""
+        let identity = row.identity.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = identity.isEmpty ? "local-\(mailbox.handle)-\(row.id)" : identity
+        let header = MailTriage.Header(id: id, sender: sender, subject: row.subject,
+                                       date: fetched.addingTimeInterval(-row.age), snippet: "")
+        return Entry(header: header, localID: row.id, mailbox: mailbox)
     }
 }

@@ -73,6 +73,36 @@ on scanHeaders(boxRef, startDate, endDate)
     error "Mailbox changed during discovery" number -27010
 end scanHeaders
 
+on scanSenderHeaders(boxRef, startDate, endDate, senderFilter)
+    tell application id "com.apple.mail"
+        repeat 2 times
+            set msgIDs to id of (messages of boxRef whose date received ≥ startDate and date received < endDate and sender contains senderFilter)
+            if (count msgIDs) = 0 then return {}
+            set subjects to subject of (messages of boxRef whose date received ≥ startDate and date received < endDate and sender contains senderFilter)
+            set receivedDates to date received of (messages of boxRef whose date received ≥ startDate and date received < endDate and sender contains senderFilter)
+            set identities to message id of (messages of boxRef whose date received ≥ startDate and date received < endDate and sender contains senderFilter)
+            set senders to sender of (messages of boxRef whose date received ≥ startDate and date received < endDate and sender contains senderFilter)
+            set finalIDs to id of (messages of boxRef whose date received ≥ startDate and date received < endDate and sender contains senderFilter)
+            set n to count msgIDs
+            if msgIDs = finalIDs and (count subjects) = n and (count receivedDates) = n and (count identities) = n and (count senders) = n then
+                set rows to {}
+                set nowDate to current date
+                repeat with i from 1 to n
+                    set identity to item i of identities
+                    if identity is missing value then set identity to ""
+                    set title to item i of subjects
+                    if title is missing value then set title to ""
+                    set fromHeader to item i of senders
+                    if fromHeader is missing value then set fromHeader to ""
+                    set end of rows to {|id|:(item i of msgIDs as text), |identity|:(identity as text), |subject|:(title as text), |sender|:(fromHeader as text), |age|:(nowDate - (item i of receivedDates))}
+                end repeat
+                return rows
+            end if
+        end repeat
+    end tell
+    error "Mailbox changed during discovery" number -27010
+end scanSenderHeaders
+
 on readmail(argv)
     try
         set operation to item 1 of argv
@@ -111,6 +141,12 @@ on readmail(argv)
                     set dateFrom to (current application's NSDate's dateWithTimeIntervalSince1970:(item 3 of argv as real)) as date
                     set dateUntil to (current application's NSDate's dateWithTimeIntervalSince1970:(item 4 of argv as real)) as date
                     set resultRows to my scanHeaders(boxRef, dateFrom, dateUntil)
+                else if operation is "senderHeaders" then
+                    set boxRef to my catalogMailbox(accountID, item 5 of argv)
+                    set dateFrom to (current application's NSDate's dateWithTimeIntervalSince1970:(item 3 of argv as real)) as date
+                    set dateUntil to (current application's NSDate's dateWithTimeIntervalSince1970:(item 4 of argv as real)) as date
+                    set senderFilter to item 6 of argv as text
+                    set resultRows to my scanSenderHeaders(boxRef, dateFrom, dateUntil, senderFilter)
                 else if operation is "message" then
                     set boxRef to my catalogMailbox(accountID, item 4 of argv)
                     set msgID to item 3 of argv as integer

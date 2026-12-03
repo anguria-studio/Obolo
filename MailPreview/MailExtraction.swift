@@ -215,6 +215,18 @@ enum MailExtraction {
             }
             count(.parser)
             return []
+        case .appStore:
+            let receipts = AppleReceipt.parse(message, date: date)
+            if !receipts.isEmpty {
+                count(.parser)
+                return receipts.map { evidence(from: $0, message: message, messageID: messageID) }
+            }
+            if AppleReceipt.isExcludedSubject(message.subject) {
+                count(.parser)
+                return []
+            }
+            let document = Document(message, date: date, messageID: messageID, channel: channel)
+            return try await extract(document).evidence
         default:
             let document = Document(message, date: date, messageID: messageID, channel: channel)
             return try await extract(document).evidence
@@ -408,7 +420,7 @@ enum MailExtraction {
                                          template: MailEvidence) async throws -> [MailEvidence] {
         try Task.checkCancellation()
         let channel = MerchantResolver.channel(forSender: message.sender)
-        if channel == .payPal || channel == .googlePlay {
+        if channel == .payPal || channel == .googlePlay || channel == .appStore {
             return try await evidence(in: message, date: date, messageID: messageID)
         }
         let document = Document(message, date: date, messageID: messageID, channel: channel)
@@ -514,6 +526,22 @@ enum MailExtraction {
     }
 
     // MARK: - Intermediary parsers
+
+    static func evidence(from receipt: AppleReceipt, message: BillingMessage, messageID: String) -> MailEvidence {
+        let kind: MailEvidence.Kind = switch receipt.kind {
+        case .payment: .charge
+        case .renewalReminder: .upcomingCharge
+        case .started: .started
+        case .cancelled: .cancelled
+        case .billingProblem: .paymentFailed
+        }
+        let merchant = MerchantResolver.identity(named: receipt.merchant, sender: message.sender)
+        return MailEvidence(messageID: messageID, date: receipt.date, channel: .appStore, merchant: merchant,
+                            product: receipt.plan, kind: kind, amount: receipt.amount, currency: receipt.currency,
+                            statedCycle: receipt.cycle, nextChargeDate: receipt.renewalDate,
+                            accessEnds: receipt.accessEndDate, reference: receipt.orderID,
+                            excerpt: receipt.excerpt, subject: message.subject, sender: message.sender)
+    }
 
     static func evidence(from receipt: PayPalReceipt, message: BillingMessage, messageID: String) -> MailEvidence {
         let kind: MailEvidence.Kind = switch receipt.kind {

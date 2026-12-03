@@ -182,9 +182,11 @@ struct MailHeader: Decodable, Identifiable {
     var isBilling: Bool { Self.isBillingSubject(subject) }
 
     static func isBillingSubject(_ subject: String) -> Bool {
-        let terms = #"(?i)\b(subscription|renew|receipt|invoice|billing|membership|trial|payment|abbonament|rinnov|ricevut|fattur|pagament|abonnement|renouvel|factur|reçu|prélèvement|zahlung|rechnung|abo\b)\w*"#
-        let membershipOrPayment = #"(?i)\b(?:contratto di abbonamento|contrat d['’]adhésion|lidmaatschap|automatic payments?|pagamento automatico|paiement automatique)\b"#
-        return MailRegex.contains(terms, in: subject) || MailRegex.contains(membershipOrPayment, in: subject)
+        let folded = subject.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .replacingOccurrences(of: "ß", with: "ss")
+        let terms = #"\b(?:subscri\w*|renew\w*|receipt\w*|invoice\w*|billing|bill|membership\w*|trial|payment\w*|charge\w*|cancel\w*|expir\w*|refund\w*|mandate|direct debit|sepa|welcome|price (?:change|increase|update)|abbonament\w*|rinnov\w*|ricevut\w*|fattur\w*|bollett\w*|polizz\w*|pagament\w*|addebit\w*|scadenz\w*|disdett\w*|annullat\w*|rimbors\w*|benvenut\w*|iscrizion\w*|contratto|abonnement\w*|renouvel\w*|factur\w*|recu|paiement\w*|prelevement\w*|echeanc\w*|resili\w*|rembours\w*|bienvenue|forfait|adhesion|zahlung\w*|rechnung\w*|quittung|verlanger\w*|kundigung|gekundigt|lastschrift\w*|mitgliedschaft\w*|erstattung|abbuchung|willkommen|abo|suscripcion\w*|renovacion|recibo\w*|factura\w*|pago\w*|cobro\w*|vencimiento|cancelacion|reembolso|domiciliacion|bienvenid\w*|factuur|facturen|betaling\w*|verleng\w*|opzeg\w*|lidmaatschap|incasso|terugbetaling|vervaldatum|welkom|fatura\w*|assinatura\w*|renovacao|cobranca|cancelamento|estorno|debito direto|bem-vind\w*)\b"#
+        let phrases = #"\b(?:contratto di abbonamento|contrat d['’]adhesion|automatic payments?|pagamento automatico|paiement automatique|automatische zahlung\w*|pago automatico|automatische betaling\w*|pagamento automatico|payment (?:failed|declined)|new price|nuovo prezzo|nouveau (?:prix|tarif)|neuer preis|nuevo precio|nieuwe prijs|novo preco)\b"#
+        return MailRegex.contains(terms, in: folded) || MailRegex.contains(phrases, in: folded)
     }
 }
 
