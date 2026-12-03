@@ -143,7 +143,7 @@ func syncRecordSummary(_ record: SyncRecord?) -> String {
     case .preferences(let value):
         return "\(value.preferences.baseCurrency), reminder \(value.preferences.defaultReminderLeadDays) days before"
     case .manualRate(let currency, let rate):
-        return "\(currency) \(rate.value)"
+        return rate.text(for: currency, locale: .current)
     case nil:
         return "Deleted"
     }

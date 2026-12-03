@@ -517,6 +517,17 @@ struct PhoneSyncTests {
         #expect(SyncWords.title(deleted.local) == "Netflix" && SyncWords.title(nil) == "Deleted item")
     }
 
+    @Test("A rate in a conflict says which currency it is in, so the same number in two currencies differs")
+    func rateConflictRows() {
+        let locale = Locale(identifier: "en_GB")
+        let euros = SyncRecord.manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: .distantPast, base: "EUR"))
+        let dollars = SyncRecord.manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: .distantPast, base: "USD"))
+        let conflict = SyncConflict(recordID: .manualRate("CHF"), base: nil, local: euros, remote: dollars)
+        let rows = SyncWords.rows(conflict, document: StoreDocument.initial(), calendar: Calendar(identifier: .gregorian), locale: locale)
+        #expect(rows.map(\.local) == ["1 EUR"] && rows.map(\.remote) == ["1 USD"] && rows.map(\.differs) == [true])
+        #expect(SyncedManualRate(value: Decimal(string: "1.25")!, updatedAt: .distantPast, base: "USD").text(for: "chf", locale: locale) == "1 CHF = 1.25 USD")
+    }
+
     // MARK: Logos
 
     @Test("A logo from iCloud goes to the phone's files; the one already there stays")

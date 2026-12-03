@@ -67,7 +67,7 @@ enum SyncWords {
         case .category: nil
         case .preferences(let value):
             "\(value.preferences.baseCurrency), reminder \(OboloCore.Settings.reminderLeadText(days: value.preferences.defaultReminderLeadDays))"
-        case .manualRate(let currency, let rate): "1 \(currency) = \(rate.value.formatted(.number.locale(locale)))"
+        case .manualRate(let currency, let rate): rate.text(for: currency, locale: locale)
         case nil: nil
         }
     }
@@ -124,7 +124,7 @@ enum SyncWords {
                 ),
             ]
         case (.manualRate(let currency, let local)?, .manualRate(_, let remote)?):
-            [Row(label: "1 \(currency)", local: local.value.formatted(.number.locale(locale)), remote: remote.value.formatted(.number.locale(locale)))]
+            [Row(label: "1 \(currency)", local: local.quote(locale: locale), remote: remote.quote(locale: locale))]
         default: []
         }
     }
