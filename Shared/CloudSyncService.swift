@@ -90,10 +90,13 @@ protocol CloudSyncService: Sendable {
     /// network upload.
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) async
 
-    /// Applies one version of a conflict that the user reviewed.
+    /// Applies one version of a conflict that the user reviewed. `quotedIn` is the
+    /// currency the user says iCloud's rate was typed in, when it came without one
+    /// (`SyncConflict.needsQuoteCurrency`); without it, such a rate stays in review.
     func resolveConflict(
         _ recordID: SyncRecordID,
-        choice: SyncConflictChoice
+        choice: SyncConflictChoice,
+        quotedIn: String?
     ) async
 
     /// Starts a new sync session after the iCloud account or private zone changed.
@@ -118,6 +121,10 @@ protocol CloudSyncService: Sendable {
 
 extension CloudSyncService {
     func fetchLatest() async {}
+
+    func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice) async {
+        await resolveConflict(recordID, choice: choice, quotedIn: nil)
+    }
 }
 
 /// Keeps sync disabled without adding optional checks to `AppModel`.
@@ -134,7 +141,8 @@ struct DisabledCloudSyncService: CloudSyncService {
 
     func resolveConflict(
         _ recordID: SyncRecordID,
-        choice: SyncConflictChoice
+        choice: SyncConflictChoice,
+        quotedIn: String?
     ) async {}
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {}

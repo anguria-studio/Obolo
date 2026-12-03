@@ -2727,7 +2727,8 @@ private actor FakeCloudSyncService: CloudSyncService {
 
     func resolveConflict(
         _ recordID: SyncRecordID,
-        choice: SyncConflictChoice
+        choice: SyncConflictChoice,
+        quotedIn: String?
     ) async {
         record(.resolved(recordID, choice))
     }

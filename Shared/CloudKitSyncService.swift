@@ -1034,7 +1034,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
     func resolveConflict(
         _ recordID: SyncRecordID,
-        choice: SyncConflictChoice
+        choice: SyncConflictChoice,
+        quotedIn: String?
     ) async {
         await waitForRemoteReplay()
         guard isRunning,
@@ -1043,15 +1044,19 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
               !state.accountNeedsApproval,
               let conflict = state.conflicts.first(where: { $0.recordID == recordID })
         else { return }
+        // iCloud's rate of unknown currency, in the one the user picked. Without one, it
+        // would only come back as the same conflict.
+        let baseCurrency = latestLocalSnapshot?.document.preferences.baseCurrency ?? ""
+        let changes = conflict.resolution(choice, quotedIn: quotedIn, baseCurrency: baseCurrency)
+        guard !changes.isEmpty else { return }
 
         switch choice {
         case .local:
-            let change = conflict.resolution(.local)
             state.conflicts.removeAll { $0.recordID == recordID }
             state.pendingRemoteAssets.removeValue(
                 forKey: CloudKitRecordCodec.recordID(for: recordID).recordName
             )
-            state.enqueue(SyncChangeSet(changes: [change]))
+            state.enqueue(SyncChangeSet(changes: changes))
             do {
                 try persist(state)
                 self.state = state
@@ -1067,9 +1072,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         case .remote:
             guard let local = latestLocalSnapshot?.document,
                   let receiveRemoteChanges else { return }
-            let selectedRemote = local.applying(SyncChangeSet(changes: [
-                conflict.resolution(.remote)
-            ]))
+            let selectedRemote = local.applying(SyncChangeSet(changes: changes))
             guard let merge = await receiveRemoteChanges(local, selectedRemote, nil),
                   let latestState = self.state,
                   !latestState.accountNeedsApproval
@@ -1085,7 +1088,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
             do {
                 try await applyRemoteAssets(
-                    from: latestState, result: result, changes: [conflict.resolution(.remote)]
+                    from: latestState, result: result, changes: changes
                 )
             } catch {
                 await publishStatus(phase: .failed, message: "Obolo cannot save the iCloud logo. \(error.localizedDescription)")
@@ -1103,6 +1106,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 $0.recordID < $1.recordID
             }
             currentState.enqueue(result.changesForRemoteStore)
+            // iCloud still has the rate without its currency: it goes back with the one
+            // picked.
+            if conflict.needsQuoteCurrency { currentState.enqueue(SyncChangeSet(changes: changes)) }
             currentState.localIconFingerprints = iconFingerprints(in: result.document)
             do {
                 try persist(currentState)

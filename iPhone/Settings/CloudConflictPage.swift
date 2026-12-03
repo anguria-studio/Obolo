@@ -11,6 +11,10 @@ struct CloudConflictPage: View {
 
     @State private var choice = SyncConflictChoice.local
     @State private var isDeciding = false
+    /// The currency iCloud's rate was typed in, when it came without one.
+    @State private var quotedIn: String?
+    @State private var currencies: CurrencyRoute?
+    @State private var pickFrame: CGRect = .zero
     @Environment(\.locale) private var locale
 
     private var conflict: SyncConflict? { sync.status.conflicts.first { $0.recordID == id } }
@@ -20,6 +24,7 @@ struct CloudConflictPage: View {
             if let conflict {
                 version("This iPhone", .local, conflict.local, in: conflict)
                 version("iCloud", .remote, conflict.remote, in: conflict)
+                if conflict.needsQuoteCurrency { quotePicker }
                 Text("Tap the one to keep. What differs is in yellow.")
                     .font(PhoneDS.font(.sans, 13))
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
@@ -27,6 +32,15 @@ struct CloudConflictPage: View {
             }
         }
         .safeAreaInset(edge: .bottom) { buttons }
+        .phonePanel($currencies, anchor: \.anchor, edge: .trailing) { _, close in
+            FormCurrencyPanel(
+                choices: conflict?.quoteChoices(from: model.currencyChoices) ?? [], current: quotedIn ?? "", note: "The currency it was typed in."
+            ) { code in
+                close()
+                quotedIn = code
+                choice = .remote
+            } onClose: { close() }
+        }
         // Decided here or elsewhere.
         .onChange(of: conflict == nil) { _, isGone in if isGone { leave() } }
     }
@@ -39,19 +53,38 @@ struct CloudConflictPage: View {
             Button(choice == .local ? "Keep this iPhone" : "Use iCloud") {
                 isDeciding = true
                 Task {
-                    await sync.resolve(id, choice)
+                    await sync.resolve(id, choice, quotedIn: quotedIn)
                     isDeciding = false
                     leave()
                 }
             }
             .buttonStyle(PhoneButtonStyle(isPrimary: true))
-            .disabled(isDeciding || conflict == nil)
+            .disabled(isDeciding || conflict == nil || needsQuote)
             .accessibilityIdentifier("conflict-keep")
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .padding(.bottom, 8)
         .background(PhoneDS.Palette.bg100)
+    }
+
+    /// iCloud's rate is picked, and has no currency yet.
+    private var needsQuote: Bool {
+        choice == .remote && conflict?.needsQuoteCurrency == true && quotedIn == nil
+    }
+
+    private var quotePicker: some View {
+        SettingsSection(note: "The iCloud rate came from an older Obolo without its currency. To use it, pick the currency it was typed in.") {
+            SettingsLinkRow(label: "Typed in", value: quotedIn ?? "Pick", isPanel: true, isOpen: currencies != nil, onFrame: { pickFrame = $0 }) {
+                PhonePanels.withoutAnimation { currencies = CurrencyRoute(anchor: pickFrame) }
+            }
+            .accessibilityIdentifier("conflict-typed-in")
+        }
+    }
+
+    private struct CurrencyRoute: Identifiable {
+        let id = UUID()
+        let anchor: CGRect
     }
 
     private func leave() {

@@ -86,11 +86,22 @@ struct DataPane: View {
             titleVisibility: .visible
         ) {
             Button("Keep This Mac") { resolvePendingConflict(.local) }
-            Button("Use iCloud") { resolvePendingConflict(.remote) }
+            if let conflict = pendingCloudConflict, conflict.needsQuoteCurrency {
+                // Kept only in the currency it was typed in, which only the user knows.
+                ForEach(conflict.quoteChoices(from: model.currencyChoices), id: \.self) { code in
+                    Button("Use iCloud, in \(code)") { resolvePendingConflict(.remote, quotedIn: code) }
+                }
+            } else {
+                Button("Use iCloud") { resolvePendingConflict(.remote) }
+            }
             Button("Cancel", role: .cancel) { pendingCloudConflict = nil }
         } message: {
             if let conflict = pendingCloudConflict {
-                Text("This Mac: \(syncRecordSummary(conflict.local))\n\niCloud: \(syncRecordSummary(conflict.remote))")
+                if conflict.needsQuoteCurrency {
+                    Text("This Mac: \(syncRecordSummary(conflict.local))\n\niCloud: \(syncRecordSummary(conflict.remote))\n\nThe iCloud rate came from an older Obolo without its currency. To use it, pick the currency it was typed in.")
+                } else {
+                    Text("This Mac: \(syncRecordSummary(conflict.local))\n\niCloud: \(syncRecordSummary(conflict.remote))")
+                }
             }
         }
     }
@@ -357,11 +368,11 @@ struct DataPane: View {
         }
     }
 
-    private func resolvePendingConflict(_ choice: SyncConflictChoice) {
+    private func resolvePendingConflict(_ choice: SyncConflictChoice, quotedIn: String? = nil) {
         guard let conflict = pendingCloudConflict else { return }
         pendingCloudConflict = nil
         Task {
-            await model.resolveCloudSyncConflict(conflict.recordID, choice: choice)
+            await model.resolveCloudSyncConflict(conflict.recordID, choice: choice, quotedIn: quotedIn)
         }
     }
 

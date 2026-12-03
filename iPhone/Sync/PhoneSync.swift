@@ -215,9 +215,9 @@ final class PhoneSync {
         return result
     }
 
-    func resolve(_ id: SyncRecordID, _ choice: SyncConflictChoice) async {
+    func resolve(_ id: SyncRecordID, _ choice: SyncConflictChoice, quotedIn: String? = nil) async {
         guard let session, status.conflicts.contains(where: { $0.recordID == id }) else { return }
-        await send(in: session) { await $0.resolveConflict(id, choice: choice) }.value
+        await send(in: session) { await $0.resolveConflict(id, choice: choice, quotedIn: quotedIn) }.value
     }
 
     private func act(_ work: @escaping @MainActor () async -> Void) async {

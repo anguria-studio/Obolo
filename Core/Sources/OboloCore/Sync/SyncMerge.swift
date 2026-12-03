@@ -37,6 +37,15 @@ public struct SyncConflict: Codable, Hashable, Sendable, Identifiable {
         return rate.base == nil
     }
 
+    /// The currencies iCloud's rate could have been typed in, from `currencies` in the
+    /// order given: all but its own.
+    public func quoteChoices(from currencies: [String]) -> [String] {
+        guard case .manualRate(let currency, _)? = remote else { return [] }
+        let own = Subscription.normalizedCurrency(currency)
+        var seen: Set<String> = [own]
+        return currencies.map(Subscription.normalizedCurrency).filter { $0.count == 3 && seen.insert($0).inserted }
+    }
+
     /// The changes that keep the selected side, with the currency the user says iCloud's
     /// rate was typed in when it came without one (`needsQuoteCurrency`). Empty when that
     /// currency is missing or can't be the rate's.
