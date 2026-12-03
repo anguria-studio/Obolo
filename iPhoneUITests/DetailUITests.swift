@@ -132,6 +132,30 @@ final class DetailUITests: XCTestCase {
         XCTAssertTrue(action.waitForNonExistence(timeout: 3))
     }
 
+    func testReminderWaitsForAnEditedDraft() {
+        let app = launch("mixed", ["-reminderOnReturn", "Domain"])
+        open(app, "Dollar plan")
+        more(app, "Duplicate")
+        let name = app.textFields["form-name"]
+        XCTAssertTrue(name.waitForHittable())
+        name.tap()
+        name.typeText(" draft")
+        let typed = name.value as? String
+
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(name.waitForHittable())
+        XCTAssertEqual(name.value as? String, typed)
+        app.buttons["form-close"].tap()
+        let discard = app.alerts["Discard changes?"].buttons["Discard"]
+        XCTAssertTrue(discard.waitForHittable())
+        discard.tap()
+
+        XCTAssertTrue(app.staticTexts["detail-name"].waitForLabel("Domain", timeout: 8))
+        app.buttons["detail-close"].tap()
+        expectClosed(app)
+    }
+
     func testDuplicate() {
         let app = launch()
         open(app, "Dollar plan")
