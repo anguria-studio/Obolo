@@ -360,6 +360,10 @@ struct SyncMergeTests {
             .save(.manualRate(currency: "EUR", rate: SyncedManualRate(value: Fixed.money("1.25"), updatedAt: queued.updatedAt, base: "USD"))),
             .save(.manualRate(currency: "GBP", rate: SyncedManualRate(value: 1 / Fixed.money("0.85"), updatedAt: Fixed.today, base: "EUR"))),
         ])
+        #expect(conflict.keepingRemoteRate(quotedIn: "EUR", in: ancestor)?.effects == [
+            .turnsRound(currency: "EUR", rate: SyncedManualRate(value: Fixed.money("0.85"), updatedAt: Fixed.today, base: "GBP"),
+                        as: "GBP", turned: SyncedManualRate(value: 1 / Fixed.money("0.85"), updatedAt: Fixed.today, base: "EUR")),
+        ])
         // Together they still count pounds: £100 is $147.06.
         let picked = ancestor.applying(SyncChangeSet(changes: kept))
         var store = StoreDocument.initial()
@@ -367,6 +371,73 @@ struct SyncMergeTests {
         store.rates = RateTable(base: "USD")
         let rates = picked.applying(to: store).rates
         #expect(rates.rate(for: "GBP").map { Normalizer.rounded(100 * $0, scale: 2) } == Fixed.money("147.06"))
+    }
+
+    @Test("When the rates here fix a currency by themselves, keeping a queued rate replaces only the one it names")
+    func overdeterminedRateReplacesOne() throws {
+        var ancestor = Self.document()
+        ancestor.preferences.baseCurrency = "USD"
+        ancestor.schemaVersion = 2
+        let euro = SyncedManualRate(value: Fixed.money("0.85"), updatedAt: Fixed.today, base: "GBP")
+        ancestor.manualRates["EUR"] = euro
+        ancestor.manualRates["GBP"] = SyncedManualRate(value: Fixed.money("1.50"), updatedAt: Fixed.today, base: "USD")
+        var remote = ancestor
+        let queued = SyncedManualRate(value: Fixed.money("0.80"), updatedAt: Fixed.today.addingTimeInterval(60))
+        remote.manualRates["USD"] = queued
+        let conflict = try #require(try Self.merge(base: ancestor, local: ancestor, remote: remote).conflicts.first)
+
+        let kept = try #require(conflict.keepingRemoteRate(quotedIn: "EUR", in: ancestor))
+
+        #expect(kept.effects == [.replaces(currency: "EUR", rate: euro)])
+        #expect(kept.effects.first?.text(locale: Locale(identifier: "en_GB")) == "It replaces 1 EUR = 0.85 GBP.")
+        #expect(kept.changes == [
+            .delete(.manualRate("USD")),
+            .save(.manualRate(currency: "EUR", rate: SyncedManualRate(value: Fixed.money("1.25"), updatedAt: queued.updatedAt, base: "USD"))),
+        ])
+        // The pound rate typed here stays: £100 is still $150.
+        var store = StoreDocument.initial()
+        store.settings.baseCurrency = "USD"
+        store.rates = RateTable(base: "USD")
+        let rates = ancestor.applying(SyncChangeSet(changes: kept.changes)).applying(to: store).rates
+        #expect(rates.rate(for: "GBP") == Fixed.money("1.50"))
+        // Had iCloud's rate said what the two here say, nothing changes.
+        var same = remote
+        same.manualRates["USD"] = SyncedManualRate(value: 1 / (Fixed.money("0.85") * Fixed.money("1.50")), updatedAt: queued.updatedAt)
+        let agreeing = try #require(try Self.merge(base: ancestor, local: ancestor, remote: same).conflicts.first)
+        #expect(agreeing.keepingRemoteRate(quotedIn: "EUR", in: ancestor)?.effects == [.alreadyKnown])
+        #expect(agreeing.resolution(.remote, quotedIn: "EUR", in: ancestor) == [.delete(.manualRate("USD"))])
+    }
+
+    @Test("A queued rate that closes a loop adds nothing when the loop agrees, and replaces the rate it closes on when not")
+    func loopingRate() throws {
+        var ancestor = Self.document()
+        ancestor.preferences.baseCurrency = "USD"
+        ancestor.schemaVersion = 2
+        // 1 EUR = 0.80 GBP; the pound has a downloaded rate here, which iCloud doesn't carry.
+        let euro = SyncedManualRate(value: Fixed.money("0.80"), updatedAt: Fixed.today, base: "GBP")
+        ancestor.manualRates["EUR"] = euro
+        var remote = ancestor
+        remote.manualRates["GBP"] = SyncedManualRate(value: Fixed.money("1.25"), updatedAt: Fixed.today.addingTimeInterval(60))
+        let conflict = try #require(try Self.merge(base: ancestor, local: ancestor, remote: remote).conflicts.first)
+
+        // 1 GBP = 1.25 EUR is what is here already.
+        let same = try #require(conflict.keepingRemoteRate(quotedIn: "EUR", in: ancestor))
+        #expect(same.effects == [.alreadyKnown] && same.changes == [.delete(.manualRate("GBP"))])
+        var store = StoreDocument.initial()
+        store.settings.baseCurrency = "USD"
+        store.rates = RateTable(base: "USD")
+        store.rates.applyAutomatic(["GBP": Fixed.money("1.30")], asOf: Fixed.today)
+        let rates = ancestor.applying(SyncChangeSet(changes: same.changes)).applying(to: store).rates
+        #expect(rates.rate(for: "EUR") != nil && rates.rate(for: "GBP") != nil)
+
+        // 1 GBP = 1.40 EUR is not: it replaces the euro's rate, which closed the loop.
+        var other = remote
+        other.manualRates["GBP"] = SyncedManualRate(value: Fixed.money("1.40"), updatedAt: Fixed.today.addingTimeInterval(60))
+        let differing = try #require(try Self.merge(base: ancestor, local: ancestor, remote: other).conflicts.first)
+        let kept = try #require(differing.keepingRemoteRate(quotedIn: "EUR", in: ancestor))
+        #expect(kept.effects == [.replaces(currency: "EUR", rate: euro)])
+        let after = ancestor.applying(SyncChangeSet(changes: kept.changes))
+        #expect(after.manualRates["EUR"] == nil && after.manualRates["GBP"]?.base == "EUR")
     }
 
     @Test("Using iCloud's rate of unknown currency keeps it in the currency the user picks")

@@ -49,34 +49,135 @@ public struct SyncConflict: Codable, Hashable, Sendable, Identifiable {
     /// The changes that keep the selected side, with the currency the user says iCloud's
     /// rate was typed in when it came without one (`needsQuoteCurrency`). Empty when that
     /// currency is missing or can't be the rate's.
-    ///
-    /// A rate for what is now `document`'s base turns round: 1 USD = 0.80 EUR, with USD as
-    /// the base, is kept as 1 EUR = 1.25 USD. A typed euro rate there already turns round
-    /// too, as a change of base does, so it isn't lost: 1 EUR = 0.85 GBP becomes 1 GBP =
-    /// 1/0.85 EUR.
     public func resolution(_ choice: SyncConflictChoice, quotedIn: String?, in document: SyncedDocument) -> [SyncChange] {
-        guard choice == .remote, needsQuoteCurrency, case .manualRate(let currency, var rate)? = remote else {
-            return [resolution(choice)]
-        }
-        guard let quotedIn else { return [] }
+        guard choice == .remote, needsQuoteCurrency else { return [resolution(choice)] }
+        guard let quotedIn, let kept = keepingRemoteRate(quotedIn: quotedIn, in: document) else { return [] }
+        return kept.changes
+    }
+
+    /// What keeping iCloud's rate of unknown currency, as typed in `quotedIn`, does to
+    /// `document`'s typed rates: the changes, and what they mean besides the rate itself,
+    /// for the user to see before choosing. `nil` when it can't be in that currency.
+    ///
+    /// A typed rate is lost only where the user sees it named. A rate for what is now the
+    /// base turns round: 1 USD = 0.80 EUR, with USD as the base, is 1 EUR = 1.25 USD. A
+    /// typed euro rate there turns round in turn, as a change of base does, when nothing is
+    /// lost by it; when the rates already there fix the euro by themselves, iCloud's rate
+    /// replaces the euro's own instead. A rate that would close a loop of rates adds
+    /// nothing when the loop agrees, and otherwise replaces the rate it closes on.
+    public func keepingRemoteRate(quotedIn: String, in document: SyncedDocument) -> SyncRateChoice? {
+        guard needsQuoteCurrency, case .manualRate(let currency, let rate)? = remote else { return nil }
         let base = Subscription.normalizedCurrency(document.preferences.baseCurrency)
         let code = Subscription.normalizedCurrency(currency)
         let quote = Subscription.normalizedCurrency(quotedIn)
-        guard quote.count == 3, quote != code, rate.value > 0 else { return [] }
-        guard code == base else {
-            rate.base = quote
-            return [.save(.manualRate(currency: code, rate: rate))]
-        }
+        guard quote.count == 3, quote != code, rate.value > 0 else { return nil }
+
         let before = Dictionary(document.manualRates.map { currency, rate in
             (Subscription.normalizedCurrency(currency), Rate(value: rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: rate.base ?? base))
         }, uniquingKeysWith: { _, last in last })
         var typed = before
-        RateTable.insertTyped(Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: base), for: quote, base: base, into: &typed)
-        var changes: [SyncChange] = [.delete(recordID)]
-        for (currency, rate) in typed.sorted(by: { $0.key < $1.key }) where before[currency] != rate {
-            changes.append(.save(.manualRate(currency: currency, rate: SyncedManualRate(value: rate.value, updatedAt: rate.updatedAt, base: rate.quotedIn))))
+        var effects: [SyncRateChoice.Effect] = []
+        func manual(_ rate: Rate) -> SyncedManualRate {
+            SyncedManualRate(value: rate.value, updatedAt: rate.updatedAt, base: rate.quotedIn ?? base)
         }
-        return changes
+
+        if code == base {
+            let key = quote
+            let incoming = Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: base)
+            if let existing = typed[key] {
+                var turnedRound = typed
+                let result = RateTable.insertTyped(incoming, for: key, base: base, into: &turnedRound)
+                if result.dropped == nil {
+                    typed = turnedRound
+                    effects = result.turned.map { .turnsRound(currency: $0.currency, rate: manual($0.rate), as: $0.turnedTo, turned: manual($0.turned)) }
+                } else if let here = RateTable(base: base, rates: before).rate(for: key), Self.agree(here, incoming.value) {
+                    effects = [.alreadyKnown]
+                } else {
+                    typed[key] = incoming
+                    effects = [.replaces(currency: key, rate: manual(existing))]
+                }
+            } else {
+                typed[key] = incoming
+            }
+        } else {
+            // This device's own rate for it is the other side of the conflict, on screen.
+            typed.removeValue(forKey: code)
+            let incoming = Rate(value: rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: quote)
+            if let around = Self.valueAround(from: quote, to: code, in: typed) {
+                // 1 CHF in EUR, with the EUR already in CHF through the rates here.
+                if Self.agree(incoming.value * around, 1) {
+                    effects = [.alreadyKnown]
+                } else {
+                    if let closing = typed.removeValue(forKey: quote) {
+                        effects = [.replaces(currency: quote, rate: manual(closing))]
+                    }
+                    typed[code] = incoming
+                }
+            } else {
+                typed[code] = incoming
+            }
+        }
+
+        var changes: [SyncChange] = []
+        for currency in Set(before.keys).union(typed.keys).sorted() where before[currency] != typed[currency] {
+            if let rate = typed[currency] {
+                changes.append(.save(.manualRate(currency: currency, rate: manual(rate))))
+            } else {
+                changes.append(.delete(.manualRate(currency)))
+            }
+        }
+        // iCloud's record goes when nothing is kept under it.
+        if typed[code] == nil, !changes.contains(.delete(recordID)) { changes.insert(.delete(recordID), at: 0) }
+        return SyncRateChoice(changes: changes, effects: effects)
+    }
+
+    /// How much one `from` is in `to`, following typed quotes from `from`, when they lead
+    /// there.
+    private static func valueAround(from: String, to: String, in typed: [String: Rate]) -> Decimal? {
+        var code = from
+        var value: Decimal = 1
+        var seen: Set<String> = [from]
+        while let rate = typed[code], let quote = rate.quotedIn {
+            value *= rate.value
+            if quote == to { return value }
+            guard seen.insert(quote).inserted else { return nil }
+            code = quote
+        }
+        return nil
+    }
+
+    /// The same rate, as far as rates typed with a few digits can tell.
+    private static func agree(_ one: Decimal, _ other: Decimal) -> Bool {
+        guard other != 0 else { return one == 0 }
+        return ((one - other) / other).magnitude <= Decimal(sign: .plus, exponent: -9, significand: 1)
+    }
+}
+
+/// What keeping iCloud's rate of unknown currency does, for the user to see first.
+public struct SyncRateChoice: Equatable, Sendable {
+    public var changes: [SyncChange]
+    /// Besides the rate itself.
+    public var effects: [Effect]
+
+    public enum Effect: Hashable, Sendable {
+        /// A typed rate that goes.
+        case replaces(currency: String, rate: SyncedManualRate)
+        /// A typed rate kept the other way round.
+        case turnsRound(currency: String, rate: SyncedManualRate, as: String, turned: SyncedManualRate)
+        /// The rates here already say the same: nothing is written.
+        case alreadyKnown
+
+        /// "It replaces 1 EUR = 0.85 GBP."
+        public func text(locale: Locale) -> String {
+            switch self {
+            case .replaces(let currency, let rate):
+                "It replaces \(rate.text(for: currency, locale: locale))."
+            case .turnsRound(let currency, let rate, let turnedTo, let turned):
+                "It keeps \(rate.text(for: currency, locale: locale)) the other way round, as \(turned.text(for: turnedTo, locale: locale))."
+            case .alreadyKnown:
+                "The rates here already say the same, so nothing changes."
+            }
+        }
     }
 }
 

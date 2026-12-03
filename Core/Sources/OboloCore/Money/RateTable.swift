@@ -184,27 +184,47 @@ public struct RateTable: Codable, Hashable, Sendable {
         })
     }
 
+    /// A typed rate kept the other way round: `rate` for `currency` is now `turned` for
+    /// `turnedTo`.
+    public struct TurnedRate: Hashable, Sendable {
+        public var currency: String
+        public var rate: Rate
+        public var turnedTo: String
+        public var turned: Rate
+    }
+
     /// Puts a typed rate in for `currency`, in `typed`, where every quote is written out,
     /// the base's too. The typed rate it replaces turns round, as `rebased(to:)` does: with
     /// 1 EUR = 0.85 GBP there, 1 EUR = 1.25 USD in a USD table keeps it as 1 GBP = 1/0.85
-    /// EUR.
-    public static func insertTyped(_ rate: Rate, for currency: String, base: String, into typed: inout [String: Rate]) {
+    /// EUR. Returns what turned round, and the typed rate that had nowhere to go, if one
+    /// did: its quote's place was the base's, or already taken along the way.
+    @discardableResult
+    static func insertTyped(
+        _ rate: Rate, for currency: String, base: String, into typed: inout [String: Rate]
+    ) -> (turned: [TurnedRate], dropped: (currency: String, rate: Rate)?) {
         let code = Subscription.normalizedCurrency(currency)
-        turnRound(typed.updateValue(rate, forKey: code), from: code, base: Subscription.normalizedCurrency(base), in: &typed)
+        return turnRound(typed.updateValue(rate, forKey: code), from: code, base: Subscription.normalizedCurrency(base), in: &typed)
     }
 
     /// `displaced`, the rate `link` had, turned round onto the currency it was quoted in,
     /// whose own rate turns round in turn, and so on along the quotes until one is quoted in
     /// the base or nothing is there. Not rounded: a small rate rounded to a few places can
     /// become zero.
-    private static func turnRound(_ displaced: Rate?, from link: String, base: String, in typed: inout [String: Rate]) {
+    @discardableResult
+    private static func turnRound(
+        _ displaced: Rate?, from link: String, base: String, in typed: inout [String: Rate]
+    ) -> (turned: [TurnedRate], dropped: (currency: String, rate: Rate)?) {
         var link = link
         var next = displaced
         var seen: Set<String> = [link]
+        var turned: [TurnedRate] = []
         while let rate = next, let quote = rate.quotedIn, quote != base, rate.value > 0, seen.insert(quote).inserted {
-            next = typed.updateValue(Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: link), forKey: quote)
+            let round = Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: link)
+            next = typed.updateValue(round, forKey: quote)
+            turned.append(TurnedRate(currency: link, rate: rate, turnedTo: quote, turned: round))
             link = quote
         }
+        return (turned, next.map { (link, $0) })
     }
 
     /// Whether, after a change to `newBase`, typed rates count only once a rate for the
