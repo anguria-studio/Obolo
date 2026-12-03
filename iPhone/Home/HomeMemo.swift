@@ -2,14 +2,27 @@ import OboloCore
 import SwiftUI
 
 /// Caches Home's figures between the many redraws a scrub makes: they only change
-/// with the library, the day or the picked month.
+/// with the library, calendar, day or picked month.
 @MainActor
 final class HomeMemo {
-    private var figuresKey: (StoreDocument, Date, Date?)?
+    private struct LedgerKey: Equatable {
+        let document: StoreDocument
+        let today: Date
+        let calendar: Calendar.Identifier
+        let timeZone: String
+
+        init(_ ledger: Ledger) {
+            document = ledger.document
+            today = ledger.today
+            calendar = ledger.calendar.identifier
+            timeZone = ledger.calendar.timeZone.identifier
+        }
+    }
+
+    private var figuresKey: (LedgerKey, Date?)?
     private var cachedFigures: HomeFigures?
-    private var yearKey: (StoreDocument, Date, Int)?
-    private var cachedYear: MonthsYear?
-    private var cachedColumns: [MonthsChart.ColumnModel] = []
+    private var yearKey: (LedgerKey, Int)?
+    private var cachedPlot: HomeMonthsChart.Plot?
     private var slabKey: HomeBreakdown?
     private var cachedSlabs: [SlabModel] = []
     private var rulerKey: HomeBreakdown?
@@ -18,28 +31,25 @@ final class HomeMemo {
     private var cachedRing = RingModel(railItems: [], clusters: [])
 
     func figures(_ ledger: Ledger, month: Date?) -> HomeFigures {
-        if let key = figuresKey, let cachedFigures, key.0 == ledger.document, key.1 == ledger.today, key.2 == month {
+        let input = LedgerKey(ledger)
+        if let key = figuresKey, let cachedFigures, key.0 == input, key.1 == month {
             return cachedFigures
         }
         let figures = HomeFigures(ledger: ledger, month: month)
-        figuresKey = (ledger.document, ledger.today, month)
+        figuresKey = (input, month)
         cachedFigures = figures
         return figures
     }
 
-    func year(_ ledger: Ledger, year: Int) -> MonthsYear {
-        if let key = yearKey, let cachedYear, key.0 == ledger.document, key.1 == ledger.today, key.2 == year {
-            return cachedYear
+    func months(_ ledger: Ledger, year: Int) -> HomeMonthsChart.Plot {
+        let input = LedgerKey(ledger)
+        if let key = yearKey, let cachedPlot, key.0 == input, key.1 == year {
+            return cachedPlot
         }
-        let result = MonthsYear(ledger: ledger, year: year)
-        yearKey = (ledger.document, ledger.today, year)
-        cachedYear = result
-        cachedColumns = MonthsChart.columns(result, calendar: ledger.calendar)
-        return result
-    }
-
-    func columns(_ year: MonthsYear, calendar: Calendar) -> [MonthsChart.ColumnModel] {
-        cachedColumns.count == year.columns.count ? cachedColumns : MonthsChart.columns(year, calendar: calendar)
+        let plot = HomeMonthsChart.Plot(year: MonthsYear(ledger: ledger, year: year), calendar: ledger.calendar)
+        yearKey = (input, year)
+        cachedPlot = plot
+        return plot
     }
 
     func slabs(_ breakdown: HomeBreakdown) -> [SlabModel] {

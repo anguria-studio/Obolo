@@ -107,7 +107,7 @@ targets:
       - path: iPhone/Home/CubeHit.swift
       - path: iPhone/Home/RingHit.swift
       - path: iPhone/Home/HomeFigures.swift
-      - path: iPhone/Home/HomePlaces.swift
+      - path: iPhone/Home/HomePick.swift
       - path: iPhone/Home/HomeBuild.swift
       - path: iPhone/Home/Onboarding.swift
       - path: iPhone/All/AllModel.swift

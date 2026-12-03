@@ -1,13 +1,18 @@
 import OboloCore
 import SwiftUI
 
-/// The readout over the chart: what is picked, or the month's average.
-extension HomeScreen {
-    func readout(_ figures: HomeFigures, monthsYear: MonthsYear) -> ReadoutContent {
+/// The readout over the chart: what is picked, or the monthly average.
+@MainActor
+enum HomeReadout {
+    static func content(
+        chart: HomeChart, pick: HomePick, figures: HomeFigures, monthsYear: MonthsYear, locale: Locale
+    ) -> ReadoutContent {
+        let calendar = figures.calendar
         let currency = figures.currency
-        if chart == .category, let slab = cube.slab, figures.breakdown.slices.indices.contains(slab) {
-            let slice = figures.breakdown.slices[slab]
-            let words = slice.line(piece: cube.piece, currency: currency, locale: locale)
+        if chart == .category, let place = pick.category(in: figures.breakdown) {
+            let slice = figures.breakdown.slices[place.slab]
+            let piece = place.piece
+            let words = slice.line(piece: piece, currency: currency, locale: locale)
             var line = [ReadoutContent.Segment(text: words.name, color: PhoneDS.Palette.ink, yields: true)]
             if !words.rest.isEmpty { line.append(.init(text: words.rest, color: PhoneDS.Palette.ink)) }
             return ReadoutContent(
@@ -21,11 +26,11 @@ extension HomeScreen {
                 amount: slice.monthly,
                 currency: currency,
                 line: line,
-                lineKey: "\(slice.id)-\(cube.piece ?? -1)",
-                accessibilityText: categorySpoken(figures) ?? ""
+                lineKey: "\(slice.id)-\(piece ?? -1)",
+                accessibilityText: categorySpoken(slice, piece: piece, currency: currency, locale: locale)
             )
         }
-        if chart == .months, let index = months.active, monthsYear.columns.indices.contains(index) {
+        if chart == .months, case .month(let month) = pick, let index = monthsYear.columnIndex(for: month) {
             let column = monthsYear.columns[index]
             let name = HomeText.monthAndYear(column.start, calendar: calendar, locale: locale)
             var line: [ReadoutContent.Segment]
@@ -86,4 +91,16 @@ extension HomeScreen {
             accessibilityText: spoken
         )
     }
+}
+
+/// The picked category's amount and share, and the lit piece if it has one.
+func categorySpoken(_ slice: HomeBreakdown.Slice, piece: Int?, currency: String, locale: Locale) -> String {
+    func words(_ amount: Decimal) -> String { HomeText.spokenAmount(amount, currency: currency, locale: locale) }
+    var text = "\(slice.category.name), \(words(slice.monthly)) a month, "
+        + "\(SharePercent.text(slice.share, spoken: true, locale: locale)) of total, "
+        + (slice.items.count == 1 ? slice.items[0].name : "\(slice.items.count) subscriptions")
+    if slice.items.count > 1, let piece, let lit = slice.pieces[at: piece] {
+        text += ". \(lit.name ?? "\(lit.count) others"), \(words(lit.amount))"
+    }
+    return text
 }

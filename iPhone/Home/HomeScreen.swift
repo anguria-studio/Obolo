@@ -10,10 +10,6 @@ import SwiftUI
 /// the columns. Lifting off the rail or the ruler goes back to rest. A tap selects too (a
 /// segment, a slab or one of its pieces, a column), and that stays until a tap anywhere
 /// else dismisses it. A sideways swipe pages between the three charts.
-///
-/// This file lays Home out and holds its state. Each chart's part is in a file of its own:
-/// `HomeRing` and `HomeRail` (Subs), `HomeCube` and `HomeRuler` (Category), `HomeMonths`;
-/// and `HomePaging`, `HomeReadout` and `HomeMemo`.
 struct HomeScreen: View {
     let model: PhoneLibrary
     /// The month panel, which the app's shell shows over everything.
@@ -30,47 +26,32 @@ struct HomeScreen: View {
     var cloudLook: CloudLook.Phase = .idle
     var onCloud: () -> Void = {}
 
-    @State var chart: HomeChart = .subs
-    /// Home's one shared month, first day; `nil` is the current month. The top bar's
-    /// pill names it, the Months chart lights its column (and shows its year), and the
-    /// month card reads it. The readout's average, the cube and the ring stay today's.
-    @State var pickedMonth: Date?
-    /// What is picked on Subs, on Category and on Months.
-    @State var rail = ScrubState()
-    /// On Subs, the category picked by its arc, in place of a subscription.
-    @State var arc: Int?
-    @State var cube = CubePick()
-    /// The ruler's light ticks, for the finger on it now.
-    @State var beats = RulerBeats(crossings: [])
-    @State var months = ScrubState()
-    @State var memo = HomeMemo()
-    @State var haptics = RailHaptics()
-    /// Which way the last chart change went, for the paging slide.
-    @State var pageForward = true
-    /// How far the chart follows a sideways swipe between charts.
-    @State var swipe: CGFloat = 0
-    /// Whether the current drag is a swipe between charts: `nil` until it is decided.
-    @State var swipeMode: Bool?
-    @GestureState var chartSwiping = false
-    /// The chart area, in the screen's coordinate space.
-    @State var chartFrame: CGRect = .zero
-    /// A touch on the Months chart: when it began and on which shared month.
-    @State var monthsTouch: MonthsTouch?
-    /// A finger is on the rail or the ruler, or on the Months columns. These reset by themselves when
-    /// a touch is cancelled as well as when it lifts, which `onEnded` does not.
-    @GestureState var railTouching = false
-    @GestureState var monthsTouching = false
-    /// Counts the touches that act on Home: each settles whatever is still building.
-    @State var settles = 0
+    @State private var chart: HomeChart = .subs
+    @State private var selection = HomeSelection()
+    /// The pill and card keep their month between charts; `nil` follows today.
+    @State private var pickedMonth: SharedMonth?
+    @State private var memo = HomeMemo()
+    @State private var haptics = RailHaptics()
+    /// Each visit has its own state, including when swiping back during a transition.
+    @State private var pageID = 0
+    @State private var pageForward = true
+    @State private var requestedChart: HomeChart = .subs
+    @State private var swipe: CGFloat = 0
+    /// Whether this drag pages the charts, once its direction and origin are known.
+    @State private var swipeMode: Bool?
+    @GestureState private var chartSwiping = false
+    @State private var chartFrame: CGRect = .zero
+    /// Counts the touches that settle Home's build animations.
+    @State private var settles = 0
     /// Home has been on screen: the scene turns active as the system's launch fade ends,
     /// so a build started then is seen from its first frame.
     @State private var isOnScreen = false
     /// The month whose tick fill plays because the panel chose it.
-    @State private var filledMonth: Date?
+    @State private var filledMonth: SharedMonth?
     @Environment(\.homeBuildLog) private var buildLog
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @Environment(\.locale) var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
 
     /// Room kept between the card and the tab bar. The bar's own height comes from the
     /// bottom safe area, which the tab view sets.
@@ -78,13 +59,20 @@ struct HomeScreen: View {
     private static let cardHeight: CGFloat = 128
     private static let switchHeight: CGFloat = 6 + 38 + 12
 
-    var isSeen: Bool { isOnScreen && !isCovered }
-    var calendar: Calendar { model.calendar }
-    private var currentMonth: Date { MonthRange.start(of: model.ledger.today, calendar: calendar) }
+    private var isSeen: Bool { isOnScreen && !isCovered }
+    private var calendar: Calendar { model.calendar }
+    private var currentMonth: SharedMonth { SharedMonth(model.ledger.today, calendar: calendar) }
+    private var pickedDate: Date? { pickedMonth?.start(in: calendar) }
+
+    /// A lit current month follows the clock along with the pill and card.
+    private var displayedPick: HomePick {
+        if case .month = selection.pick { return .month(pickedMonth ?? currentMonth) }
+        return selection.pick
+    }
 
     var body: some View {
-        let figures = memo.figures(model.ledger, month: pickedMonth)
-        let monthsYear = memo.year(model.ledger, year: calendar.component(.year, from: figures.month))
+        let figures = memo.figures(model.ledger, month: pickedDate)
+        let plot = memo.months(model.ledger, year: calendar.component(.year, from: figures.month))
         Group {
             switch stage {
             case .home:
@@ -106,7 +94,7 @@ struct HomeScreen: View {
                         } else if let error = model.loadError, model.document.subscriptions.isEmpty {
                             loadFailure(error)
                         } else {
-                            content(figures, monthsYear: monthsYear, width: proxy.size.width, chartHeight: chartHeight)
+                            content(figures, plot: plot, width: proxy.size.width, chartHeight: chartHeight)
                         }
                         Spacer(minLength: 0)
                     }
@@ -117,7 +105,11 @@ struct HomeScreen: View {
                     // background, empty chart space) dismisses the selection.
                     .contentShape(Rectangle())
                     .onTapGesture { dismissSelection() }
-                    .simultaneousGesture(chartSwipe)
+                    .simultaneousGesture(chartSwipe(figures, plot: plot))
+                    .onDisappear {
+                        requestedChart = chart
+                        resetChartSwipe()
+                    }
                     .coordinateSpace(.named(Self.space))
                     .ignoresSafeArea(edges: .top)
                 }
@@ -133,37 +125,38 @@ struct HomeScreen: View {
         // seen growing back as the sheet closes.
         .ignoresSafeArea(.keyboard)
         .background(PhoneDS.Palette.bg100)
-        // Another chart: no selection, but the picked month stays on the pill and card.
-        .onChange(of: chart) { _, _ in
-            rail = ScrubState()
-            arc = nil
-            cube = CubePick()
-            months = ScrubState()
-        }
         .onChange(of: chartSwiping) { _, isSwiping in
-            // A cancelled drag does not reach onEnded.
             if !isSwiping, swipeMode != nil { resetChartSwipe() }
         }
-        // The library changed: what is picked stays the same thing, wherever it is now.
-        // The picked month is a date, and the months' columns are always the year's twelve.
-        .onChange(of: figures.breakdown) { old, new in follow(from: old, to: new) }
+        .onChange(of: requestedChart) { _, next in
+            guard next != chart else { return }
+            if chartSwiping { swipeMode = false }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .glide(0.38)) { show(next) }
+        }
+        // Forget a removed item after the render has resolved the new breakdown.
+        .onChange(of: figures.breakdown) { _, breakdown in
+            let retained = selection.pick.retained(in: breakdown)
+            if retained != selection.pick {
+                selection = HomeSelection(pick: retained, movingBack: retained != .none && selection.movingBack)
+            }
+        }
         .onAppear { haptics.prepare() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { isOnScreen = true }
         }
         #if DEBUG
-        .task(id: model.isLoaded) { await applyDebugPreset() }
+        .task(id: model.isLoaded) { applyDebugPreset() }
         #endif
     }
 
     @ViewBuilder
-    private func content(_ figures: HomeFigures, monthsYear: MonthsYear, width: CGFloat, chartHeight: CGFloat) -> some View {
+    private func content(_ figures: HomeFigures, plot: HomeMonthsChart.Plot, width: CGFloat, chartHeight: CGFloat) -> some View {
         Readout(
-            content: readout(figures, monthsYear: monthsYear),
-            movingBack: movingBack,
+            content: HomeReadout.content(chart: chart, pick: displayedPick, figures: figures, monthsYear: plot.year, locale: locale),
+            movingBack: selection.movingBack,
             reduceMotion: reduceMotion
         )
-        chartArea(figures, monthsYear: monthsYear, width: width, height: chartHeight)
+        chartArea(figures, plot: plot, pick: displayedPick, width: width, height: chartHeight)
             .padding(.horizontal, -16)
         ChartSwitch(selection: chart, onSelect: go(to:))
             .padding(.top, 6)
@@ -171,20 +164,11 @@ struct HomeScreen: View {
         MonthCard(
             figures: MonthCardFigures(figures, locale: locale),
             // At launch, and for the month the panel chose.
-            fills: !buildLog.hasPlayed(.ticks) || filledMonth == figures.month,
+            fills: !buildLog.hasPlayed(.ticks) || filledMonth == SharedMonth(figures.month, calendar: calendar),
             isOnScreen: isSeen,
             settles: settles
         )
         .equatable()
-    }
-
-    /// The last move went back: up the rail or the ruler, or towards January.
-    private var movingBack: Bool {
-        switch chart {
-        case .subs: rail.movingBack
-        case .category: cube.movingUp
-        case .months: months.movingBack
-        }
     }
 
     private func loadFailure(_ error: String) -> some View {
@@ -201,96 +185,107 @@ struct HomeScreen: View {
     }
 
     #if DEBUG
-    /// Launch arguments for checking a scrub state against the boards without a finger:
-    /// `-homeChart months -homeScrub 7` holds August, `-homeChart subs -homeScrub 13` the
-    /// bottom tick, and `-homeChart category -homeScrub 2 -homePiece 0` the third slab up
-    /// with its first piece lit; `-homeArc YES` makes a Subs index a category's arc. Debug
-    /// builds only.
-    private func applyDebugPreset() async {
+    /// Launch arguments for checking a scrub state without a finger. For example,
+    /// `-homeChart category -homeScrub 2 -homePiece 0` lights the third slab's first piece.
+    private func applyDebugPreset() {
         guard model.isLoaded else { return }
         let defaults = UserDefaults.standard
         if let raw = defaults.string(forKey: "homeChart"), let preset = HomeChart(rawValue: raw), preset != chart {
-            chart = preset
-            // Switching charts clears the scrub; hold it after the switch has settled.
-            try? await Task.sleep(for: .milliseconds(400))
+            show(preset)
         }
         guard defaults.object(forKey: "homeScrub") != nil else { return }
         let index = defaults.integer(forKey: "homeScrub")
-        let figures = memo.figures(model.ledger, month: pickedMonth)
+        let figures = memo.figures(model.ledger, month: pickedDate)
+        let pick: HomePick
         switch chart {
         case .months:
-            selectMonth(min(11, max(0, index)))
+            let year = calendar.component(.year, from: figures.month)
+            let column = min(MonthsGeometry.columns - 1, max(0, index))
+            pick = .month(SharedMonth(year: year, index: column))
         case .category:
-            selectCategory(index, piece: nil, figures: figures)
-            if defaults.object(forKey: "homePiece") != nil {
-                selectCategory(index, piece: defaults.integer(forKey: "homePiece"), figures: figures)
+            guard let slice = figures.breakdown.slices[at: index] else { return }
+            let piece = defaults.object(forKey: "homePiece").flatMap { _ in
+                HomePick.Piece(defaults.integer(forKey: "homePiece"), in: slice)
             }
+            pick = .category(slice.id, piece: piece)
         case .subs where defaults.bool(forKey: "homeArc"):
-            selectArc(index, figures: figures)
+            guard let slice = figures.breakdown.slices[at: index] else { return }
+            pick = .arc(slice.id)
         case .subs:
-            selectTick(index, figures: figures, geometry: RailGeometry(clusters: figures.railClusters))
+            guard let item = figures.railItems[at: index] else { return }
+            pick = .subscription(item.id)
         }
+        settle()
+        updateSelection(HomeSelection(pick: pick))
     }
     #endif
 
-    private func follow(from old: HomeBreakdown, to new: HomeBreakdown) {
-        let places = HomePlaces(tick: rail.active, arc: arc, slab: cube.slab, piece: cube.piece)
-        let next = places.followed(from: old, to: new)
-        guard next != places else { return }
-        if next.tick == nil { rail = ScrubState() } else { rail.active = next.tick }
-        arc = next.arc
-        if next.slab == nil {
-            cube = CubePick()
-        } else {
-            cube.slab = next.slab
-            cube.piece = next.piece
-        }
-    }
-
     // MARK: Shared month
-
-    /// The month Home shares, never `nil`.
-    var sharedMonth: Date { pickedMonth ?? currentMonth }
-
-    func setMonth(_ month: Date) {
-        filledMonth = nil
-        let start = MonthRange.start(of: month, calendar: calendar)
-        pickedMonth = start == currentMonth ? nil : start
-    }
 
     private func openMonths(under pill: CGRect) {
         guard model.isLoaded else { return }
-        settles += 1
+        settle()
+        let picker = MonthPickerModel(ledger: model.ledger, picked: pickedDate)
         PhonePanels.withoutAnimation {
             monthPanel = MonthPanelRequest(
                 anchor: pill,
-                model: MonthPickerModel(ledger: model.ledger, picked: pickedMonth),
-                onPick: pickFromPanel
+                model: picker,
+                onPick: { pickFromPanel(SharedMonth($0, calendar: picker.calendar)) }
             )
         }
     }
 
     /// The panel picked `month`. On Months its column lights (in its year); on the other
     /// charts only the card follows. The panel has played the haptic.
-    private func pickFromPanel(_ month: Date) {
-        setMonth(month)
-        if chart == .months { selectMonth(SharedMonth.index(of: month, calendar: calendar), plays: false) }
-        filledMonth = sharedMonth
+    private func pickFromPanel(_ month: SharedMonth) {
+        if chart == .months {
+            settle()
+            let movingBack: Bool
+            if case .month(let previous) = displayedPick {
+                movingBack = month.index == previous.index ? selection.movingBack : month.index < previous.index
+            } else {
+                movingBack = false
+            }
+            updateSelection(HomeSelection(pick: .month(month), movingBack: movingBack))
+        } else {
+            pickedMonth = month == currentMonth ? nil : month
+        }
+        filledMonth = month
     }
 
     // MARK: Chart area
 
-    private func chartArea(_ figures: HomeFigures, monthsYear: MonthsYear, width: CGFloat, height: CGFloat) -> some View {
+    private func chartArea(
+        _ figures: HomeFigures, plot: HomeMonthsChart.Plot, pick: HomePick, width: CGFloat, height: CGFloat
+    ) -> some View {
         let scale = ChartSpace.scale(in: CGSize(width: width, height: height))
+        let page = pageID
+        let context = HomeChartContext(
+            pick: pick,
+            currentPick: { pageID == page ? displayedPick : .none },
+            isOnScreen: isSeen,
+            settles: settles,
+            haptics: haptics,
+            send: { event in
+                guard pageID == page else { return }
+                handle(event)
+            }
+        )
         return ZStack {
             Group {
                 switch chart {
-                case .category: categoryChart(figures)
-                case .months: monthsChart(figures, monthsYear: monthsYear)
-                case .subs: ringChart(figures)
+                case .category:
+                    HomeCategoryChart(
+                        figures: figures, slabs: memo.slabs(figures.breakdown), ruler: memo.ruler(figures.breakdown),
+                        context: context, onSettings: onSettings
+                    )
+                case .months:
+                    HomeMonthsChart(figures: figures, plot: plot, years: MonthsYear.years(ledger: model.ledger), context: context)
+                case .subs:
+                    HomeSubsChart(figures: figures, ring: memo.ring(figures), context: context, onSettings: onSettings)
                 }
             }
-            .id(chart)
+            .id(page)
             .transition(pageTransition)
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
@@ -312,8 +307,163 @@ struct HomeScreen: View {
         )
     }
 
-    /// Nothing to draw: there are no subscriptions, or no price can be added up.
-    func emptyChart(_ text: String, figures: HomeFigures) -> some View {
+    private func handle(_ event: HomeChartEvent) {
+        switch event {
+        case .settle:
+            settle()
+        case .dismiss:
+            dismissSelection()
+        case .pick(let pick, let movingBack):
+            let next: HomePick
+            switch pick {
+            case .none, .month:
+                next = pick
+            case .subscription, .arc, .category:
+                let current = memo.figures(model.ledger, month: pickedDate).breakdown
+                next = pick.retained(in: current)
+                // Ignore a gesture on a mark that has disappeared.
+                guard next != .none else { return }
+            }
+            updateSelection(HomeSelection(pick: next, movingBack: movingBack ?? selection.movingBack))
+        }
+    }
+
+    private func updateSelection(_ next: HomeSelection) {
+        selection = next
+        if case .month(let month) = next.pick {
+            pickedMonth = month == currentMonth ? nil : month
+            filledMonth = nil
+        }
+    }
+
+    private func settle() { settles += 1 }
+
+    /// Dismiss the chart pick. On Months, the pill and card also return to today.
+    private func dismissSelection() {
+        settle()
+        selection = HomeSelection()
+        if chart == .months {
+            pickedMonth = nil
+            filledMonth = nil
+        }
+    }
+
+    private func show(_ next: HomeChart) {
+        selection = HomeSelection()
+        pageID += 1
+        chart = next
+        requestedChart = next
+        swipe = 0
+    }
+}
+
+private extension HomeScreen {
+    static let space = "home"
+
+    /// A horizontal drag pages charts unless it starts on the chart's scrub area.
+    func chartSwipe(_ figures: HomeFigures, plot: HomeMonthsChart.Plot) -> some Gesture {
+        DragGesture(minimumDistance: 16, coordinateSpace: .named(Self.space))
+            .updating($chartSwiping) { _, isSwiping, _ in isSwiping = true }
+            .onChanged { value in
+                if swipeMode == nil {
+                    let dx = value.translation.width, dy = value.translation.height
+                    swipeMode = abs(dx) > abs(dy) * 1.3 && swipeAllowed(from: value.startLocation, figures: figures, plot: plot)
+                    if swipeMode == true { settle() }
+                }
+                guard swipeMode == true else { return }
+                let charts = HomeChart.allCases
+                let index = charts.firstIndex(of: chart) ?? 0
+                var dx = value.translation.width
+                // Nothing further that way: the chart only gives a little.
+                if (dx > 0 && index == 0) || (dx < 0 && index == charts.count - 1) { dx *= 0.3 }
+                swipe = reduceMotion ? 0 : dx
+            }
+            .onEnded { value in
+                defer { swipeMode = nil }
+                guard swipeMode == true else { return }
+                let charts = HomeChart.allCases
+                let index = charts.firstIndex(of: chart) ?? 0
+                let dx = value.translation.width, predicted = value.predictedEndTranslation.width
+                let step = dx < -60 || predicted < -160 ? 1 : dx > 60 || predicted > 160 ? -1 : 0
+                if step != 0, let next = charts[at: index + step] {
+                    haptics.tick()
+                    go(to: next, settlesBuild: false)
+                } else {
+                    resetChartSwipe()
+                }
+            }
+    }
+
+    /// The gesture and chart share these hit areas in chart coordinates.
+    func swipeAllowed(from start: CGPoint, figures: HomeFigures, plot: HomeMonthsChart.Plot) -> Bool {
+        let point = ChartSpace.point(at: start, in: chartFrame)
+        switch chart {
+        case .months: return !plot.hitRects.contains { $0.contains(point) }
+        case .category: return figures.breakdown.slices.isEmpty || !RulerGeometry.strip.contains(point)
+        case .subs: return figures.railItems.isEmpty || !RailGeometry.ringStrip.contains(point)
+        }
+    }
+
+    func resetChartSwipe() {
+        swipeMode = nil
+        guard swipe != 0 else { return }
+        withAnimation(.spring(duration: 0.35, bounce: 0.1)) { swipe = 0 }
+    }
+
+    func go(to next: HomeChart) {
+        go(to: next, settlesBuild: true)
+    }
+
+    /// Update the direction before the request changes the rendered chart.
+    func go(to next: HomeChart, settlesBuild: Bool) {
+        guard next != chart else {
+            requestedChart = chart
+            resetChartSwipe()
+            return
+        }
+        if settlesBuild { settle() }
+        let charts = HomeChart.allCases
+        pageForward = (charts.firstIndex(of: next) ?? 0) > (charts.firstIndex(of: chart) ?? 0)
+        requestedChart = next
+    }
+}
+
+private struct HomeSelection {
+    var pick: HomePick = .none
+    var movingBack = false
+}
+
+enum HomeChartEvent {
+    case settle
+    case dismiss
+    /// An omitted direction starts from rest. An explicit nil keeps the current direction.
+    case pick(HomePick, movingBack: Bool? = false)
+}
+
+/// The chart reads the rendered pick and sends events to Home.
+@MainActor
+struct HomeChartContext {
+    let pick: HomePick
+    /// The current pick expressed against this chart's data, including updates from this gesture.
+    let currentPick: () -> HomePick
+    let isOnScreen: Bool
+    let settles: Int
+    let haptics: RailHaptics
+    let send: (HomeChartEvent) -> Void
+}
+
+struct ChartDrag {
+    let finger: CGFloat
+    let overshooting: Bool
+}
+
+/// No subscriptions to draw, or their prices cannot be added up.
+struct HomeEmptyChart: View {
+    let text: String
+    let figures: HomeFigures
+    let onSettings: () -> Void
+
+    var body: some View {
         VStack(spacing: 10) {
             Text(verbatim: figures.unratedText ?? text)
                 .font(PhoneDS.font(.sans, 15))
@@ -330,21 +480,5 @@ struct HomeScreen: View {
         }
         .frame(width: 240)
         .position(x: ChartSpace.width / 2, y: ChartSpace.height / 2)
-    }
-
-    /// A tap outside the chart's marks: back to the average, as a release used to be.
-    /// On Months it also returns the shared month to today.
-    func dismissSelection() {
-        settles += 1
-        let monthPicked = chart == .months && pickedMonth != nil
-        guard rail.isActive || arc != nil || cube.slab != nil || months.isActive || monthPicked else { return }
-        rail = ScrubState()
-        arc = nil
-        cube = CubePick()
-        months = ScrubState()
-        if chart == .months {
-            pickedMonth = nil
-            filledMonth = nil
-        }
     }
 }
