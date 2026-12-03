@@ -29,6 +29,35 @@ public struct SyncConflict: Codable, Hashable, Sendable, Identifiable {
         if let selected { return .save(selected) }
         return .delete(recordID)
     }
+
+    /// Whether iCloud's side is a typed rate that came with no currency, from an Obolo 1.0
+    /// after the move to version 2: keeping it needs the currency it was typed in.
+    public var needsQuoteCurrency: Bool {
+        guard case .manualRate(_, let rate)? = remote else { return false }
+        return rate.base == nil
+    }
+
+    /// The changes that keep the selected side, with the currency the user says iCloud's
+    /// rate was typed in when it came without one (`needsQuoteCurrency`). Empty when that
+    /// currency is missing or can't be the rate's.
+    ///
+    /// A rate for what is now the base turns round: 1 USD = 0.80 EUR, with USD as the base,
+    /// is kept as 1 EUR = 1.25 USD.
+    public func resolution(_ choice: SyncConflictChoice, quotedIn: String?, baseCurrency: String) -> [SyncChange] {
+        guard choice == .remote, needsQuoteCurrency, case .manualRate(let currency, var rate)? = remote else {
+            return [resolution(choice)]
+        }
+        guard let quotedIn else { return [] }
+        let code = Subscription.normalizedCurrency(currency)
+        let quote = Subscription.normalizedCurrency(quotedIn)
+        guard quote.count == 3, quote != code, rate.value > 0 else { return [] }
+        guard code == Subscription.normalizedCurrency(baseCurrency) else {
+            rate.base = quote
+            return [.save(.manualRate(currency: code, rate: rate))]
+        }
+        let turned = SyncedManualRate(value: 1 / rate.value, updatedAt: rate.updatedAt, base: code)
+        return [.delete(recordID), .save(.manualRate(currency: quote, rate: turned))]
+    }
 }
 
 public enum SyncConflictChoice: String, Codable, Hashable, Sendable {
@@ -95,26 +124,29 @@ public enum SyncMerge {
         let baseRecords = normalizedBase.recordMap
         let localRecords = normalizedLocal.recordMap
         let remoteRecords = normalizedRemote.recordMap
+        // Looked for in the records as they came: one for what is now the base would be
+        // gone from the normalized ones, and deleted from iCloud without a word.
+        let unknownCurrency = ratesOfUnknownCurrency(base: base, remote: remote)
         let ids = Set(baseRecords.keys)
             .union(localRecords.keys)
             .union(remoteRecords.keys)
+            .union(unknownCurrency.keys)
             .sorted()
 
         var mergedRecords: [SyncRecordID: SyncRecord] = [:]
         var conflicts: [SyncConflict] = []
-        let unknownCurrency = ratesOfUnknownCurrency(base: base, remote: remote)
 
         for id in ids {
             let baseValue = baseRecords[id]
             let localValue = localRecords[id]
             let remoteValue = remoteRecords[id]
 
-            if localValue == remoteValue {
-                mergedRecords[id] = localValue
-            } else if let unknown = unknownCurrency[id] {
+            if let unknown = unknownCurrency[id] {
                 // Kept as it is here until the user says which to keep.
                 mergedRecords[id] = localValue
                 conflicts.append(SyncConflict(recordID: id, base: baseValue, local: localValue, remote: unknown))
+            } else if localValue == remoteValue {
+                mergedRecords[id] = localValue
             } else if localValue == baseValue {
                 mergedRecords[id] = remoteValue
             } else if remoteValue == baseValue {

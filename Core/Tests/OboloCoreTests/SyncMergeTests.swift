@@ -310,6 +310,53 @@ struct SyncMergeTests {
         #expect(first.conflicts.isEmpty && first.document.manualRates["CHF"]?.base == "EUR")
     }
 
+    @Test("A queued Obolo 1.0 rate for what is now the base is reviewed, not deleted from iCloud")
+    func offlineEditForTheNewBase() throws {
+        // The cloud library moved from EUR to USD, and to version 2.
+        var ancestor = Self.document()
+        ancestor.preferences.baseCurrency = "USD"
+        ancestor.schemaVersion = 2
+        let local = ancestor
+        // An Obolo 1.0 on EUR sends the 1 USD = 0.80 EUR it had queued.
+        var remote = ancestor
+        let queued = SyncedManualRate(value: Fixed.money("0.80"), updatedAt: Fixed.today)
+        remote.manualRates["USD"] = queued
+
+        let result = try Self.merge(base: ancestor, local: local, remote: remote)
+
+        #expect(result.conflicts.map(\.recordID) == [.manualRate("USD")])
+        #expect(result.changesForRemoteStore.changes.isEmpty)
+        let conflict = try #require(result.conflicts.first)
+        #expect(conflict.needsQuoteCurrency && conflict.local == nil)
+        // Kept in euros, it turns round: 1 EUR = 1.25 USD.
+        let kept = conflict.resolution(.remote, quotedIn: "EUR", baseCurrency: "USD")
+        #expect(kept == [
+            .delete(.manualRate("USD")),
+            .save(.manualRate(currency: "EUR", rate: SyncedManualRate(value: Fixed.money("1.25"), updatedAt: queued.updatedAt, base: "USD"))),
+        ])
+        // Nothing is kept without a currency, nor in its own.
+        #expect(conflict.resolution(.remote, quotedIn: nil, baseCurrency: "USD").isEmpty)
+        #expect(conflict.resolution(.remote, quotedIn: "USD", baseCurrency: "USD").isEmpty)
+        // This device's side deletes it.
+        #expect(conflict.resolution(.local, quotedIn: nil, baseCurrency: "USD") == [.delete(.manualRate("USD"))])
+    }
+
+    @Test("Using iCloud's rate of unknown currency keeps it in the currency the user picks")
+    func unknownRateTakesTheCurrencyPicked() throws {
+        var ancestor = Self.document()
+        ancestor.preferences.baseCurrency = "USD"
+        ancestor.schemaVersion = 2
+        var remote = ancestor
+        remote.manualRates["CHF"] = SyncedManualRate(value: 1, updatedAt: Fixed.today)
+        let conflict = try #require(try Self.merge(base: ancestor, local: ancestor, remote: remote).conflicts.first)
+        let kept = conflict.resolution(.remote, quotedIn: "eur", baseCurrency: "USD")
+        #expect(kept == [.save(.manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: Fixed.today, base: "EUR")))])
+        // Merged again, as the app does with the side picked, it is no conflict.
+        let picked = ancestor.applying(SyncChangeSet(changes: kept))
+        let again = try Self.merge(base: ancestor, local: ancestor, remote: picked)
+        #expect(again.conflicts.isEmpty && again.document.manualRates["CHF"]?.base == "EUR")
+    }
+
     @Test("Rates that differ only far after the point stay apart in a conflict")
     func smallRatesReadApart() {
         let locale = Locale(identifier: "en_GB")
@@ -399,19 +446,19 @@ struct SyncMergeTests {
 
     @Test("Two Macs that enter the same rate in the same second agree, and different rates still conflict")
     func sameSecondRateEdits() throws {
-        let base = Self.document(rates: ["USD": SyncedManualRate(value: 0.9, updatedAt: Fixed.today)])
+        let base = Self.document(rates: ["USD": SyncedManualRate(value: 0.9, updatedAt: Fixed.today, base: "EUR")])
         let second = Fixed.today.addingTimeInterval(3_600)
         var local = base
-        local.manualRates["USD"] = SyncedManualRate(value: 0.92, updatedAt: second.addingTimeInterval(0.1))
+        local.manualRates["USD"] = SyncedManualRate(value: 0.92, updatedAt: second.addingTimeInterval(0.1), base: "EUR")
         var remote = base
-        remote.manualRates["USD"] = SyncedManualRate(value: 0.92, updatedAt: second.addingTimeInterval(0.8))
+        remote.manualRates["USD"] = SyncedManualRate(value: 0.92, updatedAt: second.addingTimeInterval(0.8), base: "EUR")
 
         let same = try Self.merge(base: base, local: local, remote: remote)
 
         #expect(same.conflicts.isEmpty)
         #expect(same.document.manualRates["USD"] == SyncedManualRate(value: 0.92, updatedAt: second, base: "EUR"))
 
-        remote.manualRates["USD"] = SyncedManualRate(value: 0.95, updatedAt: second.addingTimeInterval(0.8))
+        remote.manualRates["USD"] = SyncedManualRate(value: 0.95, updatedAt: second.addingTimeInterval(0.8), base: "EUR")
         let different = try Self.merge(base: base, local: local, remote: remote)
 
         #expect(different.conflicts.map(\.recordID) == [.manualRate("USD")])
