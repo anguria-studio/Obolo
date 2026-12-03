@@ -186,6 +186,56 @@ struct CloudKitSyncServiceTests {
         #expect(state.pendingChanges.isEmpty)
     }
 
+    @Test("A newer edit that comes in while a choice applies stays for review, and the choice doesn't go to iCloud over it")
+    func settleKeepsNewerEdit() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        func rate(_ value: Decimal) -> SyncRecord { .manualRate(currency: "CHF", rate: SyncedManualRate(value: value, updatedAt: day, base: "USD")) }
+        let chosen = SyncConflict(recordID: .manualRate("CHF"), base: nil, local: rate(1), remote: rate(Decimal(string: "1.10")!))
+        let newer = SyncConflict(recordID: .manualRate("CHF"), base: nil, local: rate(1), remote: rate(Decimal(string: "1.30")!))
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.conflicts = [newer]
+        var applied = emptyDocument()
+        applied.manualRates["CHF"] = SyncedManualRate(value: Decimal(string: "1.10")!, updatedAt: day, base: "USD")
+        let result = SyncMergeResult(
+            document: applied, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []),
+            changesForRemoteStore: SyncChangeSet(changes: [.save(rate(Decimal(string: "1.10")!))])
+        )
+
+        state.settle(chosen, merged: result, cloudChanges: [.save(rate(Decimal(string: "1.10")!))])
+
+        // Still to decide, against what this device has now.
+        #expect(state.conflicts.map(\.remote) == [rate(Decimal(string: "1.30")!)])
+        #expect(state.conflicts.first?.local == applied.recordMap[.manualRate("CHF")])
+        #expect(state.pendingChanges.isEmpty)
+    }
+
+    @Test("Settling one conflict reads this device's side of the others from the library again")
+    func settleRefreshesOtherConflicts() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let usd = SyncConflict(
+            recordID: .manualRate("USD"), base: nil, local: nil,
+            remote: .manualRate(currency: "USD", rate: SyncedManualRate(value: Decimal(string: "0.80")!, updatedAt: day))
+        )
+        let pound = SyncedManualRate(value: Decimal(string: "1.20")!, updatedAt: day, base: "EUR")
+        let gbp = SyncConflict(
+            recordID: .manualRate("GBP"), base: nil, local: nil,
+            remote: .manualRate(currency: "GBP", rate: SyncedManualRate(value: 2, updatedAt: day, base: "USD"))
+        )
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.conflicts = [gbp, usd]
+        // Keeping the dollar rate turned a pound rate round here.
+        var applied = emptyDocument()
+        applied.manualRates["GBP"] = pound
+        let result = SyncMergeResult(document: applied, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: []))
+
+        state.settle(usd, merged: result, cloudChanges: [.delete(.manualRate("USD")), .save(.manualRate(currency: "GBP", rate: pound))])
+
+        // Not "Deleted" any more: keeping this device's side keeps the rate.
+        #expect(state.conflicts.map(\.recordID) == [.manualRate("GBP")])
+        #expect(state.conflicts.first?.local == .manualRate(currency: "GBP", rate: pound))
+        #expect(state.conflicts.first?.resolution(.local) == .save(.manualRate(currency: "GBP", rate: pound)))
+    }
+
     @Test("The durable queue repairs duplicate record entries")
     func durableQueueRepairsDuplicates() {
         let original = syncedSubscription(name: "Original")

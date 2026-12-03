@@ -83,6 +83,33 @@ struct CloudSyncStateFile: Codable, Sendable {
         pendingChanges = latest.keys.sorted().compactMap { latest[$0] }
     }
 
+    /// Folds in iCloud's side of `resolved`, once the library has applied it as `result`.
+    ///
+    /// A newer edit of the same record that came in meanwhile is another question: it stays
+    /// for review, and this choice doesn't go to iCloud over it. This device's side of each
+    /// conflict left is read again from the library, since keeping one can change another's:
+    /// a turned-round rate, for one.
+    mutating func settle(_ resolved: SyncConflict, merged result: SyncMergeResult, cloudChanges: [SyncChange]) {
+        let recordID = resolved.recordID
+        let newerEdit = conflicts.contains { $0.recordID == recordID && $0 != resolved }
+        conflicts.removeAll { $0 == resolved }
+        if !newerEdit {
+            pendingRemoteAssets.removeValue(forKey: CloudKitRecordCodec.recordID(for: recordID).recordName)
+        }
+        let records = result.document.recordMap
+        conflicts = Array(Set((conflicts + result.conflicts).map { conflict in
+            var conflict = conflict
+            conflict.local = records[conflict.recordID]
+            return conflict
+        }))
+        .filter { $0.local != $0.remote }
+        .sorted { $0.recordID < $1.recordID }
+        // In order: the picked currency's writes win over the merge's.
+        for changes in [result.changesForRemoteStore.changes, cloudChanges] {
+            enqueue(SyncChangeSet(changes: changes.filter { !newerEdit || $0.recordID != recordID }))
+        }
+    }
+
     mutating func removePendingChange(
         for id: SyncRecordID,
         when expected: SyncChange
@@ -1110,18 +1137,12 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
             guard var currentState = self.state,
                   !currentState.accountNeedsApproval else { return false }
-            currentState.conflicts.removeAll { $0.recordID == recordID }
-            currentState.pendingRemoteAssets.removeValue(
-                forKey: CloudKitRecordCodec.recordID(for: recordID).recordName
+            currentState.settle(
+                conflict, merged: result,
+                // iCloud still has the rate without its currency: it goes back with the one
+                // picked.
+                cloudChanges: conflict.needsQuoteCurrency ? changes : []
             )
-            currentState.conflicts.append(contentsOf: result.conflicts)
-            currentState.conflicts = Array(Set(currentState.conflicts)).sorted {
-                $0.recordID < $1.recordID
-            }
-            currentState.enqueue(result.changesForRemoteStore)
-            // iCloud still has the rate without its currency: it goes back with the one
-            // picked.
-            if conflict.needsQuoteCurrency { currentState.enqueue(SyncChangeSet(changes: changes)) }
             currentState.localIconFingerprints = iconFingerprints(in: result.document)
             do {
                 try persist(currentState)
