@@ -30,7 +30,7 @@ enum TestDay {
     @MainActor
     static func launch(_ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-today", text] + arguments
+        app.launchArguments += ["-today", text] + arguments
         app.launch()
         return app
     }

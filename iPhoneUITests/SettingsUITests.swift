@@ -55,10 +55,10 @@ final class SettingsUITests: XCTestCase {
         XCTAssertEqual(francs.value as? String, "No rate")
         francs.tap()
         XCTAssertTrue(field.waitForHittable())
-        field.typeText(testNumber(1.1, fractionDigits: 1))
+        field.typeText(testNumber(1.1, fractionDigits: 1, in: app))
         app.buttons["rate-done"].tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(francs.waitForValue(testNumber(1.1, fractionDigits: 1)))
+        XCTAssertTrue(francs.waitForValue(testNumber(1.1, fractionDigits: 1, in: app)))
         XCTAssertTrue(francs.label.hasSuffix("CHF · yours"), francs.label)
         // One row is open at a time, and going back folds it.
         app.descendants(matching: .any)["rate-USD"].firstMatch.tap()

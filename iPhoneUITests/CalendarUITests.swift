@@ -9,7 +9,7 @@ final class CalendarUITests: XCTestCase {
 
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-today", "2026-11-24", "-fixture", "calendar", "-tab", "calendar"]
+        app.launchArguments += ["-today", "2026-11-24", "-fixture", "calendar", "-tab", "calendar"]
         app.launch()
         XCTAssertTrue(day(app, "2026-11-24").waitForExistence(timeout: 10))
         return app
@@ -40,7 +40,7 @@ final class CalendarUITests: XCTestCase {
         day(app, "2026-11-19").tap()
         XCTAssertTrue(app.buttons["Dollar plan"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["Yearly app"].exists)
-        XCTAssertTrue((app.buttons["Dollar plan"].value as? String)?.hasPrefix("AI tools, \(testNumber(121.71, fractionDigits: 2))") == true)
+        XCTAssertTrue((app.buttons["Dollar plan"].value as? String)?.hasPrefix("AI tools, \(testNumber(121.71, fractionDigits: 2, in: app))") == true)
         XCTAssertTrue(app.buttons["Single"].waitForNonExistence(timeout: 3))
         day(app, "2026-11-20").tap()
         expectLine(app, hasPrefix: "Fri 20 Nov, no payments")

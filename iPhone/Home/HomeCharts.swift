@@ -100,6 +100,7 @@ struct ChartTap: View {
     let onTap: (CGPoint) -> Void
     /// Held by reference: a moving finger has nothing to redraw.
     @State private var finger = Finger()
+    @GestureState private var touching = false
 
     @MainActor
     private final class Finger { var touch = ChartTouch() }
@@ -109,15 +110,20 @@ struct ChartTap: View {
             .fill(Color.black.opacity(0.001))
             .contentShape(Rectangle())
             .gesture(
-                // The tap decides whether it is one (a swipe or a long press is not); the
-                // drag beside it only notes where the finger went down.
-                SpatialTapGesture().onEnded { value in
-                    onTap(finger.touch.tapped(at: value.location))
-                }
-                .simultaneously(with: DragGesture(minimumDistance: 0).onChanged { value in
-                    finger.touch.moved(from: value.startLocation, to: value.location)
-                })
+                DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, isTouching, _ in isTouching = true }
+                    .onChanged { value in
+                        finger.touch.moved(from: value.startLocation, to: value.location, at: value.time)
+                    }
+                    .onEnded { value in
+                        if let point = finger.touch.lifted(from: value.startLocation, to: value.location, at: value.time) {
+                            onTap(point)
+                        }
+                    }
             )
+            .onChange(of: touching) { _, isTouching in
+                if !isTouching { finger.touch = ChartTouch() }
+            }
     }
 }
 

@@ -1,7 +1,15 @@
 import XCTest
 
-func testNumber(_ value: Decimal, fractionDigits: Int) -> String {
-    value.formatted(.number.precision(.fractionLength(fractionDigits)))
+@MainActor
+func testNumber(_ value: Decimal, fractionDigits: Int, in app: XCUIApplication) -> String {
+    let arguments = app.launchArguments
+    let locale: Locale
+    if let option = arguments.lastIndex(of: "-AppleLocale"), option + 1 < arguments.count {
+        locale = Locale(identifier: arguments[option + 1])
+    } else {
+        locale = .current
+    }
+    return value.formatted(.number.locale(locale).grouping(.never).precision(.fractionLength(fractionDigits)))
 }
 
 extension XCUIApplication {

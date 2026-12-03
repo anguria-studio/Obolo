@@ -48,16 +48,16 @@ final class FormUITests: XCTestCase {
         XCTAssertFalse(app.buttons["form-save"].isEnabled)
         XCTAssertEqual(app.staticTexts["form-price-line"].label, "Price is required")
         app.textFields["form-amount"].tap()
-        app.textFields["form-amount"].typeText(testNumber(7.5, fractionDigits: 1))
+        app.textFields["form-amount"].typeText(testNumber(7.5, fractionDigits: 1, in: app))
         XCTAssertTrue(app.buttons["form-save"].isEnabled)
-        XCTAssertTrue(app.staticTexts["form-price-line"].label.hasPrefix(testNumber(90.00, fractionDigits: 2)))
+        XCTAssertTrue(app.staticTexts["form-price-line"].label.hasPrefix(testNumber(90.00, fractionDigits: 2, in: app)))
         // Written out once it is left.
         app.textFields["form-name"].tap()
-        XCTAssertEqual(app.textFields["form-amount"].value as? String, testNumber(7.50, fractionDigits: 2))
+        XCTAssertEqual(app.textFields["form-amount"].value as? String, testNumber(7.50, fractionDigits: 2, in: app))
         app.buttons["form-save"].tap()
         expectClosed(app)
         XCTAssertTrue(app.buttons["Aardvark"].waitForExistence(timeout: 3))
-        XCTAssertTrue((app.buttons["Aardvark"].value as? String)?.contains(testNumber(7.50, fractionDigits: 2)) == true)
+        XCTAssertTrue((app.buttons["Aardvark"].value as? String)?.contains(testNumber(7.50, fractionDigits: 2, in: app)) == true)
     }
 
     func testEditWithoutChangesClosesAndKeepsEverything() {
@@ -235,7 +235,7 @@ final class FormUITests: XCTestCase {
         new(app)
         app.typeText("Aardvark")
         app.textFields["form-amount"].tap()
-        app.textFields["form-amount"].typeText(testNumber(7.5, fractionDigits: 1))
+        app.textFields["form-amount"].typeText(testNumber(7.5, fractionDigits: 1, in: app))
         app.buttons["form-First payment"].tap()
         XCTAssertTrue(app.buttons["day-done"].waitForHittable())
         wheel(app, "\(TestDay.year)").adjust(toPickerWheelValue: "\(TestDay.year - 2)")
@@ -304,17 +304,17 @@ final class FormUITests: XCTestCase {
         app.buttons["form-add-change"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         app.typeText("20")
-        XCTAssertEqual(app.textFields["form-starting"].value as? String, testNumber(14.99, fractionDigits: 2))
+        XCTAssertEqual(app.textFields["form-starting"].value as? String, testNumber(14.99, fractionDigits: 2, in: app))
         // One cycle after the first payment, years ago: it is today's price.
         app.textFields["form-name"].tap()
-        XCTAssertTrue(app.textFields["form-change-0"].waitForValue(testNumber(20.00, fractionDigits: 2)))
-        XCTAssertEqual(app.textFields["form-amount"].value as? String, testNumber(20.00, fractionDigits: 2))
+        XCTAssertTrue(app.textFields["form-change-0"].waitForValue(testNumber(20.00, fractionDigits: 2, in: app)))
+        XCTAssertEqual(app.textFields["form-amount"].value as? String, testNumber(20.00, fractionDigits: 2, in: app))
         // The large amount edits that one.
         app.textFields["form-amount"].tap()
         app.textFields["form-amount"].typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5) + "21")
         app.textFields["form-name"].tap()
-        XCTAssertTrue(app.textFields["form-change-0"].waitForValue(testNumber(21.00, fractionDigits: 2)))
-        XCTAssertEqual(app.textFields["form-starting"].value as? String, testNumber(14.99, fractionDigits: 2))
+        XCTAssertTrue(app.textFields["form-change-0"].waitForValue(testNumber(21.00, fractionDigits: 2, in: app)))
+        XCTAssertEqual(app.textFields["form-starting"].value as? String, testNumber(14.99, fractionDigits: 2, in: app))
         app.buttons["form-save"].tap()
         expectClosed(app)
         XCTAssertTrue(app.descendants(matching: .any)["detail-price-1"].waitForExistence(timeout: 3))
@@ -336,7 +336,7 @@ final class FormUITests: XCTestCase {
         XCTAssertTrue(app.pickerWheels.firstMatch.waitForExistence(timeout: 2))
         // Removed while its wheels are open: they go with it.
         app.buttons["form-remove-change-0"].tap()
-        XCTAssertTrue(app.textFields["form-amount"].waitForValue(testNumber(14.99, fractionDigits: 2)))
+        XCTAssertTrue(app.textFields["form-amount"].waitForValue(testNumber(14.99, fractionDigits: 2, in: app)))
         app.buttons["form-save"].tap()
         expectClosed(app)
         XCTAssertFalse(app.descendants(matching: .any)["detail-price-1"].exists)
@@ -375,7 +375,7 @@ final class FormUITests: XCTestCase {
         expectClosed(app)
         for _ in 0..<4 where !app.buttons["Options"].exists { app.swipeUp(velocity: .slow) }
         let value = app.buttons["Options"].value as? String ?? ""
-        XCTAssertTrue(value.contains("about \(testNumber(3, fractionDigits: 2))"), value)
+        XCTAssertTrue(value.contains("about \(testNumber(3, fractionDigits: 2, in: app))"), value)
     }
 
     // MARK: Logos, from a stub

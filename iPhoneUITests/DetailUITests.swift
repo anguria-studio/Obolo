@@ -43,7 +43,7 @@ final class DetailUITests: XCTestCase {
         let app = launch()
         open(app, "Dollar plan")
         let readout = app.descendants(matching: .any)["detail-readout"]
-        XCTAssertTrue(readout.label.hasPrefix("AI tools, \(testNumber(121.71, fractionDigits: 2))"), readout.label)
+        XCTAssertTrue(readout.label.hasPrefix("AI tools, \(testNumber(121.71, fractionDigits: 2, in: app))"), readout.label)
         XCTAssertTrue(readout.label.hasSuffix("/ yr"), readout.label)
         // The facts, and the next payment as one element.
         XCTAssertTrue((app.descendants(matching: .any)["A year"].firstMatch.value as? String)?.contains("€") == true)
