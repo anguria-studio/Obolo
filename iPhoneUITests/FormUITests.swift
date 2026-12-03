@@ -16,18 +16,16 @@ final class FormUITests: XCTestCase {
     private func new(_ app: XCUIApplication) {
         app.buttons["Add subscription"].firstMatch.tap()
         XCTAssertTrue(app.textFields["form-name"].waitForExistence(timeout: 3))
-        sleep(1)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
     }
 
     private func edit(_ app: XCUIApplication, _ name: String) {
-        let card = app.buttons[name].firstMatch
-        for _ in 0..<6 where !card.exists || card.frame.maxY > 780 { app.swipeUp(velocity: .slow) }
+        let card = app.revealSubscription(name)
+        XCTAssertTrue(card.waitForHittable())
         card.tap()
-        XCTAssertTrue(app.buttons["detail-edit"].waitForExistence(timeout: 3))
-        sleep(1)
+        XCTAssertTrue(app.buttons["detail-edit"].waitForHittable())
         app.buttons["detail-edit"].tap()
-        XCTAssertTrue(app.textFields["form-name"].waitForExistence(timeout: 3))
-        sleep(1)
+        XCTAssertTrue(app.textFields["form-name"].waitForHittable())
     }
 
     private func expectClosed(_ app: XCUIApplication) {
@@ -37,7 +35,7 @@ final class FormUITests: XCTestCase {
 
     private func closePanel(_ app: XCUIApplication) {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.9)).tap()
-        sleep(1)
+        XCTAssertTrue(app.buttons["form-close"].waitForHittable())
     }
 
     func testNewWithTheFewestFields() {
@@ -50,16 +48,16 @@ final class FormUITests: XCTestCase {
         XCTAssertFalse(app.buttons["form-save"].isEnabled)
         XCTAssertEqual(app.staticTexts["form-price-line"].label, "Price is required")
         app.textFields["form-amount"].tap()
-        app.textFields["form-amount"].typeText("7,5")
+        app.textFields["form-amount"].typeText(testNumber(7.5, fractionDigits: 1, in: app))
         XCTAssertTrue(app.buttons["form-save"].isEnabled)
-        XCTAssertTrue(app.staticTexts["form-price-line"].label.hasPrefix("90,00"))
+        XCTAssertTrue(app.staticTexts["form-price-line"].label.hasPrefix(testNumber(90.00, fractionDigits: 2, in: app)))
         // Written out once it is left.
         app.textFields["form-name"].tap()
-        XCTAssertEqual(app.textFields["form-amount"].value as? String, "7,50")
+        XCTAssertEqual(app.textFields["form-amount"].value as? String, testNumber(7.50, fractionDigits: 2, in: app))
         app.buttons["form-save"].tap()
         expectClosed(app)
         XCTAssertTrue(app.buttons["Aardvark"].waitForExistence(timeout: 3))
-        XCTAssertTrue((app.buttons["Aardvark"].value as? String)?.contains("7,50") == true)
+        XCTAssertTrue((app.buttons["Aardvark"].value as? String)?.contains(testNumber(7.50, fractionDigits: 2, in: app)) == true)
     }
 
     func testEditWithoutChangesClosesAndKeepsEverything() {
@@ -74,12 +72,11 @@ final class FormUITests: XCTestCase {
         app.buttons["form-close"].tap()
         expectClosed(app)
         app.buttons["detail-edit"].tap()
-        XCTAssertTrue(app.buttons["form-save"].waitForExistence(timeout: 3))
-        sleep(1)
+        XCTAssertTrue(app.buttons["form-save"].waitForHittable())
         app.buttons["form-save"].tap()
         expectClosed(app)
         app.buttons["detail-close"].tap()
-        sleep(1)
+        XCTAssertTrue(app.buttons["detail-close"].waitForNonExistence(timeout: 3))
         XCTAssertEqual(app.buttons["Old monthly"].firstMatch.value as? String, before)
     }
 
@@ -95,12 +92,10 @@ final class FormUITests: XCTestCase {
         let alert = app.alerts["Discard changes?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 2))
         alert.buttons["Keep editing"].tap()
-        sleep(1)
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
         XCTAssertEqual(app.textFields["form-name"].value as? String, "Half")
         // Swiped down, it asks too.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.115)).press(
-            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)), withVelocity: .fast, thenHoldForDuration: 0
-        )
+        app.dismissSheet(from: app.staticTexts["form-title"])
         XCTAssertTrue(alert.waitForExistence(timeout: 3))
         alert.buttons["Discard"].tap()
         expectClosed(app)
@@ -118,30 +113,26 @@ final class FormUITests: XCTestCase {
         XCTAssertTrue(app.buttons["panel-USD"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["panel-EUR"].isSelected)
         app.buttons["panel-USD"].tap()
-        sleep(1)
-        XCTAssertEqual(app.buttons["form-currency"].label, "Currency, USD")
+        XCTAssertTrue(app.buttons["form-currency"].waitForLabel("Currency, USD"))
 
         app.buttons["form-Category"].tap()
         XCTAssertTrue(app.buttons["category-Music"].waitForExistence(timeout: 2))
         XCTAssertFalse(app.buttons["form-Category"].isHittable)
         app.buttons["category-Music"].tap()
-        sleep(1)
-        XCTAssertEqual(app.buttons["form-Category"].value as? String, "Music")
+        XCTAssertTrue(app.buttons["form-Category"].waitForValue("Music"))
 
         app.buttons["form-Repeats"].tap()
         XCTAssertTrue(app.buttons["panel-Yearly"].waitForExistence(timeout: 2))
         app.buttons["panel-Yearly"].tap()
-        sleep(1)
-        XCTAssertEqual(app.buttons["form-Repeats"].value as? String, "Yearly")
+        XCTAssertTrue(app.buttons["form-Repeats"].waitForValue("Yearly"))
         app.buttons["form-Repeats"].tap()
         app.buttons["panel-Other…"].tap()
-        sleep(1)
-        XCTAssertEqual(app.textFields["form-count"].value as? String, "2")
+        XCTAssertTrue(app.textFields["form-count"].waitForValue("2"))
         app.buttons["Months"].tap()
         // At its far end, after the number.
         app.textFields["form-count"].coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()
         app.textFields["form-count"].typeText("\(XCUIKeyboardKey.delete.rawValue)6")
-        sleep(1)
+        XCTAssertTrue(app.textFields["form-count"].waitForValue("6"))
 
         app.buttons["form-icon"].tap()
         XCTAssertTrue(app.buttons["Letter"].waitForExistence(timeout: 2))
@@ -167,6 +158,11 @@ final class FormUITests: XCTestCase {
 
     private func value(_ app: XCUIApplication, _ row: String) -> String { app.buttons["form-\(row)"].value as? String ?? "" }
 
+    private func expectYear(_ app: XCUIApplication, _ year: Int, line: UInt = #line) {
+        let first = app.buttons["form-First payment"]
+        XCTAssertTrue(first.waitUntil(NSPredicate(format: "value ENDSWITH %@", "\(year)")), line: line)
+    }
+
     func testTheWheelsOpenSpinAndFold() {
         let app = launch()
         new(app)
@@ -175,11 +171,11 @@ final class FormUITests: XCTestCase {
         app.buttons["form-First payment"].tap()
         // Empty: today at once. The keyboard goes, and the pills can be reached.
         XCTAssertTrue(app.buttons["day-today"].waitForExistence(timeout: 2))
-        sleep(1)
-        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
         // On one line: No date, then Today and Done together on the right.
         let none = app.buttons["day-none"], now = app.buttons["day-today"], done = app.buttons["day-done"]
-        XCTAssertTrue(none.isHittable && now.isHittable && done.isHittable)
+        XCTAssertTrue(done.waitForHittable())
+        XCTAssertTrue(none.isHittable && now.isHittable)
         XCTAssertEqual(done.label, "Done")
         XCTAssertEqual(none.frame.midY, done.frame.midY, accuracy: 0.5)
         XCTAssertEqual(now.frame.midY, done.frame.midY, accuracy: 0.5)
@@ -192,15 +188,13 @@ final class FormUITests: XCTestCase {
 
         // It is kept as a wheel settles, before any Done.
         wheel(app, "\(TestDay.year)").adjust(toPickerWheelValue: "\(TestDay.year - 2)")
-        sleep(1)
-        XCTAssertTrue(value(app, "First payment").hasSuffix("\(TestDay.year - 2)"), value(app, "First payment"))
+        expectYear(app, TestDay.year - 2)
         // Today brings it back, and leaves it open.
         app.buttons["day-today"].tap()
-        sleep(1)
-        XCTAssertEqual(value(app, "First payment"), today)
+        XCTAssertTrue(app.buttons["form-First payment"].waitForValue(today))
         XCTAssertTrue(app.buttons["day-today"].exists)
         wheel(app, "\(TestDay.year)").adjust(toPickerWheelValue: "\(TestDay.year - 1)")
-        sleep(1)
+        expectYear(app, TestDay.year - 1)
         // The row folds it, with what was picked.
         app.buttons["form-First payment"].tap()
         XCTAssertTrue(app.buttons["day-today"].waitForNonExistence(timeout: 2))
@@ -209,7 +203,6 @@ final class FormUITests: XCTestCase {
         let kept = value(app, "First payment")
         app.buttons["form-First payment"].tap()
         XCTAssertTrue(app.buttons["day-none"].waitForExistence(timeout: 2))
-        sleep(1)
         XCTAssertEqual(value(app, "First payment"), kept)
         // No date clears and folds.
         app.buttons["day-none"].tap()
@@ -221,10 +214,9 @@ final class FormUITests: XCTestCase {
         let app = launch()
         new(app)
         app.buttons["form-First payment"].tap()
-        XCTAssertTrue(app.buttons["day-done"].waitForExistence(timeout: 2))
-        sleep(1)
+        XCTAssertTrue(app.buttons["day-done"].waitForHittable())
         wheel(app, "\(TestDay.year)").adjust(toPickerWheelValue: "\(TestDay.year - 2)")
-        sleep(1)
+        expectYear(app, TestDay.year - 2)
         let picked = value(app, "First payment")
         XCTAssertTrue(picked.hasSuffix("\(TestDay.year - 2)"), picked)
         app.buttons["day-done"].tap()
@@ -233,7 +225,6 @@ final class FormUITests: XCTestCase {
         // The row still opens and folds them.
         app.buttons["form-First payment"].tap()
         XCTAssertTrue(app.buttons["day-done"].waitForExistence(timeout: 2))
-        sleep(1)
         app.buttons["form-First payment"].tap()
         XCTAssertTrue(app.buttons["day-done"].waitForNonExistence(timeout: 2))
         XCTAssertEqual(value(app, "First payment"), picked)
@@ -244,12 +235,11 @@ final class FormUITests: XCTestCase {
         new(app)
         app.typeText("Aardvark")
         app.textFields["form-amount"].tap()
-        app.textFields["form-amount"].typeText("7,5")
+        app.textFields["form-amount"].typeText(testNumber(7.5, fractionDigits: 1, in: app))
         app.buttons["form-First payment"].tap()
-        XCTAssertTrue(app.buttons["day-done"].waitForExistence(timeout: 2))
-        sleep(1)
+        XCTAssertTrue(app.buttons["day-done"].waitForHittable())
         wheel(app, "\(TestDay.year)").adjust(toPickerWheelValue: "\(TestDay.year - 2)")
-        sleep(1)
+        expectYear(app, TestDay.year - 2)
         let picked = value(app, "First payment")
         XCTAssertTrue(app.buttons["day-done"].exists)
         app.buttons["form-save"].tap()
@@ -265,12 +255,10 @@ final class FormUITests: XCTestCase {
         func open(_ row: XCUIElement) {
             row.tap()
             XCTAssertTrue(app.pickerWheels.firstMatch.waitForExistence(timeout: 2))
-            sleep(1)
             XCTAssertEqual(app.pickerWheels.count, 3)
         }
         func expectFolded(line: UInt = #line) {
             XCTAssertTrue(app.pickerWheels.firstMatch.waitForNonExistence(timeout: 2), line: line)
-            sleep(1)
         }
         // A field, then a panel.
         open(app.buttons["form-First payment"])
@@ -283,13 +271,13 @@ final class FormUITests: XCTestCase {
         expectFolded()
         // Another date.
         app.buttons["form-add-change"].tap()
-        sleep(1)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         app.typeText("20")
         open(app.buttons["form-First payment"])
         XCTAssertTrue(app.buttons["day-none"].exists)
         app.scrollViews["form-scroll"].swipeUp(velocity: .slow)
         app.buttons["form-change-date-0"].tap()
-        sleep(1)
+        XCTAssertTrue(app.buttons["day-done"].waitForHittable())
         XCTAssertEqual(app.pickerWheels.count, 3)
         XCTAssertFalse(app.buttons["day-none"].exists)
         app.buttons["form-change-date-0"].tap()
@@ -302,7 +290,6 @@ final class FormUITests: XCTestCase {
         let before = value(app, "First payment")
         app.buttons["form-First payment"].tap()
         XCTAssertTrue(app.pickerWheels.firstMatch.waitForExistence(timeout: 2))
-        sleep(1)
         app.buttons["form-First payment"].tap()
         XCTAssertTrue(app.pickerWheels.firstMatch.waitForNonExistence(timeout: 2))
         XCTAssertEqual(value(app, "First payment"), before)
@@ -315,33 +302,30 @@ final class FormUITests: XCTestCase {
         let app = launch()
         edit(app, "Old monthly")
         app.buttons["form-add-change"].tap()
-        sleep(1)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         app.typeText("20")
-        XCTAssertEqual(app.textFields["form-starting"].value as? String, "14,99")
+        XCTAssertEqual(app.textFields["form-starting"].value as? String, testNumber(14.99, fractionDigits: 2, in: app))
         // One cycle after the first payment, years ago: it is today's price.
         app.textFields["form-name"].tap()
-        sleep(1)
-        XCTAssertEqual(app.textFields["form-change-0"].value as? String, "20,00")
-        XCTAssertEqual(app.textFields["form-amount"].value as? String, "20,00")
+        XCTAssertTrue(app.textFields["form-change-0"].waitForValue(testNumber(20.00, fractionDigits: 2, in: app)))
+        XCTAssertEqual(app.textFields["form-amount"].value as? String, testNumber(20.00, fractionDigits: 2, in: app))
         // The large amount edits that one.
         app.textFields["form-amount"].tap()
         app.textFields["form-amount"].typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5) + "21")
         app.textFields["form-name"].tap()
-        sleep(1)
-        XCTAssertEqual(app.textFields["form-change-0"].value as? String, "21,00")
-        XCTAssertEqual(app.textFields["form-starting"].value as? String, "14,99")
+        XCTAssertTrue(app.textFields["form-change-0"].waitForValue(testNumber(21.00, fractionDigits: 2, in: app)))
+        XCTAssertEqual(app.textFields["form-starting"].value as? String, testNumber(14.99, fractionDigits: 2, in: app))
         app.buttons["form-save"].tap()
         expectClosed(app)
         XCTAssertTrue(app.descendants(matching: .any)["detail-price-1"].waitForExistence(timeout: 3))
 
         app.buttons["detail-edit"].tap()
-        XCTAssertTrue(app.buttons["form-remove-change-0"].waitForExistence(timeout: 3))
-        sleep(1)
+        XCTAssertTrue(app.buttons["form-remove-change-0"].waitForHittable())
         app.buttons["form-change-date-0"].tap()
         XCTAssertTrue(app.buttons["day-today"].waitForExistence(timeout: 2))
         XCTAssertFalse(app.buttons["day-none"].exists)
         app.buttons["day-today"].tap()
-        sleep(1)
+        XCTAssertTrue(app.buttons["form-change-date-0"].waitUntil(NSPredicate(format: "label CONTAINS %@", "\(TestDay.year)")))
         let moved = app.buttons["form-change-date-0"].label
         XCTAssertTrue(moved.contains("\(TestDay.year)"), moved)
         // Done folds them and keeps the day; opened again, they are still there to fold.
@@ -350,11 +334,9 @@ final class FormUITests: XCTestCase {
         XCTAssertEqual(app.buttons["form-change-date-0"].label, moved)
         app.buttons["form-change-date-0"].tap()
         XCTAssertTrue(app.pickerWheels.firstMatch.waitForExistence(timeout: 2))
-        sleep(1)
         // Removed while its wheels are open: they go with it.
         app.buttons["form-remove-change-0"].tap()
-        sleep(1)
-        XCTAssertEqual(app.textFields["form-amount"].value as? String, "14,99")
+        XCTAssertTrue(app.textFields["form-amount"].waitForValue(testNumber(14.99, fractionDigits: 2, in: app)))
         app.buttons["form-save"].tap()
         expectClosed(app)
         XCTAssertFalse(app.descendants(matching: .any)["detail-price-1"].exists)
@@ -369,21 +351,19 @@ final class FormUITests: XCTestCase {
         XCTAssertEqual(app.buttons["form-more"].value as? String, "Collapsed")
         app.scrollViews["form-scroll"].swipeUp()
         app.buttons["form-more"].tap()
-        sleep(1)
+        XCTAssertTrue(app.buttons["form-more"].waitForValue("Expanded"))
         app.scrollViews["form-scroll"].swipeUp()
         app.scrollViews["form-scroll"].buttons["Trial"].tap()
         XCTAssertTrue(app.buttons["form-Trial ends"].waitForExistence(timeout: 2))
         XCTAssertNotEqual(value(app, "Trial ends"), "Optional")
         let trialEnds = value(app, "Trial ends")
         app.buttons["form-Trial ends"].tap()
-        XCTAssertTrue(app.buttons["day-done"].waitForExistence(timeout: 2))
-        sleep(1)
+        XCTAssertTrue(app.buttons["day-done"].waitForHittable())
         app.buttons["day-done"].tap()
         XCTAssertTrue(app.pickerWheels.firstMatch.waitForNonExistence(timeout: 2))
         XCTAssertEqual(value(app, "Trial ends"), trialEnds)
         app.buttons["form-Trial ends"].tap()
-        XCTAssertTrue(app.buttons["day-none"].waitForExistence(timeout: 2))
-        sleep(1)
+        XCTAssertTrue(app.buttons["day-none"].waitForHittable())
         app.buttons["day-none"].tap()
         XCTAssertTrue(app.pickerWheels.firstMatch.waitForNonExistence(timeout: 2))
         XCTAssertEqual(value(app, "Trial ends"), "Optional")
@@ -395,7 +375,7 @@ final class FormUITests: XCTestCase {
         expectClosed(app)
         for _ in 0..<4 where !app.buttons["Options"].exists { app.swipeUp(velocity: .slow) }
         let value = app.buttons["Options"].value as? String ?? ""
-        XCTAssertTrue(value.contains("about 3,00"), value)
+        XCTAssertTrue(value.contains("about \(testNumber(3, fractionDigits: 2, in: app))"), value)
     }
 
     // MARK: Logos, from a stub
@@ -413,10 +393,8 @@ final class FormUITests: XCTestCase {
         closePanel(app)
         app.textFields["form-website"].tap()
         app.textFields["form-website"].typeText("aardvark.example\n")
-        sleep(2)
         app.buttons["form-icon"].tap()
-        XCTAssertTrue(app.buttons["icon-fetch"].waitForExistence(timeout: 2))
-        XCTAssertEqual(app.buttons["icon-fetch"].label, "Fetch again")
+        XCTAssertTrue(app.buttons["icon-fetch"].waitForLabel("Fetch again"))
         closePanel(app)
         app.buttons["form-save"].tap()
         expectClosed(app)
@@ -438,14 +416,11 @@ final class FormUITests: XCTestCase {
         app.textFields["form-amount"].typeText("3")
         app.textFields["form-website"].tap()
         app.textFields["form-website"].typeText("aardvark.example\n")
-        sleep(2)
         app.buttons["form-icon"].tap()
-        XCTAssertTrue(app.staticTexts["icon-note"].waitForExistence(timeout: 2))
-        XCTAssertEqual(app.staticTexts["icon-note"].label, "Nothing found on this site")
+        XCTAssertTrue(app.staticTexts["icon-note"].waitForLabel("Nothing found on this site"))
         XCTAssertEqual(app.buttons["icon-fetch"].label, "Try again")
         app.buttons["icon-fetch"].tap()
-        sleep(1)
-        XCTAssertEqual(app.buttons["icon-fetch"].label, "Try again")
+        XCTAssertTrue(app.buttons["icon-fetch"].waitForLabel("Try again"))
         closePanel(app)
         app.buttons["form-save"].tap()
         expectClosed(app)

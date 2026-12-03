@@ -14,6 +14,7 @@ struct RatesPage: View {
     /// A currency picked from the list, with nothing typed yet.
     @State private var adding: String?
     @State private var typed = ""
+    @State private var editing: RateEdit?
     @State private var addFrame: CGRect = .zero
     @State private var currencies: CurrencyRoute?
     @FocusState private var focused: String?
@@ -45,7 +46,7 @@ struct RatesPage: View {
             }
             SettingsSection(
                 title: "1 unit in \(RateRow.plural(of: model.document.settings.baseCurrency, locale: locale))",
-                note: "Tap a rate to type your own. Obolo never changes one you typed. A currency without a rate stays out of your totals."
+                note: "Rates you enter here are pinned. Automatic updates can replace provisional rates entered in a subscription. A currency without a rate stays out of your totals."
             ) {
                 ForEach(rows) { row($0) }
                 add
@@ -150,7 +151,9 @@ struct RatesPage: View {
                     write { try await model.useAutomaticRate(for: row.code) }
                 }
             }
-            pill("Done", "rate-done", isPrimary: true) { close() }
+            pill(row.isProvisional ? "Keep rate" : "Done", "rate-done", isPrimary: true) {
+                close(keepingAdded: nil, pinningProvisional: row.isProvisional)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, -6)
@@ -198,7 +201,11 @@ struct RatesPage: View {
 
     private func open(_ code: String) {
         close(keepingAdded: code)
-        typed = model.document.rates.rates[code].map { RateRow.text($0.value, locale: locale) } ?? ""
+        let rates = model.document.rates
+        let value = rates.rate(for: code)
+        let text = value.map { RateRow.text($0, locale: locale) } ?? ""
+        editing = RateEdit(base: rates.base, initialValue: value, initialText: text)
+        typed = text
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openCode = code }
         // The field has to be there before it can take the focus.
         Task { focused = code }
@@ -207,16 +214,25 @@ struct RatesPage: View {
     /// Folds the open row and keeps what was typed, if it is a rate and another one.
     private func close() { close(keepingAdded: nil) }
 
-    private func close(keepingAdded kept: String?) {
+    private func close(keepingAdded kept: String?, pinningProvisional: Bool = false) {
         if let code = openCode {
-            let old = model.document.rates.rates[code]
-            if let value = FormRate.parse(typed), old.map({ RateRow.text($0.value, locale: locale) != RateRow.text(value, locale: locale) }) ?? true {
-                write { try await model.setRate(value, for: code) }
+            if let editing, editing.base == model.document.rates.base {
+                let value = typed == editing.initialText
+                    ? (pinningProvisional ? editing.initialValue : nil)
+                    : FormRate.parse(typed)
+                if let value { write { try await model.setRate(value, for: code) } }
             }
+            editing = nil
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openCode = nil }
             focused = nil
         }
         if adding != kept { adding = nil }
+    }
+
+    private struct RateEdit {
+        let base: String
+        let initialValue: Decimal?
+        let initialText: String
     }
 
     private struct CurrencyRoute: Identifiable {

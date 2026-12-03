@@ -44,10 +44,6 @@ struct CalendarScreen: View {
         }
         .background(PhoneDS.Palette.bg100)
         .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
-        // A tapped reminder has its own to show; one being edited stays.
-        .onChange(of: ReminderRoute.shared.roomWanted) { _, _ in
-            if ReminderRoute.depth <= 1 { detail = nil }
-        }
         .onChange(of: calendar.startOfDay(for: model.ledger.today), initial: true) { _, today in pick.advance(to: today) }
         .task {
             // Midnight, with the app open.

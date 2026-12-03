@@ -166,6 +166,7 @@ struct MonthsYear {
     }
 
     let year: Int
+    let average: Decimal
     let columns: [Column]
 
     init(ledger: Ledger, year: Int) {
@@ -176,6 +177,7 @@ struct MonthsYear {
         let timeline = ledger.timeline(from: start, to: end, interval: .month)
         // The Mac's average, whichever year this is.
         let plotted = ledger.plottedMonths
+        average = plotted.average
         columns = timeline.buckets.prefix(MonthsGeometry.columns).map { bucket in
             Column(
                 start: bucket.start,

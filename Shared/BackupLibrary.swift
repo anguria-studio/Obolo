@@ -39,23 +39,39 @@ struct BackupEntry: Identifiable, Hashable {
     }
 }
 
-/// The backups Obolo keeps by itself, for the restore list: the copies it writes beside
-/// the store before iCloud first replaces anything ("iCloud Backups"). Backups saved with
-/// Back up live wherever the user put them, so the list also offers "Choose a file".
+/// Local backups taken before iCloud changes or a restore.
 enum BackupLibrary {
+    private static let restoreBackupsDirectoryName = "Restore Backups"
+
     /// Newest first.
-    static func entries(besideStoreAt storeURL: URL, fileManager: FileManager = .default) -> [BackupEntry] {
-        let directory = storeURL.deletingLastPathComponent()
+    static func entries(besideStoreAt storeURL: URL, iCloudOnly: Bool = false, fileManager: FileManager = .default) -> [BackupEntry] {
+        let cloud = storeURL.deletingLastPathComponent()
             .appending(path: AppPaths.cloudSyncBackupsDirectoryName, directoryHint: .isDirectory)
-        let files = (try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []
+        let directories = iCloudOnly ? [cloud] : [cloud, restoreDirectory(besideStoreAt: storeURL)]
+        let files = directories.flatMap { directory in
+            (try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+        }
         return files
             .filter { $0.pathExtension.lowercased() == "json" }
             .map { entry(for: $0) }
             .sorted { $0.date > $1.date }
+    }
+
+    static func beforeRestore(besideStoreAt storeURL: URL, date: Date) -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        let name = "Obolo before restore \(formatter.string(from: date)) \(UUID().uuidString.prefix(8)).json"
+        return restoreDirectory(besideStoreAt: storeURL).appending(path: name, directoryHint: .notDirectory)
+    }
+
+    private static func restoreDirectory(besideStoreAt storeURL: URL) -> URL {
+        storeURL.deletingLastPathComponent().appending(path: restoreBackupsDirectoryName, directoryHint: .isDirectory)
     }
 
     /// One file, read for its date and its count.

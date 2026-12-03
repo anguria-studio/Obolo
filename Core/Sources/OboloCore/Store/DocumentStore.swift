@@ -47,12 +47,17 @@ public actor DocumentStore {
         try DocumentStore.write(try load(), to: destination, replacingUnreadableFile: true)
     }
 
-    /// Reads a backup, installs it as the live document and returns it. Validating by
-    /// decoding first means a bad file is rejected before the good one is overwritten.
+    /// Validates a backup before replacing the live document. If requested, saves an
+    /// exact copy of the previous file in the same actor operation.
     @discardableResult
-    public func restore(from source: URL) throws -> StoreDocument {
-        let document = try DocumentStore.decodeBackup(try Data(contentsOf: source))
-        try DocumentStore.write(document, to: url, replacingUnreadableFile: true)
+    public func restore(from source: URL, backingUpTo destination: URL? = nil) throws -> StoreDocument {
+        try restore(Data(contentsOf: source), backingUpTo: destination)
+    }
+
+    @discardableResult
+    public func restore(_ data: Data, backingUpTo destination: URL? = nil) throws -> StoreDocument {
+        let document = try Self.decodeBackup(data)
+        try Self.write(document, to: url, replacingUnreadableFile: true, backingUpTo: destination)
         return document
     }
 
@@ -110,7 +115,9 @@ public actor DocumentStore {
         public var errorDescription: String? { "This file isn't an Obolo backup." }
     }
 
-    private static func write(_ document: StoreDocument, to url: URL, replacingUnreadableFile: Bool = false) throws {
+    private static func write(
+        _ document: StoreDocument, to url: URL, replacingUnreadableFile: Bool = false, backingUpTo destination: URL? = nil
+    ) throws {
         if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
             // The destination may have been replaced since launch, including by another app version.
             let existing = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -118,6 +125,10 @@ public actor DocumentStore {
                 _ = try makeDecoder().decode(StoreDocument.Header.self, from: existing)
             } catch is DecodingError where replacingUnreadableFile {
                 // An explicit backup or restore may replace a damaged file.
+            }
+            if let destination {
+                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try existing.write(to: destination, options: .atomic)
             }
         }
         let directory = url.deletingLastPathComponent()

@@ -31,6 +31,9 @@ enum PhoneFixture: String, CaseIterable {
     case calendar
     /// A hundred subscriptions.
     case hundred
+    /// The boards' sample, with made-up names: fourteen subscriptions in six categories, AI
+    /// tools the biggest and Chat Assistant its biggest item. Home's UI tests drive it.
+    case board
 
     /// What logo lookups answer in a fixture, so that nothing is ever asked over the
     /// network: `-logoStub found` draws one, anything else finds none.
@@ -114,7 +117,7 @@ enum PhoneFixture: String, CaseIterable {
         case .category: [("Streaming", .rose, ["13.99", "7.99"])]
         case .single: [("Music", .magenta, ["10.99"])]
         case .full: [("Cloud hosting", .blue, ["12000.00", "345.67"])]
-        case .empty, .mixed, .detail, .calendar: []
+        case .empty, .mixed, .detail, .calendar, .board: []
         case .hundred: Self.thinCategories.enumerated().map { index, entry in
             (entry.name, entry.tint, (0..<(index == 0 ? 10 : 9)).map { "\(3 + index + $0).99" })
         }
@@ -136,6 +139,7 @@ enum PhoneFixture: String, CaseIterable {
     private var document: StoreDocument {
         if self == .mixed || self == .detail { return Self.mixedDocument(withLongLines: self == .detail) }
         if self == .calendar { return Self.calendarDocument }
+        if self == .board { return Self.boardDocument }
         let categories = self.categories
         var kept: [OboloCore.Category] = []
         var subscriptions: [Subscription] = []
@@ -224,6 +228,59 @@ enum PhoneFixture: String, CaseIterable {
         return StoreDocument(
             subscriptions: subscriptions + long, categories: OboloCore.Category.seeded,
             rates: RateTable(base: "EUR", rates: ["USD": Rate(value: 0.861, updatedAt: today)]), settings: Settings(baseCurrency: "EUR")
+        )
+    }
+
+    private static var boardDocument: StoreDocument {
+        let calendar = Calendar.autoupdatingCurrent
+        func day(_ year: Int, _ month: Int, _ day: Int) -> BillingDay {
+            BillingDay(calendar.date(from: DateComponents(year: year, month: month, day: day)) ?? .now, calendar: calendar)
+        }
+        // The boards' order and hues.
+        let hues: [(String, CategoryHue)] = [
+            ("Streaming", .rose), ("Music", .magenta), ("Software", .rose), ("Cloud storage", .olive), ("AI tools", .blue),
+            ("Security & VPN", .violet), ("News & media", .olive), ("Gaming", .lime), ("Fitness & health", .green),
+            ("Utilities & telecom", .sky), ("Insurance", .slate), ("Other", .gray),
+        ]
+        let categories = hues.enumerated().map { index, entry in
+            let seeded = OboloCore.Category.seeded.first(named: entry.0)
+            return OboloCore.Category(id: seeded?.id ?? UUID(), name: entry.0, tint: entry.1, sortOrder: index)
+        }
+        func one(
+            _ name: String, _ category: String, _ price: String, cycle: BillingCycle = .monthly, on anchor: BillingDay?,
+            change: (inout Subscription) -> Void = { _ in }
+        ) -> Subscription {
+            var subscription = Subscription(
+                name: name,
+                categoryID: categories.first(named: category)?.id ?? OboloCore.Category.fallbackID,
+                price: Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")) ?? 1,
+                currency: "EUR", cycle: cycle, anchorDate: anchor, createdAt: Date(timeIntervalSince1970: 1_767_225_600)
+            )
+            change(&subscription)
+            return subscription
+        }
+        let subscriptions = [
+            one("Chat Assistant", "AI tools", "104.80", on: day(2026, 1, 1)),
+            one("Code Assistant", "AI tools", "21.96", on: day(2026, 1, 20)),
+            one("Gym Plus", "Fitness & health", "14.99", on: day(2026, 1, 1)),
+            one("Workout Log", "Fitness & health", "33.96", cycle: .yearly, on: nil),
+            one("Food Diary", "Fitness & health", "8.88", cycle: .yearly, on: day(2026, 5, 2)),
+            one("Travel eSIM", "Utilities & telecom", "7.99", on: day(2026, 1, 4)),
+            one("Mobile Plan", "Utilities & telecom", "7.99", on: day(2026, 1, 15)) {
+                $0.priceChanges = [PriceChange(effectiveFrom: day(2026, 1, 15), price: Decimal(string: "11.19", locale: Locale(identifier: "en_US_POSIX")) ?? 1, currency: "EUR")]
+                $0.currentPriceSince = day(2026, 11, 15)
+            },
+            one("Developer Program", "Software", "99.00", cycle: .yearly, on: day(2025, 8, 14)),
+            one("Web Hosting", "Software", "12.24", cycle: .yearly, on: day(2026, 2, 11)),
+            one("Domain Name", "Software", "10.20", cycle: .yearly, on: day(2026, 6, 7)),
+            one("Password Manager", "Security & VPN", "46.80", cycle: .yearly, on: day(2026, 4, 18)),
+            one("VPN Service", "Security & VPN", "39.96", cycle: .yearly, on: day(2026, 9, 22)),
+            one("Photo Storage", "Cloud storage", "2.99", on: day(2026, 1, 25)),
+            one("Drive Storage", "Cloud storage", "19.99", cycle: .yearly, on: day(2026, 7, 3)),
+        ]
+        return StoreDocument(
+            subscriptions: subscriptions, categories: categories,
+            rates: RateTable(base: "EUR"), settings: Settings(baseCurrency: "EUR")
         )
     }
 

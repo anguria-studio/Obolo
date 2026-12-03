@@ -165,9 +165,13 @@ struct DataTests {
         _ = try await fixture.library.importCSV(Self.csv, selected: [2, 5], createMissingCategories: true)
         try await fixture.library.renameCategory(Category.seeded[0].id, to: "Other name")
         #expect(fixture.library.document != before)
+        let currentBytes = try Data(contentsOf: fixture.store.url)
         try await fixture.library.restore(Data(contentsOf: url))
         #expect(fixture.library.document == before)
         #expect(try await fixture.store.load() == before)
+        let safetyCopy = try #require(fixture.library.keptBackups.first)
+        #expect(try Data(contentsOf: safetyCopy.url) == currentBytes)
+        #expect(fixture.library.iCloudBackups.isEmpty)
 
         var other = before
         other.subscriptions[0].currency = "CHF"

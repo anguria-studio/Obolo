@@ -30,7 +30,7 @@ final class AllUITests: XCTestCase {
         row.tap()
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)
         XCTAssertEqual(XCTWaiter().wait(for: [closed], timeout: 2), .completed)
-        sleep(1)
+        XCTAssertTrue(app.buttons["all-sort"].waitForLabel("Sort by \(sort)"))
     }
 
     func testEverySortBothWays() {
@@ -65,8 +65,7 @@ final class AllUITests: XCTestCase {
         again.buttons["all-sort"].tap()
         XCTAssertTrue(again.buttons["panel-Price"].waitForExistence(timeout: 2))
         again.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
-        sleep(1)
-        XCTAssertFalse(again.buttons["panel-Price"].exists)
+        XCTAssertTrue(again.buttons["panel-Price"].waitForNonExistence(timeout: 3))
         XCTAssertEqual(again.buttons["all-sort"].label, "Sort by Next payment")
     }
 
@@ -90,31 +89,36 @@ final class AllUITests: XCTestCase {
 
     /// Drags the list by `dy` with a finger that stops before it lifts.
     private func drag(_ app: XCUIApplication, by dy: CGFloat) {
-        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 201, dy: dy < 0 ? 640 : 300))
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy < 0 ? 0.74 : 0.35))
         from.press(forDuration: 0.02, thenDragTo: from.withOffset(CGVector(dx: 0, dy: dy)), withVelocity: .slow, thenHoldForDuration: 0.3)
-        sleep(1)
     }
 
     func testTheHeaderGoesAndComesBack() {
         let app = launch("hundred", ["-allSorting", "name"])
         let sort = app.buttons["all-sort"], list = app.scrollViews["subscriptions-list"], field = app.textFields["all-search"]
+        let total = app.descendants(matching: .any)["all-total"].firstMatch
         XCTAssertTrue(sort.isHittable)
         let top = sort.frame.minY
+        let headerBand = (top - sort.frame.height)...(top + sort.frame.height)
+        let atTop = NSPredicate { element, _ in
+            guard let element = element as? XCUIElement, element.exists else { return false }
+            return element.isHittable && abs(element.frame.minY - top) < 1
+        }
         // A little, and it comes back: near the top it is always there.
         drag(app, by: -45)
-        XCTAssertTrue(sort.isHittable)
-        XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
+        XCTAssertTrue(sort.waitUntil(atTop))
         // Further, and it is gone, to a finger and to VoiceOver.
         drag(app, by: -320)
+        XCTAssertTrue(total.waitForNonExistence(timeout: 3))
         XCTAssertFalse(sort.exists && sort.isHittable)
-        XCTAssertFalse(app.descendants(matching: .any)["all-total"].exists)
         // The cards have its space: one can be opened there.
-        let high = list.buttons.allElementsBoundByIndex.first { $0.frame.minY > 40 && $0.frame.minY < 114 && $0.frame.height >= 60 }
+        let high = list.buttons.allElementsBoundByIndex.first {
+            $0.isHittable && headerBand.contains($0.frame.minY) && $0.frame.height >= 60
+        }
         guard let high else { return XCTFail("No card in the header's place") }
         let place = high.frame.minY
         high.tap()
         XCTAssertTrue(app.staticTexts["detail-name"].waitForExistence(timeout: 3))
-        sleep(1)
         app.buttons["detail-close"].tap()
         XCTAssertTrue(app.staticTexts["detail-name"].waitForNonExistence(timeout: 4))
         // As it was, and the list where it was.
@@ -127,29 +131,27 @@ final class AllUITests: XCTestCase {
         app.tabBars.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["home-month"].waitForExistence(timeout: 3))
         app.tabBars.buttons["All"].firstMatch.tap()
-        sleep(1)
-        XCTAssertFalse(app.descendants(matching: .any)["all-total"].exists)
+        XCTAssertTrue(list.waitForExistence(timeout: 3))
+        XCTAssertFalse(total.exists)
 
         // Back with a drag the other way, far from the top, and no search: that is the top's.
         drag(app, by: 140)
-        XCTAssertTrue(sort.isHittable)
-        XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
+        XCTAssertTrue(sort.waitUntil(atTop))
         XCTAssertFalse(field.exists)
         // Less than half of it goes: it comes back.
         drag(app, by: -30)
-        XCTAssertEqual(sort.frame.minY, top, accuracy: 1)
+        XCTAssertTrue(sort.waitUntil(atTop))
 
         // At the top, the pull reveals the search, and the header stays with it.
         for _ in 0..<4 where !field.exists { drag(app, by: 400) }
         XCTAssertTrue(field.waitForExistence(timeout: 2))
         field.tap()
         field.typeText("a")
-        sleep(1)
+        XCTAssertTrue(field.waitForValue("a"))
         drag(app, by: -300)
         XCTAssertTrue(field.isHittable)
         app.buttons["Cancel"].firstMatch.tap()
-        sleep(1)
-        XCTAssertTrue(app.staticTexts["All"].isHittable)
+        XCTAssertTrue(app.staticTexts["All"].waitForHittable())
     }
 
     func testAShortListKeepsItsHeader() {
@@ -167,7 +169,7 @@ final class AllUITests: XCTestCase {
         XCTAssertFalse(row.isSelected)
         row.tap()
         XCTAssertTrue(app.buttons["all-back"].waitForExistence(timeout: 3))
-        sleep(1)
+        XCTAssertTrue(app.buttons["all-sort"].waitForLabel("Sort by End date"))
     }
 
     func testCancelledAndEdgeCases() {
@@ -195,10 +197,9 @@ final class AllUITests: XCTestCase {
         XCTAssertEqual(app.buttons["panel-End date"].label, "End date, latest")
         XCTAssertFalse(app.buttons["panel-Cancelled"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
-        sleep(1)
+        XCTAssertTrue(app.buttons["panel-End date"].waitForNonExistence(timeout: 3))
         app.buttons["all-back"].tap()
-        sleep(1)
-        XCTAssertTrue(total.exists)
+        XCTAssertTrue(total.waitForExistence(timeout: 3))
         XCTAssertEqual(app.buttons["all-sort"].label, "Sort by Next payment")
         XCTAssertTrue(value("Dollar plan").contains("a month"))
     }
@@ -227,13 +228,13 @@ final class AllUITests: XCTestCase {
         field.tap()
         // Across both lists.
         field.typeText("acc")
-        sleep(1)
+        XCTAssertTrue(app.buttons["Access left"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Access over"].waitForExistence(timeout: 3))
         XCTAssertEqual(Set(cards(app)), ["Access left", "Access over"])
         field.typeText("zz")
         XCTAssertEqual(app.staticTexts["all-empty"].label, "No results for “acczz”")
         app.buttons["Cancel"].firstMatch.tap()
-        sleep(1)
-        XCTAssertFalse(field.exists)
+        XCTAssertTrue(field.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.descendants(matching: .any)["all-total"].exists)
     }
 }

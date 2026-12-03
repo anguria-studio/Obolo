@@ -75,17 +75,26 @@ Choose the **Obolo** scheme and press **⌘R**. A signed run requires a developm
 
 ### iPhone app
 
-Build Obolo for iPhone with the iOS 26 simulator SDK or later. The app stores its library in Application Support in its own sandbox.
+The iPhone app in `iPhone/` requires iOS 26 or later and keeps its library in Application Support. Generate its project and run the **OboloiPhone** scheme on an iPhone simulator or device.
 
 ```sh
 xcodegen generate --spec project-iphone.yml
-xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone \
-  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
-xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneTests \
-  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+open OboloiPhone.xcodeproj
 ```
 
-To launch the app, open `OboloiPhone.xcodeproj` and run the **OboloiPhone** scheme on an iPhone simulator. The library tests run on the Mac with temporary local files.
+iPhone iCloud sync is development-only. A Debug build signed for the Development environment can use the private `OboloPhoneDev` zone. The shipping Mac app syncs in a separate zone. Release and TestFlight builds of the iPhone app keep the library on the device and omit the sync controls and trace.
+
+For reminders, the phone queues the next 60 notifications and asks iOS for background time to refill them from the saved library. Opening Obolo also refreshes the schedule. If iOS delays background refresh long enough, queued reminders can run out.
+
+The iPhone model tests use temporary libraries on macOS. The UI tests run the app with fixtures on a simulator. Use the ID of an available iPhone running iOS 26 or later in the second command.
+
+```sh
+xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneTests \
+  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+xcrun simctl list devices available
+xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneUITests \
+  -destination 'id=<simulator-UDID>' -testLanguage en -testRegion GB test
+```
 
 ### Run the Mac tests
 
@@ -97,7 +106,9 @@ xcodebuild -project Obolo.xcodeproj -scheme Obolo \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 ```
 
-The [Swift package](Core/Sources/OboloCore) contains the billing calculations, renewal schedule, importers and shared subscription editor model. The [Mac app](App) contains the SwiftUI views and macOS integrations. The [CI workflow](.github/workflows/ci.yml) runs both Mac suites on macOS 15 and 26. On macOS 26 it also builds the iPhone app for the simulator, tests its library and archives both Mac distribution editions without signing.
+The [Swift package](Core/Sources/OboloCore) contains the billing calculations, renewal schedule, importers and subscription editor model. The [shared sources](Shared) contain the CloudKit service, rate refresh queue and other code used by both apps. The [Mac app](App) and [iPhone app](iPhone) each supply their own views and platform integrations.
+
+[CI](.github/workflows/ci.yml) runs Core and Mac app tests on macOS 15 and 26. The iPhone job builds for Release, runs the model tests on macOS, compiles the full UI test target and runs selected UI tests on an iOS simulator. Separate jobs archive both Mac distribution editions without signing.
 
 <details>
 <summary>Maintainer commands</summary>

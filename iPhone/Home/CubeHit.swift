@@ -19,24 +19,23 @@ struct CubeHit: Equatable {
     }
 }
 
-/// The touch on a chart, so that a tap picks where the finger went down: by the time it
-/// lifts it may have drifted onto a neighbour.
+/// A brief touch with a little drift still picks where the finger went down.
 struct ChartTouch: Equatable {
-    private var start: CGPoint?
-    private var last: CGPoint?
+    private static let maximumDrift: CGFloat = 20
+    private static let maximumDuration: TimeInterval = 0.65
 
-    /// The finger is down, or has moved: each report carries where it went down.
-    mutating func moved(from start: CGPoint, to point: CGPoint) {
-        self.start = start
-        last = point
+    private var began: Date?
+    private var furthest: CGFloat = 0
+
+    mutating func moved(from start: CGPoint, to point: CGPoint, at time: Date) {
+        if began == nil { began = time }
+        furthest = max(furthest, hypot(point.x - start.x, point.y - start.y))
     }
 
-    /// A tap lifted at `point`: where its finger went down. The touch is then over. A
-    /// start kept from another touch (one that was cancelled, say) is recognised by not
-    /// ending where this tap did, and left out.
-    mutating func tapped(at point: CGPoint) -> CGPoint {
+    mutating func lifted(from start: CGPoint, to point: CGPoint, at time: Date) -> CGPoint? {
+        moved(from: start, to: point, at: time)
         defer { self = ChartTouch() }
-        guard let start, let last, abs(last.x - point.x) < 1, abs(last.y - point.y) < 1 else { return point }
+        guard let began, time.timeIntervalSince(began) <= Self.maximumDuration, furthest <= Self.maximumDrift else { return nil }
         return start
     }
 }

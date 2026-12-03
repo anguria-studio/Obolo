@@ -228,21 +228,23 @@ struct PhoneRootView: View {
     /// A tapped reminder's subscription, once the library is there and nothing is open over it.
     /// What only shows something closes for it; a form is never closed on what was typed.
     private func openReminded() async {
-        guard let id = ReminderRoute.shared.subscription, model.isLoaded else { return }
-        guard model.subscription(id) != nil else {
-            ReminderRoute.shared.subscription = nil
-            return
-        }
+        let route = ReminderRoute.shared
+        guard model.isLoaded,
+              let id = route.requestRoom(showing: reminded?.id, isAvailable: { model.subscription($0) != nil })
+        else { return }
         settings = nil
         monthPanel = nil
         attentionPanel = nil
-        ReminderRoute.shared.roomWanted += 1
         repeat {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
-        } while ReminderRoute.depth > 0
-        ReminderRoute.shared.subscription = nil
-        if model.subscription(id) != nil { reminded = RemindedRoute(id: id) }
+        } while reminded != nil || Self.hasPresentedSheet
+        if route.consume(id), model.subscription(id) != nil { reminded = RemindedRoute(id: id) }
+    }
+
+    private static var hasPresentedSheet: Bool {
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        return window?.rootViewController?.presentedViewController != nil
     }
 
     private struct SettingsRoute: Identifiable {

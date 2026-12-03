@@ -19,6 +19,8 @@ struct DetailSheet: View {
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
 
+    private var isGone: Bool { model.subscription(id) == nil }
+
     var body: some View {
         Group {
             if let summary = model.ledger.summary(id: id) {
@@ -29,7 +31,7 @@ struct DetailSheet: View {
             }
         }
         .phoneSheet()
-        .sheet(item: $editor) { route in
+        .sheet(item: $editor, onDismiss: closeIfNeeded) { route in
             SubscriptionFormSheet(model: model, original: route.original, draft: route.draft, copying: route.copying)
         }
         .menuPanel($menu)
@@ -50,10 +52,14 @@ struct DetailSheet: View {
         } message: {
             Text(problem ?? "")
         }
-        // Gone while it was open: deleted here, or on another device.
-        .onChange(of: model.subscription(id) == nil) { _, isGone in
-            if isGone { dismiss() }
-        }
+        .onChange(of: isGone, initial: true) { _, _ in closeIfNeeded() }
+        .onChange(of: ReminderRoute.shared.roomWanted) { _, _ in closeIfNeeded() }
+    }
+
+    /// Leave the form in charge of its own dismissal, even if the subscription is gone.
+    private func closeIfNeeded() {
+        guard editor == nil else { return }
+        if isGone || ReminderRoute.shared.isWaitingForRoom { dismiss() }
     }
 
     private func content(_ figures: DetailFigures, subscription: Subscription) -> some View {

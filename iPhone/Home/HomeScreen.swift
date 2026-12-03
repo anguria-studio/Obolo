@@ -51,6 +51,7 @@ struct HomeScreen: View {
     @State var swipe: CGFloat = 0
     /// Whether the current drag is a swipe between charts: `nil` until it is decided.
     @State var swipeMode: Bool?
+    @GestureState var chartSwiping = false
     /// The chart area, in the screen's coordinate space.
     @State var chartFrame: CGRect = .zero
     /// A touch on the Months chart: when it began and on which shared month.
@@ -138,6 +139,10 @@ struct HomeScreen: View {
             arc = nil
             cube = CubePick()
             months = ScrubState()
+        }
+        .onChange(of: chartSwiping) { _, isSwiping in
+            // A cancelled drag does not reach onEnded.
+            if !isSwiping, swipeMode != nil { resetChartSwipe() }
         }
         // The library changed: what is picked stays the same thing, wherever it is now.
         // The picked month is a date, and the months' columns are always the year's twelve.
@@ -292,6 +297,9 @@ struct HomeScreen: View {
         .offset(x: swipe / max(scale, 0.01))
         .scaleEffect(scale)
         .frame(width: width, height: height)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-chart")
+        .contentShape(.accessibility, Rectangle())
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { chartFrame = $0 }
     }
 

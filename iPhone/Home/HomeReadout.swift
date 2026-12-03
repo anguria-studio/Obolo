@@ -36,8 +36,8 @@ extension HomeScreen {
                     .init(text: "↳ \(largest.name)", color: PhoneDS.Palette.ink, yields: true),
                     .init(text: " · \(HomeText.amount(largest.amount, currency: currency, locale: locale))", color: PhoneDS.Palette.ink),
                 ]
-                if figures.average > 0 {
-                    line.append(.init(text: "· \(HomeText.signedWhole(column.charged - figures.average, currency: currency, locale: locale)) vs avg", color: PhoneDS.Palette.inkMuted, gap: 10))
+                if monthsYear.average > 0 {
+                    line.append(.init(text: "· \(HomeText.signedWhole(column.charged - monthsYear.average, currency: currency, locale: locale)) vs avg", color: PhoneDS.Palette.inkMuted, gap: 10))
                 }
             } else {
                 line = [.init(text: "No payments", color: PhoneDS.Palette.inkMuted)]
@@ -50,6 +50,17 @@ extension HomeScreen {
                 line: line,
                 lineKey: "month-\(column.start.timeIntervalSinceReferenceDate)",
                 accessibilityText: "\(name), \(column.count) \(HomeText.payments(column.count)), \(HomeText.spokenAmount(column.charged, currency: currency, locale: locale))."
+            )
+        }
+        if chart == .months {
+            return ReadoutContent(
+                label: .plain("Per month · average"),
+                labelKey: "rest",
+                amount: monthsYear.average,
+                currency: currency,
+                line: [],
+                lineKey: "months-rest",
+                accessibilityText: "Per month, average, \(HomeText.spokenAmount(monthsYear.average, currency: currency, locale: locale))."
             )
         }
         var line: [ReadoutContent.Segment] = []

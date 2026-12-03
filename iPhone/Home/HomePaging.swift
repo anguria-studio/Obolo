@@ -9,6 +9,7 @@ extension HomeScreen {
     /// the drags that belong to a chart: the rail, the ruler, and the Months columns.
     var chartSwipe: some Gesture {
         DragGesture(minimumDistance: 16, coordinateSpace: .named(Self.space))
+            .updating($chartSwiping) { _, isSwiping, _ in isSwiping = true }
             .onChanged { value in
                 if swipeMode == nil {
                     let dx = value.translation.width, dy = value.translation.height
@@ -34,9 +35,14 @@ extension HomeScreen {
                     haptics.tick()
                     go(to: charts[index + step])
                 } else {
-                    withAnimation(.spring(duration: 0.35, bounce: 0.1)) { swipe = 0 }
+                    resetChartSwipe()
                 }
             }
+    }
+
+    func resetChartSwipe() {
+        swipeMode = nil
+        withAnimation(.spring(duration: 0.35, bounce: 0.1)) { swipe = 0 }
     }
 
     /// Whether a swipe starting at `point` (screen space) may page charts: not from what
@@ -48,7 +54,7 @@ extension HomeScreen {
         case .months:
             let figures = memo.figures(model.ledger, month: pickedMonth)
             let year = memo.year(model.ledger, year: calendar.component(.year, from: figures.month))
-            return MonthsGeometry.columnHit(x: point.x, y: point.y, tops: monthTops(figures, monthsYear: year)) == nil
+            return MonthsGeometry.columnHit(x: point.x, y: point.y, tops: monthTops(year)) == nil
         case .category:
             return !RulerGeometry.strip.contains(point)
         case .subs:

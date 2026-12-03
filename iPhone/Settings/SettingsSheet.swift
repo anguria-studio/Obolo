@@ -139,9 +139,8 @@ private struct SettingsRootPage: View {
         ) { code in
             Button("Cancel", role: .cancel) {}
             Button("Change") { write { try await model.setBaseCurrency(code) } }
-        } message: { _ in
-            Text("Obolo gets new exchange rates. Prices without one stay out of your totals until they have it. Your subscriptions don’t change."
-                + (model.document.rates.losesTypedRates(rebasingTo: base ?? "") ? " Rates you typed can’t be converted without a rate for the new currency, and are removed." : ""))
+        } message: { code in
+            Text(model.document.baseCurrencyChangeMessage(to: code))
         }
     }
 

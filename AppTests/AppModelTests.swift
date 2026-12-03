@@ -255,7 +255,7 @@ struct AppModelTests {
         _ = await cloudSync.nextEvent()
         let recordID = SyncRecordID.subscription(UUID())
 
-        await model.resolveCloudSyncConflict(recordID, choice: .remote)
+        await model.resolveCloudSyncConflict(SyncConflict(recordID: recordID, base: nil, local: nil, remote: nil), choice: .remote)
 
         #expect(await cloudSync.nextEvent() == .resolved(recordID, .remote))
     }
@@ -726,6 +726,37 @@ struct AppModelTests {
         #expect(await cloud.lastReplayResult == latest.result)
     }
 
+    @Test("The first-sync review can use a same-name iCloud copy or keep both", arguments: [false, true])
+    func pairedFirstSync(useICloudMatches: Bool) async throws {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let cloud = FakeCloudSyncService()
+        let model = fixture.makeModel(cloudSyncService: cloud)
+        let local = fixture.subscription(name: "Cinema")
+        var cloudCopy = fixture.subscription(name: "Cinéma")
+        cloudCopy.price = 42
+        model.add(local)
+        try await model.enableCloudSync()
+        let base = SyncedDocument(document: fixture.document)
+        var remote = base
+        remote.subscriptions = [SyncedSubscription(cloudCopy)]
+        _ = await cloud.sendRemoteChanges(
+            base: base, remote: remote, firstSync: FirstSyncBatch(id: UUID(), logoIDs: [], approvedReviewID: nil)
+        )
+        let review = try #require(model.firstSyncReview)
+        let paired = try #require(model.pairedFirstSyncResult(for: review))
+        #expect(paired.document.subscriptions.map(\.id) == [cloudCopy.id])
+        #expect(paired.changesForRemoteStore.changes.isEmpty)
+        #expect(model.subscription(local.id) != nil)
+        #expect(model.subscription(cloudCopy.id) == nil)
+
+        await model.confirmFirstSync(review, useICloudMatches: useICloudMatches)
+        let applied = try #require(await cloud.lastReplayResult)
+        #expect(applied == (useICloudMatches ? paired : review.result))
+        #expect(model.subscription(cloudCopy.id)?.price == cloudCopy.price)
+        #expect((model.subscription(local.id) == nil) == useICloudMatches)
+    }
+
     @Test("A first sync with subscriptions on only one side proceeds directly", arguments: [false, true])
     func oneSidedFirstSync(localHasRows: Bool) async throws {
         let fixture = TestFixture()
@@ -1150,7 +1181,7 @@ struct AppModelTests {
         let fixture = TestFixture()
         defer { fixture.remove() }
         try await fixture.setCloudSyncEnabled()
-        let newer = Data(#"{"version":2,"subscriptions":{"futureField":42}}"#.utf8)
+        let newer = Data(#"{"version":3,"subscriptions":{"futureField":42}}"#.utf8)
         try newer.write(to: fixture.store.url)
         let backup = fixture.directory.appending(path: "backup.json")
         try DocumentStore.encode(fixture.document).write(to: backup)
@@ -1158,7 +1189,7 @@ struct AppModelTests {
         let model = fixture.makeModel(cloudSyncService: cloudSync)
 
         await model.load()
-        #expect(model.storeRecovery?.newerVersion?.version == 2)
+        #expect(model.storeRecovery?.newerVersion?.version == 3)
         #expect(model.storeRecovery?.path == fixture.store.url)
         let shortcut = NextRenewalReader(
             store: fixture.store, today: fixture.now, calendar: fixture.calendar, locale: .current
@@ -2726,10 +2757,12 @@ private actor FakeCloudSyncService: CloudSyncService {
     }
 
     func resolveConflict(
-        _ recordID: SyncRecordID,
-        choice: SyncConflictChoice
-    ) async {
-        record(.resolved(recordID, choice))
+        _ reviewed: SyncConflict,
+        choice: SyncConflictChoice,
+        keeping: SyncRateChoice?
+    ) async -> Bool {
+        record(.resolved(reviewed.recordID, choice))
+        return true
     }
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {

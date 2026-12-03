@@ -6,7 +6,7 @@ extension HomeScreen {
     func monthsChart(_ figures: HomeFigures, monthsYear: MonthsYear) -> some View {
         let active = months.active.flatMap { monthsYear.columns.indices.contains($0) ? monthsYear.columns[$0] : nil }
         let years = MonthsYear.years(ledger: model.ledger)
-        let tops = monthTops(figures, monthsYear: monthsYear)
+        let tops = monthTops(monthsYear)
         // Counted from the shown year's January.
         let currentIndex = (calendar.component(.year, from: figures.today) - monthsYear.year) * 12
             + SharedMonth.index(of: figures.today, calendar: calendar)
@@ -20,8 +20,8 @@ extension HomeScreen {
                 MonthsChart(
                     columns: memo.columns(monthsYear, calendar: calendar),
                     year: monthsYear.year,
-                    average: NSDecimalNumber(decimal: figures.average).doubleValue,
-                    averageText: figures.average.formatted(.number.locale(locale).precision(.fractionLength(2))),
+                    average: NSDecimalNumber(decimal: monthsYear.average).doubleValue,
+                    averageText: monthsYear.average.formatted(.number.locale(locale).precision(.fractionLength(2))),
                     activeText: active.map { $0.charged.formatted(.number.locale(locale).precision(.fractionLength(2))) } ?? "",
                     scrub: months,
                     reduceMotion: reduceMotion,
@@ -65,8 +65,8 @@ extension HomeScreen {
     }
 
     /// Each month's column top, for the one hit test (`MonthsGeometry.hitRects`).
-    func monthTops(_ figures: HomeFigures, monthsYear: MonthsYear) -> [CGFloat?] {
-        MonthsChart.tops(memo.columns(monthsYear, calendar: calendar), average: NSDecimalNumber(decimal: figures.average).doubleValue)
+    func monthTops(_ year: MonthsYear) -> [CGFloat?] {
+        MonthsChart.tops(memo.columns(year, calendar: calendar), average: NSDecimalNumber(decimal: year.average).doubleValue)
     }
 
     /// A touch on a column (or its letter or footer) locks it at once and scrubs as it

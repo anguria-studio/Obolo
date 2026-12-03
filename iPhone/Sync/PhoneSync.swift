@@ -56,7 +56,7 @@ final class PhoneSync {
     }
 
     /// The last of the safety backups.
-    var backup: BackupEntry? { library?.keptBackups.first }
+    var backup: BackupEntry? { library?.iCloudBackups.first }
 
     // MARK: The library
 
@@ -215,9 +215,18 @@ final class PhoneSync {
         return result
     }
 
-    func resolve(_ id: SyncRecordID, _ choice: SyncConflictChoice) async {
-        guard let session, status.conflicts.contains(where: { $0.recordID == id }) else { return }
-        await send(in: session) { await $0.resolveConflict(id, choice: choice) }.value
+    /// `reviewed` as it was on screen, and `keeping` what keeping iCloud's rate did there.
+    /// Whether it was applied: not once either changed meanwhile.
+    @discardableResult
+    func resolve(_ reviewed: SyncConflict, _ choice: SyncConflictChoice, keeping: SyncRateChoice? = nil) async -> Bool {
+        guard let session, status.conflicts.contains(reviewed) else { return false }
+        let applied = Applied()
+        await send(in: session) { applied.value = await $0.resolveConflict(reviewed, choice: choice, keeping: keeping) }.value
+        return applied.value
+    }
+
+    @MainActor private final class Applied {
+        var value = false
     }
 
     private func act(_ work: @escaping @MainActor () async -> Void) async {
