@@ -40,6 +40,7 @@ struct SubscriptionFormSheet: View {
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let initialDraft: SubscriptionDraft
@@ -331,7 +332,7 @@ struct SubscriptionFormSheet: View {
                 .textInputAutocapitalization(.words)
                 .submitLabel(.done)
                 .focused($focus, equals: .name)
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .accessibilityLabel("Name")
                 .accessibilityIdentifier("form-name")
         }
@@ -367,9 +368,9 @@ struct SubscriptionFormSheet: View {
                     line.tone == .plain ? PhoneDS.Palette.inkMuted
                         : line.tone == .missing ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.warning
                 )
-                .lineLimit(1)
+                .phoneLineLimit()
                 .minimumScaleFactor(0.7)
-                .frame(height: 20)
+                .frame(minHeight: 20)
                 .accessibilityIdentifier("form-price-line")
         }
         .padding(.horizontal, 4)
@@ -478,7 +479,7 @@ struct SubscriptionFormSheet: View {
                     Task { focus = .price(.change(id)) }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "plus").font(.system(size: 11, weight: .medium))
+                        Image(systemName: "plus").phoneSymbol(11, weight: .medium)
                         Text("Add")
                     }
                 }
@@ -507,50 +508,63 @@ struct SubscriptionFormSheet: View {
 
     private func changeRow(_ index: Int, _ change: SubscriptionDraft.PriceChangeRow) -> some View {
         let isOpen = openDay == .change(change.id)
-        return HStack(spacing: 10) {
-            Text("From")
-                .font(PhoneDS.font(.sans, 15))
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
-            Button { toggle(.change(change.id)) } label: {
-                HStack(spacing: 5) {
-                    Text(dayText(change.date))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9))
-                        .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
-                        .rotationEffect(.degrees(isOpen ? 180 : 0))
-                }
-                .font(PhoneDS.font(.mono, 13))
-                .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.ink)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(Capsule().fill(PhoneDS.Palette.bg300))
-                .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
-                .frame(height: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: "From \(dayText(change.date))"))
-            .accessibilityHint(Text(verbatim: isOpen ? "Collapses" : "Expands"))
-            .accessibilityIdentifier("form-change-date-\(index)")
-            priceField(.change(change.id), label: "New price", identifier: "form-change-\(index)")
-            Button {
-                if isOpen { fold() }
-                draft.priceChanges.removeAll { $0.id == change.id }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13))
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            HStack(spacing: 10) {
+                Text("From")
+                    .font(PhoneDS.font(.sans, 15))
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    .frame(width: 44, height: 50)
-                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+                changeDateButton(index, change, isOpen: isOpen)
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, -14)
-            .accessibilityLabel("Remove price change")
-            .accessibilityIdentifier("form-remove-change-\(index)")
+            HStack(spacing: 10) {
+                priceField(.change(change.id), label: "New price", identifier: "form-change-\(index)")
+                Button {
+                    if isOpen { fold() }
+                    draft.priceChanges.removeAll { $0.id == change.id }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .frame(width: 44, height: 50)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, -14)
+                .accessibilityLabel("Remove price change")
+                .accessibilityIdentifier("form-remove-change-\(index)")
+            }
         }
         .formRow()
+    }
+
+    private func changeDateButton(_ index: Int, _ change: SubscriptionDraft.PriceChangeRow, isOpen: Bool) -> some View {
+        Button { toggle(.change(change.id)) } label: {
+            HStack(spacing: 5) {
+                Text(dayText(change.date))
+                Image(systemName: "chevron.down")
+                    .phoneSymbol(9)
+                    .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+            }
+            .font(PhoneDS.font(.mono, 13))
+            .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.ink)
+            .phoneLineLimit()
+            .phoneFixedSize()
+            .padding(.horizontal, 10)
+            .largerTextPadding()
+            .frame(minHeight: 30)
+            .background(Capsule().fill(PhoneDS.Palette.bg300))
+            .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "From \(dayText(change.date))"))
+        .accessibilityHint(Text(verbatim: isOpen ? "Collapses" : "Expands"))
+        .accessibilityIdentifier("form-change-date-\(index)")
     }
 
     private func priceField(_ target: SubscriptionDraft.PriceTarget, label: String, identifier: String) -> some View {
@@ -583,13 +597,13 @@ struct SubscriptionFormSheet: View {
                 Text("More options").phoneLabel()
                 Spacer()
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11))
+                    .phoneSymbol(11)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                     .rotationEffect(.degrees(isMoreOpen ? 180 : 0))
             }
             .padding(.horizontal, 16)
             .padding(.top, 6)
-            .frame(height: 34)
+            .frame(minHeight: 34)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -108,7 +108,8 @@ struct RatesPage: View {
                         .multilineTextAlignment(.trailing)
                         .keyboardType(.decimalPad)
                         .focused($focused, equals: row.code)
-                        .frame(width: 120, height: 44)
+                        .frame(width: 120)
+                        .frame(minHeight: 44)
                         .accessibilityLabel(Text(verbatim: "Rate, \(row.name)"))
                         .accessibilityIdentifier("rate-field")
                 } else {
@@ -180,7 +181,7 @@ struct RatesPage: View {
                 PhonePanels.withoutAnimation { currencies = CurrencyRoute(anchor: addFrame) }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "plus").font(.system(size: 11, weight: .medium))
+                    Image(systemName: "plus").phoneSymbol(11, weight: .medium)
                     Text("Add")
                 }
             }

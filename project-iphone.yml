@@ -141,6 +141,7 @@ targets:
       - path: iPhone/PhoneTokens.swift
       - path: iPhone/PhoneMoney.swift
       - path: iPhone/PhoneTheme.swift
+      - path: iPhone/PhoneTextScale.swift
       - path: Shared/HomeBuildLog.swift
       - path: iPhoneTests
     settings:

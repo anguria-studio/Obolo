@@ -425,7 +425,7 @@ struct RingChart: View, Equatable {
     /// The launch build's clockwise sweep, 0…1.
     var sweep = 1.0
     @Environment(\.colorScheme) private var colorScheme
-
+    @Environment(\.dynamicTypeSize) private var textSize
 
     nonisolated static func == (lhs: RingChart, rhs: RingChart) -> Bool {
         lhs.ring == rhs.ring && lhs.selected == rhs.selected && lhs.category == rhs.category
@@ -451,6 +451,8 @@ struct RingChart: View, Equatable {
                         .position(RingGeometry.centre)
                 }
             words
+                // Inside the ring: they grow only a little.
+                .dynamicTypeSize(...PhoneTextScale.chartCap)
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         .animation(.easeOut(duration: 0.18), value: pick)
@@ -506,7 +508,7 @@ struct RingChart: View, Equatable {
                         .foregroundStyle(category.map { colorScheme == .light ? PhoneDS.Palette.ink : color($0) } ?? PhoneDS.Palette.inkMuted)
                         .lineLimit(1)
                         .minimumScaleFactor(category == nil ? 1 : 0.75)
-                        .frame(height: 22)
+                        .frame(height: PhoneTextScale.scaled(22, .subheadline, at: textSize, upTo: PhoneTextScale.chartCap))
                         // The ring is narrower at the name's height than across its middle.
                         .frame(maxWidth: category == nil ? 168 : 142)
                     Text(centre.amount)
@@ -515,7 +517,7 @@ struct RingChart: View, Equatable {
                         .foregroundStyle(PhoneDS.Palette.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
-                        .frame(height: 38)
+                        .frame(height: PhoneTextScale.scaled(38, .title, at: textSize, upTo: PhoneTextScale.chartCap))
                         .padding(.top, category == nil ? 4 : 0)
                     Text(centre.note)
                         .phoneLabel(size: category == nil ? 11 : 10)
@@ -632,6 +634,8 @@ struct MonthsChart: View, Equatable {
 
             footer
         }
+        // Its labels sit in the chart's fixed geometry: they grow only a little.
+        .dynamicTypeSize(...PhoneTextScale.chartCap)
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         .animation(.easeOut(duration: 0.14), value: active)
     }
@@ -719,7 +723,8 @@ struct MonthsChart: View, Equatable {
         .lineLimit(1)
         .padding(.leading, 55)
         .padding(.trailing, ChartSpace.width - MonthsGeometry.right)
-        .frame(width: ChartSpace.width, height: 14)
+        .frame(width: ChartSpace.width)
+        .scaledFrame(height: 14, .caption2, upTo: PhoneTextScale.chartCap)
         .position(x: ChartSpace.width / 2, y: 344)
     }
 }

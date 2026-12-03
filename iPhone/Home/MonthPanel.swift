@@ -65,9 +65,10 @@ private struct MonthPanel: View {
                 Text("This month")
                     .phoneLabel(color: model.canReturn ? PhoneDS.Palette.ink : PhoneDS.Palette.inkDisabled)
                     .padding(.horizontal, 14)
-                    .frame(height: 32)
+                    .largerTextPadding()
+                    .frame(minHeight: 32)
                     .overlay(Capsule().stroke(PhoneDS.Palette.line, lineWidth: 1))
-                    .frame(height: Self.target)
+                    .frame(minHeight: Self.target)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -115,7 +116,8 @@ private struct MonthPanel: View {
             Text(HomeText.monthAbbreviation(cell.month, calendar: model.calendar, locale: locale))
                 .phoneLabel(color: ink)
                 .frame(maxWidth: .infinity)
-                .frame(height: Self.target)
+                .largerTextPadding()
+                .frame(minHeight: Self.target)
                 .background(shape.fill(
                     cell.isCurrent ? PhoneDS.Palette.accentTint
                         : cell.isPicked ? PhoneDS.Palette.bg400 : PhoneDS.Palette.bg300

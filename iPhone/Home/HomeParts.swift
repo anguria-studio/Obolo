@@ -54,6 +54,23 @@ struct Readout: View {
     let movingBack: Bool
     let reduceMotion: Bool
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// 128 pt at the default text size, and taller as its figures grow, up to their cap.
+    /// HomeScreen sums it with the rest, so that the chart gives up what it gains.
+    static func height(_ size: DynamicTypeSize) -> CGFloat {
+        func growth(_ value: CGFloat, _ style: Font.TextStyle) -> CGFloat {
+            PhoneTextScale.scaled(value, style, at: size, upTo: PhoneTextScale.figureCap) - value
+        }
+        let standard = growth(16, .caption) + growth(64, .largeTitle) + growth(20, .footnote)
+        let category = growth(28, .title2) + growth(52, .largeTitle) + growth(20, .footnote)
+        return 128 + max(standard, category)
+    }
+
+    /// A row's height, grown as its text is.
+    private func scaled(_ value: CGFloat, _ style: Font.TextStyle) -> CGFloat {
+        PhoneTextScale.scaled(value, style, at: textSize, upTo: PhoneTextScale.figureCap)
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -66,8 +83,10 @@ struct Readout: View {
         .animation(.easeOut(duration: 0.15), value: content.category != nil)
         .padding(.top, 18)
         .padding(.horizontal, 4)
-        .frame(height: 128, alignment: .top)
+        .frame(height: Self.height(textSize), alignment: .top)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Big figures: they grow with Larger Text only so far.
+        .dynamicTypeSize(...PhoneTextScale.figureCap)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(content.accessibilityText)
         .accessibilityAddTraits(.updatesFrequently)
@@ -76,7 +95,7 @@ struct Readout: View {
 
     private var standardRows: some View {
         VStack(alignment: .leading, spacing: 0) {
-            baseline(PhoneDS.font(.monoMedium, 12), height: 16) {
+            baseline(PhoneDS.font(.monoMedium, 12), height: scaled(16, .caption)) {
                 label
                     .id(content.labelKey)
                     .transition(.opacity)
@@ -84,7 +103,7 @@ struct Readout: View {
             .animation(.easeOut(duration: 0.15), value: content.labelKey)
 
             number
-                .frame(height: 64, alignment: .leading)
+                .frame(height: scaled(64, .largeTitle), alignment: .leading)
                 .padding(.top, 6)
 
             lineRow()
@@ -95,7 +114,7 @@ struct Readout: View {
     /// then one line, with what the share is of.
     private func categoryRows(_ category: ReadoutContent.Category) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            baseline(PhoneDS.font(.sansMedium, 22), height: 28) {
+            baseline(PhoneDS.font(.sansMedium, 22), height: scaled(28, .title2)) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(category.color)
@@ -137,7 +156,7 @@ struct Readout: View {
             }
             // Its own height, then the row's: proposed 52 pt, the amount would shrink to it.
             .fixedSize(horizontal: false, vertical: true)
-            .frame(height: 52)
+            .frame(height: scaled(52, .largeTitle))
             .padding(.top, 4)
 
             lineRow(trailing: "of total")
@@ -168,7 +187,7 @@ struct Readout: View {
     /// Cross-fades in place: it changes on every step of a scrub, so it must not move. What
     /// `trailing` says at its far end does not change, so it does not fade.
     private func lineRow(trailing: String? = nil) -> some View {
-        baseline(PhoneDS.font(.mono, 13), height: 20) {
+        baseline(PhoneDS.font(.mono, 13), height: scaled(20, .footnote)) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
                     line
@@ -329,6 +348,7 @@ struct ChartSwitch: View {
 /// and paid / to come. Payments own runs of ticks by amount; a run's first tick is taller.
 struct MonthCard: View, Equatable {
     let figures: MonthCardFigures
+    let textSize: DynamicTypeSize
     /// Whether the strip's fill plays for this month, and once it can be seen.
     var fills = false
     var isOnScreen = true
@@ -337,17 +357,16 @@ struct MonthCard: View, Equatable {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("\(figures.month) · \(Text(verbatim: "\(figures.count)").foregroundStyle(PhoneDS.Palette.ink)) \(HomeText.payments(figures.count))")
-                    .phoneLabel()
-                Spacer(minLength: 8)
-                Text(figures.total)
-                    .font(PhoneDS.font(.mono, 14))
-                    .tracking(0.28)
-                    .monospacedDigit()
-                    .foregroundStyle(PhoneDS.Palette.ink)
+            cardLine {
+                HStack {
+                    monthLabel
+                    Spacer(minLength: 8)
+                    totalLabel
+                }
+            } stacked: {
+                monthLabel
+                totalLabel
             }
-            .lineLimit(1)
 
             TickStrip(
                 month: figures.monthStart, ticks: figures.ticks, fills: fills, isOnScreen: isOnScreen, settles: settles
@@ -357,25 +376,70 @@ struct MonthCard: View, Equatable {
             .padding(.top, 14)
             .padding(.bottom, 12)
 
-            HStack {
-                Text("\(Text(figures.paid).foregroundStyle(PhoneDS.Palette.ink)) paid").phoneLabel()
-                Spacer(minLength: 8)
-                if figures.excluded > 0 {
-                    Text("\(Text(verbatim: "\(figures.excluded)").foregroundStyle(PhoneDS.Palette.warning)) without a rate ·").phoneLabel()
+            cardLine {
+                HStack {
+                    paidLabel
+                    Spacer(minLength: 8)
+                    if figures.excluded > 0 { missingRatesLabel(divider: " ·") }
+                    toComeLabel
                 }
-                Text("\(Text(figures.toCome).foregroundStyle(PhoneDS.Palette.ink)) to come").phoneLabel()
+                .minimumScaleFactor(0.8)
+            } stacked: {
+                paidLabel
+                toComeLabel
+                if figures.excluded > 0 { missingRatesLabel(divider: "") }
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
         }
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(PhoneDS.Palette.bg200))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(PhoneDS.Palette.line, lineWidth: 1))
+        // Its words are labels, and it shares Home with the chart: it grows as far as they do.
+        .dynamicTypeSize(...PhoneTextScale.labelCap)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(figures.spoken)
         .accessibilityIdentifier("home-card")
     }
+
+    @ViewBuilder
+    private func cardLine<Row: View, Stacked: View>(@ViewBuilder row: () -> Row, @ViewBuilder stacked: () -> Stacked) -> some View {
+        if textSize > .large {
+            ViewThatFits(in: .horizontal) {
+                row().lineLimit(1)
+                VStack(alignment: .leading, spacing: 4, content: stacked)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            row().lineLimit(1)
+        }
+    }
+
+    private var monthLabel: some View {
+        Text("\(figures.month) · \(Text(verbatim: "\(figures.count)").foregroundStyle(PhoneDS.Palette.ink)) \(HomeText.payments(figures.count))")
+            .phoneLabel()
+    }
+
+    private var totalLabel: some View {
+        Text(figures.total)
+            .font(PhoneDS.font(.mono, 14))
+            .tracking(0.28)
+            .monospacedDigit()
+            .foregroundStyle(PhoneDS.Palette.ink)
+    }
+
+    private var paidLabel: some View {
+        Text("\(Text(figures.paid).foregroundStyle(PhoneDS.Palette.ink)) paid").phoneLabel()
+    }
+
+    private var toComeLabel: some View {
+        Text("\(Text(figures.toCome).foregroundStyle(PhoneDS.Palette.ink)) to come").phoneLabel()
+    }
+
+    private func missingRatesLabel(divider: String) -> some View {
+        Text("\(Text(verbatim: "\(figures.excluded)").foregroundStyle(PhoneDS.Palette.warning)) without a rate\(divider)")
+            .phoneLabel()
+    }
 }
+
 
 /// The card's figures, formatted.
 struct MonthCardFigures: Equatable {
@@ -468,7 +532,7 @@ struct HomeTopBar: View {
                 HStack(spacing: 6) {
                     Text(monthTitle)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .medium))
+                        .phoneSymbol(11, weight: .medium)
                         .rotationEffect(.degrees(isPanelOpen ? -180 : 0))
                         .animation(reduceMotion ? nil : PhonePanels.animation, value: isPanelOpen)
                 }

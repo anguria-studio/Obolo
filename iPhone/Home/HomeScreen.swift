@@ -41,6 +41,7 @@ struct HomeScreen: View {
     @State private var swipeMode: Bool?
     @GestureState private var chartSwiping = false
     @State private var chartFrame: CGRect = .zero
+    @State private var monthCardHeight: CGFloat = 0
     /// Counts the touches that settle Home's build animations.
     @State private var settles = 0
     /// Home has been on screen: the scene turns active as the system's launch fade ends,
@@ -52,11 +53,13 @@ struct HomeScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var textSize
 
     /// Room kept between the card and the tab bar. The bar's own height comes from the
     /// bottom safe area, which the tab view sets.
     static let bottomReserve: CGFloat = 12
     private static let cardHeight: CGFloat = 128
+    private static let minimumChartHeight: CGFloat = 200
     private static let switchHeight: CGFloat = 6 + 38 + 12
 
     private var isSeen: Bool { isOnScreen && !isCovered }
@@ -77,9 +80,10 @@ struct HomeScreen: View {
             switch stage {
             case .home:
                 GeometryReader { proxy in
-                    let fixed = 44 + 128 + Self.switchHeight + Self.cardHeight + Self.bottomReserve
-                    let chartHeight = min(ChartSpace.height, max(200, proxy.size.height - fixed))
-                    VStack(spacing: 0) {
+                    let fixed = 44 + Readout.height(textSize) + Self.switchHeight + max(Self.cardHeight, monthCardHeight) + Self.bottomReserve
+                    let chartRoom = proxy.size.height - fixed
+                    let chartHeight = min(ChartSpace.height, max(Self.minimumChartHeight, chartRoom))
+                    let home = VStack(spacing: 0) {
                         HomeTopBar(
                             monthTitle: HomeText.monthAndYear(figures.month, calendar: calendar, abbreviated: true, locale: locale),
                             isPanelOpen: monthPanel != nil,
@@ -100,6 +104,16 @@ struct HomeScreen: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, max(0, proxy.safeAreaInsets.top - 2))
+                    Group {
+                        if textSize > .large {
+                            ScrollView { home.padding(.bottom, Self.bottomReserve) }
+                                .scrollDisabled(chartRoom >= Self.minimumChartHeight)
+                                .scrollBounceBehavior(.basedOnSize)
+                                .accessibilityIdentifier("home-scroll")
+                        } else {
+                            home
+                        }
+                    }
                     .frame(width: proxy.size.width, height: proxy.size.height + proxy.safeAreaInsets.top, alignment: .top)
                     // A tap on anything that does not take it itself (the readout, the card, the
                     // background, empty chart space) dismisses the selection.
@@ -163,12 +177,15 @@ struct HomeScreen: View {
             .padding(.bottom, 12)
         MonthCard(
             figures: MonthCardFigures(figures, locale: locale),
+            textSize: textSize,
             // At launch, and for the month the panel chose.
             fills: !buildLog.hasPlayed(.ticks) || filledMonth == SharedMonth(figures.month, calendar: calendar),
             isOnScreen: isSeen,
             settles: settles
         )
         .equatable()
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { monthCardHeight = $0 }
     }
 
     private func loadFailure(_ error: String) -> some View {

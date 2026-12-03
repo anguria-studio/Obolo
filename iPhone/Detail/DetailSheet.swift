@@ -19,6 +19,7 @@ struct DetailSheet: View {
     @State private var bottomInset: CGFloat = 0
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var isGone: Bool { model.subscription(id) == nil }
 
@@ -78,9 +79,16 @@ struct DetailSheet: View {
             topRow(figures, subscription: subscription)
             ScrollView {
                 VStack(spacing: 0) {
+                    if textSize.isAccessibilitySize {
+                        title(figures.name)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 8)
+                    }
                     DetailReadout(figures: figures)
                         .padding(.horizontal, 20)
-                        .padding(.top, 28)
+                        .padding(.top, textSize.isAccessibilitySize ? 18 : 28)
                     DetailFacts(figures: figures)
                         .padding(.horizontal, 16)
                         .padding(.top, figures.underPrice == nil ? 24 : 14)
@@ -115,12 +123,9 @@ struct DetailSheet: View {
                 .accessibilityIdentifier("detail-close")
             Spacer(minLength: 0)
             PhoneIcon(subscription: subscription, size: 32)
-            Text(figures.name)
-                .font(PhoneDS.font(.sansMedium, 17))
-                .foregroundStyle(PhoneDS.Palette.ink)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("detail-name")
+            if !textSize.isAccessibilitySize {
+                title(figures.name)
+            }
             Spacer(minLength: 0)
             PhoneCircleButton(symbol: "ellipsis", label: "More", onFrame: { moreFrame = $0 }) {
                 openMenu(subscription)
@@ -129,6 +134,15 @@ struct DetailSheet: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 6)
+    }
+
+    private func title(_ name: String) -> some View {
+        Text(name)
+            .font(PhoneDS.font(.sansMedium, 17))
+            .foregroundStyle(PhoneDS.Palette.ink)
+            .phoneLineLimit()
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("detail-name")
     }
 
     // MARK: More
@@ -197,13 +211,15 @@ struct DetailSheet: View {
                     text: { figures.text($0, calendar: model.calendar, locale: locale) }
                 )
                 .frame(height: 150)
+                // Its labels sit in the scene's fixed geometry.
+                .dynamicTypeSize(...PhoneTextScale.chartCap)
                 .padding(.horizontal, 4)
             }
             if !items.isEmpty || figures.next != nil {
                 legend(figures)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: 16)
+                    .frame(minHeight: 16)
                     .padding(.horizontal, 20)
             }
         }
@@ -241,9 +257,9 @@ struct DetailSheet: View {
     private func reminderRow(_ reminder: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "bell")
-                .font(.system(size: 15, weight: .light))
+                .phoneSymbol(15, weight: .light)
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .frame(width: 18)
+                .frame(minWidth: 18)
             (Text("Remind ") + Text(reminder).foregroundStyle(PhoneDS.Palette.ink)).phoneLabel()
         }
         .frame(maxWidth: .infinity)
@@ -258,7 +274,7 @@ struct DetailSheet: View {
                 Button { openURL(page) } label: {
                     HStack(spacing: 8) {
                         Text("Account page")
-                        Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .medium))
+                        Image(systemName: "arrow.up.right").phoneSymbol(12, weight: .medium)
                     }
                 }
                 .buttonStyle(PhoneButtonStyle(isPrimary: false))
@@ -304,6 +320,7 @@ struct DetailSheet: View {
 /// in the base one, or the rate it lacks.
 private struct DetailReadout: View {
     let figures: DetailFigures
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -321,7 +338,7 @@ private struct DetailReadout: View {
                 }
             }
             .phoneLabel()
-            .frame(height: 16)
+            .frame(minHeight: 16)
 
             HangingLayout(gap: 8) {
                 Text(amount)
@@ -336,7 +353,7 @@ private struct DetailReadout: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            .frame(height: 64)
+            .frame(height: PhoneTextScale.scaled(64, .largeTitle, at: textSize, upTo: PhoneTextScale.figureCap))
             .padding(.top, 6)
 
             if let line = figures.underPrice {
@@ -347,10 +364,12 @@ private struct DetailReadout: View {
                     .foregroundStyle(figures.missingRate == nil ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.warning)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                    .frame(height: 20)
+                    .frame(minHeight: 20)
                     .padding(.top, 2)
             }
         }
+        // A big figure: it grows with Larger Text only so far.
+        .dynamicTypeSize(...PhoneTextScale.figureCap)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: figures.spoken))
@@ -410,37 +429,46 @@ private extension DetailFigures {
 
 private struct DetailFacts: View {
     let figures: DetailFigures
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var layout: AnyLayout {
+        textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(FactsLayout())
+    }
 
     var body: some View {
-        FactsLayout {
+        layout {
             fact(figures.otherTitle, figures.otherAmount, isMissing: figures.isOtherMissing)
             fact("Total spent", figures.spent, isSeparated: true)
             fact("Since", figures.since, isSeparated: true)
         }
-        .padding(.vertical, 15)
+        .padding(.vertical, textSize.isAccessibilitySize ? 0 : 15)
         .phoneCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("detail-facts")
     }
 
     private func fact(_ title: String, _ value: String, isMissing: Bool = false, isSeparated: Bool = false) -> some View {
-        VStack(spacing: 4) {
+        VStack(alignment: textSize.isAccessibilitySize ? .leading : .center, spacing: 4) {
             Text(title)
                 .phoneLabel(size: 10.5)
-                .frame(height: 16)
+                .frame(minHeight: 16)
             Text(value)
                 .font(PhoneDS.font(.mono, 15))
                 .tracking(0.3)
                 .monospacedDigit()
                 .foregroundStyle(isMissing ? PhoneDS.Palette.warning : PhoneDS.Palette.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .frame(height: 20)
+                .phoneLineLimit()
+                .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.6)
+                .frame(minHeight: 20)
         }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .leading) {
-            if isSeparated { Rectangle().fill(PhoneDS.Palette.line).frame(width: 1) }
+        .padding(.horizontal, textSize.isAccessibilitySize ? 16 : 8)
+        .padding(.vertical, textSize.isAccessibilitySize ? 12 : 0)
+        .frame(maxWidth: .infinity, alignment: textSize.isAccessibilitySize ? .leading : .center)
+        .overlay(alignment: textSize.isAccessibilitySize ? .top : .leading) {
+            if isSeparated {
+                Rectangle().fill(PhoneDS.Palette.line)
+                    .frame(width: textSize.isAccessibilitySize ? nil : 1, height: textSize.isAccessibilitySize ? 1 : nil)
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: title))
@@ -470,41 +498,52 @@ private struct DetailFacts: View {
 
 private struct DetailPrices: View {
     let figures: DetailFigures
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private func rowLayout(spacing: CGFloat) -> AnyLayout {
+        textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: spacing))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             if let one = figures.onePrice {
-                HStack(spacing: 0) {
+                let layout = rowLayout(spacing: 0)
+                layout {
                     // On a narrow phone the text shrinks a little, so its date, at the end,
                     // is never cut off.
                     Text(one.text)
                         .font(PhoneDS.font(.sans, 14))
                         .foregroundStyle(PhoneDS.Palette.inkMuted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.65)
-                    Spacer(minLength: 8)
+                        .phoneLineLimit()
+                        .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.65)
+                    if !textSize.isAccessibilitySize { Spacer(minLength: 8) }
                     if let payments = one.payments {
                         Text(payments)
                             .font(PhoneDS.font(.mono, 13))
                             .tracking(0.26)
                             .foregroundStyle(PhoneDS.Palette.ink)
-                            .fixedSize()
+                            .fixedSize(horizontal: !textSize.isAccessibilitySize, vertical: true)
                     }
                 }
-                .frame(height: 42)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .largerTextPadding()
+                .frame(minHeight: 42)
                 .accessibilityElement(children: .combine)
             }
             ForEach(figures.prices) { price in
-                HStack(spacing: 8) {
+                let layout = rowLayout(spacing: 8)
+                layout {
                     Text(price.start)
                         .font(PhoneDS.font(.sans, 14))
                         .foregroundStyle(price.isCurrent ? PhoneDS.Palette.ink : PhoneDS.Palette.inkMuted)
-                        .frame(width: 120, alignment: .leading)
+                        .frame(width: textSize.isAccessibilitySize ? nil : 120, alignment: .leading)
                     Text(price.amount)
                         .font(PhoneDS.font(.mono, 14))
                         .tracking(0.28)
                         .foregroundStyle(PhoneDS.Palette.ink)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.7)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(price.note)
                         .font(PhoneDS.font(.mono, 13))
@@ -513,11 +552,12 @@ private struct DetailPrices: View {
                             price.direction > 0 ? PhoneDS.Palette.danger
                                 : price.direction < 0 ? PhoneDS.Palette.positive : PhoneDS.Palette.inkMuted
                         )
-                        .fixedSize()
+                        .fixedSize(horizontal: !textSize.isAccessibilitySize, vertical: true)
                 }
                 .monospacedDigit()
-                .lineLimit(1)
-                .frame(height: 42)
+                .phoneLineLimit()
+                .largerTextPadding()
+                .frame(minHeight: 42)
                 .overlay(alignment: .top) {
                     if price.id > 0 { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
                 }
