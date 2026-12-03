@@ -13,6 +13,8 @@ struct CurrenciesPane: View {
     @State private var isAddingRate = false
     @State private var newRateCode = ""
     @State private var newRateValue: Decimal = 1
+    /// A new base that would remove typed rates, waiting for a yes.
+    @State private var pendingBase: String?
 
     private enum Metrics {
         static let codeWidth: CGFloat = 46
@@ -33,11 +35,10 @@ struct CurrenciesPane: View {
     // MARK: - Money
 
     private var money: some View {
-        @Bindable var settings = model.settings
-        return PrefSection("Base currency") {
+        PrefSection("Base currency") {
             PrefRow("Base currency", "Obolo converts each amount to this currency before it adds the totals.") {
                 PrefMenu(base, accessibilityLabel: "Base currency") {
-                    Picker("Base currency", selection: $settings.baseCurrency) {
+                    Picker("Base currency", selection: baseBinding) {
                         ForEach(preferredCurrencies, id: \.self) { code in
                             Text(currencyLabel(code)).tag(code)
                         }
@@ -50,9 +51,33 @@ struct CurrenciesPane: View {
                     .labelsHidden()
                 }
             }
+            .alert(
+                "Change the base currency to \(pendingBase ?? "")?",
+                isPresented: Binding(get: { pendingBase != nil }, set: { if !$0 { pendingBase = nil } }),
+                presenting: pendingBase
+            ) { code in
+                Button("Cancel", role: .cancel) {}
+                Button("Change") { model.settings.baseCurrency = code }
+            } message: { code in
+                Text("Obolo has no rate for \(code) to convert the rates that you entered by hand, so it removes them.")
+            }
         } footer: {
-            PrefFootnote("When you change the base currency, Obolo gets the automatic rates again. It keeps the rates that you entered by hand.")
+            PrefFootnote("When you change the base currency, Obolo gets the automatic rates again. It converts the rates that you entered by hand, and asks first when it can’t.")
         }
+    }
+
+    /// A new base goes straight in, unless it would remove typed rates: then it asks.
+    private var baseBinding: Binding<String> {
+        Binding(
+            get: { model.settings.baseCurrency },
+            set: { code in
+                if model.document.rates.losesTypedRates(rebasingTo: code) {
+                    pendingBase = code
+                } else {
+                    model.settings.baseCurrency = code
+                }
+            }
+        )
     }
 
     // MARK: - Currency lists

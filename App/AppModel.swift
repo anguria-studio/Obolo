@@ -1513,8 +1513,8 @@ final class AppModel {
         settings.apply(newSettings)
         // A new base is a new set of rates: every downloaded number was "how much of
         // the *old* base is this worth", which is meaningless now, so those go and are
-        // refetched. Hand-entered ones stay exactly as typed — that is what the pane
-        // promises, and re-deriving somebody's negotiated rate is not this app's call.
+        // refetched. Hand-entered ones are converted to the new base, or go when nothing
+        // converts them, which the pane asks about first (`RateTable.rebased(to:)`).
         if newSettings.baseCurrency != previousBase {
             rebaseRates(to: newSettings.baseCurrency)
         }
