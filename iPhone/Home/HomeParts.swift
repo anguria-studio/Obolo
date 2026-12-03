@@ -54,6 +54,22 @@ struct Readout: View {
     let movingBack: Bool
     let reduceMotion: Bool
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// 128 pt at the default text size, and taller as its figures grow, up to their cap.
+    static func height(_ size: DynamicTypeSize) -> CGFloat {
+        func growth(_ value: CGFloat, _ style: Font.TextStyle) -> CGFloat {
+            PhoneTextScale.scaled(value, style, at: size, upTo: PhoneTextScale.figureCap) - value
+        }
+        let standard = growth(16, .caption) + growth(64, .largeTitle) + growth(20, .footnote)
+        let category = growth(28, .title2) + growth(52, .largeTitle) + growth(20, .footnote)
+        return 128 + max(standard, category)
+    }
+
+    /// A row's height, grown as its text is.
+    private func scaled(_ value: CGFloat, _ style: Font.TextStyle) -> CGFloat {
+        PhoneTextScale.scaled(value, style, at: textSize, upTo: PhoneTextScale.figureCap)
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -66,8 +82,10 @@ struct Readout: View {
         .animation(.easeOut(duration: 0.15), value: content.category != nil)
         .padding(.top, 18)
         .padding(.horizontal, 4)
-        .frame(height: 128, alignment: .top)
+        .frame(height: Self.height(textSize), alignment: .top)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Big figures: they grow with Larger Text only so far.
+        .dynamicTypeSize(...PhoneTextScale.figureCap)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(content.accessibilityText)
         .accessibilityAddTraits(.updatesFrequently)
@@ -76,7 +94,7 @@ struct Readout: View {
 
     private var standardRows: some View {
         VStack(alignment: .leading, spacing: 0) {
-            baseline(PhoneDS.font(.monoMedium, 12), height: 16) {
+            baseline(PhoneDS.font(.monoMedium, 12), height: scaled(16, .caption)) {
                 label
                     .id(content.labelKey)
                     .transition(.opacity)
@@ -84,7 +102,7 @@ struct Readout: View {
             .animation(.easeOut(duration: 0.15), value: content.labelKey)
 
             number
-                .frame(height: 64, alignment: .leading)
+                .frame(height: scaled(64, .largeTitle), alignment: .leading)
                 .padding(.top, 6)
 
             lineRow()
@@ -95,7 +113,7 @@ struct Readout: View {
     /// then one line, with what the share is of.
     private func categoryRows(_ category: ReadoutContent.Category) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            baseline(PhoneDS.font(.sansMedium, 22), height: 28) {
+            baseline(PhoneDS.font(.sansMedium, 22), height: scaled(28, .title2)) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(category.color)
@@ -137,7 +155,7 @@ struct Readout: View {
             }
             // Its own height, then the row's: proposed 52 pt, the amount would shrink to it.
             .fixedSize(horizontal: false, vertical: true)
-            .frame(height: 52)
+            .frame(height: scaled(52, .largeTitle))
             .padding(.top, 4)
 
             lineRow(trailing: "of total")
@@ -168,7 +186,7 @@ struct Readout: View {
     /// Cross-fades in place: it changes on every step of a scrub, so it must not move. What
     /// `trailing` says at its far end does not change, so it does not fade.
     private func lineRow(trailing: String? = nil) -> some View {
-        baseline(PhoneDS.font(.mono, 13), height: 20) {
+        baseline(PhoneDS.font(.mono, 13), height: scaled(20, .footnote)) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
                     line
@@ -369,9 +387,30 @@ struct MonthCard: View, Equatable {
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(PhoneDS.Palette.bg200))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(PhoneDS.Palette.line, lineWidth: 1))
+        // Its words are labels, and it shares Home with the chart: it grows as far as they do.
+        .dynamicTypeSize(...PhoneTextScale.labelCap)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(figures.spoken)
         .accessibilityIdentifier("home-card")
+    }
+
+    /// How much taller than at the default text size it is at `size`: its two lines of text
+    /// grow, the strip does not. Geist's line is 1.3 times its size.
+    static func growth(_ size: DynamicTypeSize) -> CGFloat {
+        func line(_ fontSize: CGFloat, _ style: Font.TextStyle) -> CGFloat {
+            PhoneTextScale.scaled(fontSize * 1.3, style, at: size, upTo: PhoneTextScale.labelCap)
+        }
+        let top = max(line(12, .caption), line(14, .subheadline)) - 14 * 1.3
+        let bottom = line(12, .caption) - 12 * 1.3
+        return max(0, top) + max(0, bottom)
+    }
+}
+
+/// Home's one screen: what its parts over and under the chart add to their heights at a
+/// text size, which the chart gives up.
+enum HomeStage {
+    static func growth(_ size: DynamicTypeSize) -> CGFloat {
+        Readout.height(size) - Readout.height(.large) + MonthCard.growth(size)
     }
 }
 

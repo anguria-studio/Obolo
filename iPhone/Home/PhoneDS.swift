@@ -171,6 +171,11 @@ extension View {
         modifier(LargerTextPadding(edges: edges))
     }
 
+    /// A frame `height` tall at the default text size, grown as text of `style` is, up to `cap`.
+    func scaledFrame(height: CGFloat, _ style: Font.TextStyle, upTo cap: DynamicTypeSize = .accessibility5) -> some View {
+        modifier(ScaledHeight(height: height, style: style, cap: cap))
+    }
+
     /// `lines` lines at the standard text sizes, as the design has it; as many as the
     /// text needs at the accessibility sizes, where it would otherwise be cut short.
     func phoneLineLimit(_ lines: Int = 1) -> some View {
@@ -184,6 +189,17 @@ private struct LargerTextPadding: ViewModifier {
 
     func body(content: Content) -> some View {
         content.padding(edges, max(0, room - 10))
+    }
+}
+
+private struct ScaledHeight: ViewModifier {
+    let height: CGFloat
+    let style: Font.TextStyle
+    let cap: DynamicTypeSize
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        content.frame(height: PhoneTextScale.scaled(height, style, at: size, upTo: cap))
     }
 }
 

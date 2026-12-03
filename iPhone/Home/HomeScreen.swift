@@ -66,6 +66,7 @@ struct HomeScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var textSize
 
     /// Room kept between the card and the tab bar. The bar's own height comes from the
     /// bottom safe area, which the tab view sets.
@@ -84,7 +85,7 @@ struct HomeScreen: View {
             switch stage {
             case .home:
                 GeometryReader { proxy in
-                    let fixed = 44 + 128 + Self.switchHeight + Self.cardHeight + Self.bottomReserve
+                    let fixed = 44 + 128 + Self.switchHeight + Self.cardHeight + Self.bottomReserve + HomeStage.growth(textSize)
                     let chartHeight = min(ChartSpace.height, max(200, proxy.size.height - fixed))
                     VStack(spacing: 0) {
                         HomeTopBar(
