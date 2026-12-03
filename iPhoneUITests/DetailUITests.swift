@@ -14,12 +14,10 @@ final class DetailUITests: XCTestCase {
     }
 
     private func open(_ app: XCUIApplication, _ name: String) {
-        let card = app.buttons[name].firstMatch
-        for _ in 0..<6 where !card.exists || card.frame.maxY > 780 { app.swipeUp(velocity: .slow) }
+        let card = app.revealSubscription(name)
+        XCTAssertTrue(card.waitForHittable())
         card.tap()
-        XCTAssertTrue(app.staticTexts["detail-name"].waitForExistence(timeout: 3))
-        XCTAssertEqual(app.staticTexts["detail-name"].label, name)
-        sleep(1)
+        XCTAssertTrue(app.staticTexts["detail-name"].waitForLabel(name))
     }
 
     /// The list of cancelled ones, or All.
@@ -32,8 +30,8 @@ final class DetailUITests: XCTestCase {
             XCTAssertTrue(back.waitForExistence(timeout: 3))
         } else if !cancelled, back.exists {
             back.tap()
+            XCTAssertTrue(back.waitForNonExistence(timeout: 3))
         }
-        sleep(1)
     }
 
     private func expectClosed(_ app: XCUIApplication) {
@@ -45,7 +43,7 @@ final class DetailUITests: XCTestCase {
         let app = launch()
         open(app, "Dollar plan")
         let readout = app.descendants(matching: .any)["detail-readout"]
-        XCTAssertTrue(readout.label.hasPrefix("AI tools, 121,71"), readout.label)
+        XCTAssertTrue(readout.label.hasPrefix("AI tools, \(testNumber(121.71, fractionDigits: 2))"), readout.label)
         XCTAssertTrue(readout.label.hasSuffix("/ yr"), readout.label)
         // The facts, and the next payment as one element.
         XCTAssertTrue((app.descendants(matching: .any)["A year"].firstMatch.value as? String)?.contains("€") == true)
@@ -58,9 +56,7 @@ final class DetailUITests: XCTestCase {
         expectClosed(app)
         // Swiped down.
         open(app, "Dollar plan")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.09)).press(
-            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)), withVelocity: .fast, thenHoldForDuration: 0
-        )
+        app.dismissSheet(from: app.staticTexts["detail-name"])
         expectClosed(app)
     }
 
@@ -84,8 +80,8 @@ final class DetailUITests: XCTestCase {
     func testAPaymentLightsAndGoesOut() {
         let app = launch()
         open(app, "Large yearly")
-        sleep(2)
         let history = app.descendants(matching: .any)["detail-history"]
+        XCTAssertTrue(history.waitForHittable())
         // The strip's blocks run down from the left: the one at the left end is paid.
         let scan = stride(from: 0.2, to: 0.8, by: 0.03).map { CGVector(dx: $0, dy: 0.35) }
         var hit: XCUICoordinate?
@@ -130,9 +126,10 @@ final class DetailUITests: XCTestCase {
 
     private func more(_ app: XCUIApplication, _ row: String) {
         app.buttons["detail-more"].tap()
-        XCTAssertTrue(app.buttons["panel-\(row)"].waitForExistence(timeout: 2))
-        app.buttons["panel-\(row)"].tap()
-        sleep(1)
+        let action = app.buttons["panel-\(row)"]
+        XCTAssertTrue(action.waitForHittable())
+        action.tap()
+        XCTAssertTrue(action.waitForNonExistence(timeout: 3))
     }
 
     func testDuplicate() {
@@ -143,10 +140,11 @@ final class DetailUITests: XCTestCase {
         XCTAssertEqual(app.textFields["form-name"].value as? String, "Dollar plan copy")
         // Nothing is written until it is added.
         app.buttons["form-close"].tap()
-        sleep(1)
+        XCTAssertTrue(app.textFields["form-name"].waitForNonExistence(timeout: 3))
         more(app, "Duplicate")
+        XCTAssertTrue(app.buttons["form-save"].waitForHittable())
         app.buttons["form-save"].tap()
-        sleep(1)
+        XCTAssertTrue(app.textFields["form-name"].waitForNonExistence(timeout: 3))
         XCTAssertEqual(app.staticTexts["detail-name"].label, "Dollar plan")
         app.buttons["detail-close"].tap()
         expectClosed(app)
@@ -160,7 +158,7 @@ final class DetailUITests: XCTestCase {
         more(app, "Mark as cancelled…")
         XCTAssertTrue(app.buttons["cancel-confirm"].waitForExistence(timeout: 2))
         app.buttons["Keep"].tap()
-        sleep(1)
+        XCTAssertTrue(app.buttons["cancel-confirm"].waitForNonExistence(timeout: 3))
         let readout = app.descendants(matching: .any)["detail-readout"]
         XCTAssertFalse(readout.label.contains("Cancelled"))
         more(app, "Mark as cancelled…")
@@ -168,7 +166,6 @@ final class DetailUITests: XCTestCase {
         XCTAssertEqual(app.pickerWheels.count, 3)
         app.pickerWheels.matching(NSPredicate(format: "value BEGINSWITH %@", "\(TestDay.year)")).firstMatch
             .adjust(toPickerWheelValue: "\(TestDay.year + 1)")
-        sleep(1)
         app.buttons["cancel-confirm"].tap()
         let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Cancelled · ends'"), object: readout)
         XCTAssertEqual(XCTWaiter().wait(for: [cancelled], timeout: 4), .completed, readout.label)
@@ -192,7 +189,7 @@ final class DetailUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 2))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'can’t be undone'")).firstMatch.exists)
         alert.buttons["Cancel"].tap()
-        sleep(1)
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["detail-name"].exists)
         more(app, "Delete…")
         alert.buttons["Delete"].tap()
@@ -205,31 +202,28 @@ final class DetailUITests: XCTestCase {
     func testHomesPickOutlivesChangesFromDetail() {
         let app = TestDay.launch(["-fixture", "many", "-allSorting", "name"])
         XCTAssertTrue(app.descendants(matching: .any)["home-readout"].waitForExistence(timeout: 10))
-        sleep(2)
         let rail = app.descendants(matching: .any)["home-rail"]
+        XCTAssertTrue(rail.waitForExistence(timeout: 3))
+        let selected = NSPredicate(format: "value BEGINSWITH %@", "AI tools 2, ")
         // The last tick of all.
         let angle = 345 * Double.pi / 180
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: 201 + 120 * sin(angle), dy: 232 + 186 - 120 * cos(angle))).tap()
-        sleep(1)
-        XCTAssertTrue((rail.value as? String)?.hasPrefix("AI tools 2, ") == true)
+        app.chartPoint(x: 201 + 120 * sin(angle), y: 186 - 120 * cos(angle)).tap()
+        XCTAssertTrue(rail.waitUntil(selected))
         app.tabBars.buttons["All"].firstMatch.tap()
         open(app, "Cloud storage 1")
         more(app, "Delete…")
         app.alerts.firstMatch.buttons["Delete"].tap()
         expectClosed(app)
         app.tabBars.buttons["Home"].firstMatch.tap()
-        sleep(1)
-        XCTAssertTrue((rail.value as? String)?.hasPrefix("AI tools 2, ") == true, rail.value as? String ?? "")
+        XCTAssertTrue(rail.waitUntil(selected), rail.value as? String ?? "")
         app.tabBars.buttons["All"].firstMatch.tap()
         open(app, "AI tools 2")
         more(app, "Mark as cancelled…")
         app.buttons["cancel-confirm"].tap()
-        sleep(1)
+        XCTAssertTrue(app.buttons["cancel-confirm"].waitForNonExistence(timeout: 3))
         app.buttons["detail-close"].tap()
         expectClosed(app)
         app.tabBars.buttons["Home"].firstMatch.tap()
-        sleep(1)
-        XCTAssertEqual(rail.value as? String, "17 subscriptions, none selected")
+        XCTAssertTrue(rail.waitForValue("17 subscriptions, none selected"))
     }
 }

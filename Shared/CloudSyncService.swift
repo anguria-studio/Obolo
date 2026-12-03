@@ -20,7 +20,7 @@ struct CloudSyncAppliedMerge: Sendable {
 
 /// Applies a remote state against the newest local state.
 ///
-/// The service supplies the common base and the remote state. `AppModel` supplies the
+/// The service supplies the common base and the remote state. the app supplies the
 /// current local state, saves the merge result, and returns the result to the service.
 typealias CloudSyncRemoteChangeHandler = @Sendable (
     _ baseDocument: SyncedDocument,
@@ -70,6 +70,16 @@ actor CloudSyncRemoteQueue {
         if currentOperation == operationNumber { tail = nil }
         return result
     }
+}
+
+/// The platform's logo store installs accepted CloudKit assets and refreshes its image cache.
+@MainActor
+protocol SyncedLogoStore: Sendable {
+    associatedtype StoreError: LocalizedError
+    nonisolated static func filename(for subscriptionID: UUID) -> String
+    @discardableResult
+    func storeArrived(imageData: Data, for subscriptionID: UUID) throws -> Bool
+    func delete(filename: String)
 }
 
 /// The boundary between the local document and a future CloudKit adapter.
@@ -133,7 +143,7 @@ extension CloudSyncService {
     }
 }
 
-/// Keeps sync disabled without adding optional checks to `AppModel`.
+/// Keeps sync disabled without adding optional checks to the app.
 struct DisabledCloudSyncService: CloudSyncService {
     func start(
         localDocument: SyncedDocument,

@@ -47,6 +47,7 @@ struct HomeScreen: View {
     @State private var swipe: CGFloat = 0
     /// Whether the current drag is a swipe between charts: `nil` until it is decided.
     @State private var swipeMode: Bool?
+    @GestureState private var chartSwiping = false
     /// The chart area, in the screen's coordinate space.
     @State private var chartFrame: CGRect = .zero
     /// A touch on the Months chart: when it began and on which shared month.
@@ -134,6 +135,10 @@ struct HomeScreen: View {
             arc = nil
             cube = CubePick()
             months = ScrubState()
+        }
+        .onChange(of: chartSwiping) { _, isSwiping in
+            // A cancelled drag does not reach onEnded.
+            if !isSwiping, swipeMode != nil { resetChartSwipe() }
         }
         // The library changed: what is picked stays the same thing, wherever it is now.
         // The picked month is a date, and the months' columns are always the year's twelve.
@@ -288,6 +293,9 @@ struct HomeScreen: View {
         .offset(x: swipe / max(scale, 0.01))
         .scaleEffect(scale)
         .frame(width: width, height: height)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-chart")
+        .contentShape(.accessibility, Rectangle())
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { chartFrame = $0 }
     }
 
@@ -624,7 +632,7 @@ struct HomeScreen: View {
     private func monthsChart(_ figures: HomeFigures, monthsYear: MonthsYear) -> some View {
         let active = months.active.flatMap { monthsYear.columns.indices.contains($0) ? monthsYear.columns[$0] : nil }
         let years = MonthsYear.years(ledger: model.ledger)
-        let tops = monthTops(figures, monthsYear: monthsYear)
+        let tops = monthTops(monthsYear)
         // Counted from the shown year's January.
         let currentIndex = (calendar.component(.year, from: figures.today) - monthsYear.year) * 12
             + SharedMonth.index(of: figures.today, calendar: calendar)
@@ -638,8 +646,8 @@ struct HomeScreen: View {
                 MonthsChart(
                     columns: memo.columns(monthsYear, calendar: calendar),
                     year: monthsYear.year,
-                    average: NSDecimalNumber(decimal: figures.average).doubleValue,
-                    averageText: figures.average.formatted(.number.locale(locale).precision(.fractionLength(2))),
+                    average: NSDecimalNumber(decimal: monthsYear.average).doubleValue,
+                    averageText: monthsYear.average.formatted(.number.locale(locale).precision(.fractionLength(2))),
                     activeText: active.map { $0.charged.formatted(.number.locale(locale).precision(.fractionLength(2))) } ?? "",
                     scrub: months,
                     reduceMotion: reduceMotion,
@@ -683,8 +691,8 @@ struct HomeScreen: View {
     }
 
     /// Each month's column top, for the one hit test (`MonthsGeometry.hitRects`).
-    private func monthTops(_ figures: HomeFigures, monthsYear: MonthsYear) -> [CGFloat?] {
-        MonthsChart.tops(memo.columns(monthsYear, calendar: calendar), average: NSDecimalNumber(decimal: figures.average).doubleValue)
+    private func monthTops(_ year: MonthsYear) -> [CGFloat?] {
+        MonthsChart.tops(memo.columns(year, calendar: calendar), average: NSDecimalNumber(decimal: year.average).doubleValue)
     }
 
     /// A touch on a column (or its letter or footer) locks it at once and scrubs as it
@@ -782,6 +790,7 @@ struct HomeScreen: View {
     /// the drags that belong to a chart: the rail, the ruler, and the Months columns.
     private var chartSwipe: some Gesture {
         DragGesture(minimumDistance: 16, coordinateSpace: .named(Self.space))
+            .updating($chartSwiping) { _, isSwiping, _ in isSwiping = true }
             .onChanged { value in
                 if swipeMode == nil {
                     let dx = value.translation.width, dy = value.translation.height
@@ -807,9 +816,14 @@ struct HomeScreen: View {
                     haptics.tick()
                     go(to: charts[index + step])
                 } else {
-                    withAnimation(.spring(duration: 0.35, bounce: 0.1)) { swipe = 0 }
+                    resetChartSwipe()
                 }
             }
+    }
+
+    private func resetChartSwipe() {
+        swipeMode = nil
+        withAnimation(.spring(duration: 0.35, bounce: 0.1)) { swipe = 0 }
     }
 
     /// Whether a swipe starting at `point` (screen space) may page charts: not from what
@@ -821,7 +835,7 @@ struct HomeScreen: View {
         case .months:
             let figures = memo.figures(model.ledger, month: pickedMonth)
             let year = memo.year(model.ledger, year: calendar.component(.year, from: figures.month))
-            return MonthsGeometry.columnHit(x: point.x, y: point.y, tops: monthTops(figures, monthsYear: year)) == nil
+            return MonthsGeometry.columnHit(x: point.x, y: point.y, tops: monthTops(year)) == nil
         case .category:
             return !RulerGeometry.strip.contains(point)
         case .subs:
@@ -879,8 +893,8 @@ struct HomeScreen: View {
                     .init(text: "↳ \(largest.name)", color: PhoneDS.Palette.ink, yields: true),
                     .init(text: " · \(HomeText.amount(largest.amount, currency: currency, locale: locale))", color: PhoneDS.Palette.ink),
                 ]
-                if figures.average > 0 {
-                    line.append(.init(text: "· \(HomeText.signedWhole(column.charged - figures.average, currency: currency, locale: locale)) vs avg", color: PhoneDS.Palette.inkMuted, gap: 10))
+                if monthsYear.average > 0 {
+                    line.append(.init(text: "· \(HomeText.signedWhole(column.charged - monthsYear.average, currency: currency, locale: locale)) vs avg", color: PhoneDS.Palette.inkMuted, gap: 10))
                 }
             } else {
                 line = [.init(text: "No payments", color: PhoneDS.Palette.inkMuted)]
@@ -893,6 +907,17 @@ struct HomeScreen: View {
                 line: line,
                 lineKey: "month-\(column.start.timeIntervalSinceReferenceDate)",
                 accessibilityText: "\(name), \(column.count) \(HomeText.payments(column.count)), \(HomeText.spokenAmount(column.charged, currency: currency, locale: locale))."
+            )
+        }
+        if chart == .months {
+            return ReadoutContent(
+                label: .plain("Per month · average"),
+                labelKey: "rest",
+                amount: monthsYear.average,
+                currency: currency,
+                line: [],
+                lineKey: "months-rest",
+                accessibilityText: "Per month, average, \(HomeText.spokenAmount(monthsYear.average, currency: currency, locale: locale))."
             )
         }
         var line: [ReadoutContent.Segment] = []

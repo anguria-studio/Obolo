@@ -13,7 +13,7 @@ struct CurrenciesPane: View {
     @State private var isAddingRate = false
     @State private var newRateCode = ""
     @State private var newRateValue: Decimal = 1
-    /// A new base that would remove typed rates, waiting for a yes.
+    /// A new base that would leave pinned rates waiting for a conversion.
     @State private var pendingBase: String?
 
     private enum Metrics {
@@ -58,11 +58,11 @@ struct CurrenciesPane: View {
             ) { code in
                 Button("Cancel", role: .cancel) {}
                 Button("Change") { model.settings.baseCurrency = code }
-            } message: { _ in
-                Text("The rates that you entered by hand are in \(base). They count again once Obolo has a rate for \(base): turn on automatic rates, or enter one.")
+            } message: { code in
+                Text(model.document.baseCurrencyChangeMessage(to: code))
             }
         } footer: {
-            PrefFootnote("When you change the base currency, Obolo gets the automatic rates again. It keeps the rates that you entered by hand as you entered them, and converts them with the rate for their currency.")
+            PrefFootnote("Changing the base clears downloaded and provisional rates. Obolo keeps pinned rates and gets new reference rates when automatic updates are on.")
         }
     }
 
@@ -253,7 +253,7 @@ struct CurrenciesPane: View {
     }
 
     private func rateRow(_ code: String) -> some View {
-        let isManual = model.document.rates.source(for: code) != .automatic
+        let isManual = model.document.rates.source(for: code) == .manual
         return HStack(spacing: 12) {
             codeLabel(code)
 
@@ -352,7 +352,12 @@ struct CurrenciesPane: View {
     private func provenanceText(_ code: String) -> String {
         guard let rate = model.document.rates.rates[code] else { return "" }
         if let quote = model.document.rates.waitingQuote(for: code) { return "manual in \(quote) · no \(quote) rate yet" }
-        let source = rate.source == .automatic ? "ECB" : "manual"
+        let source: String
+        switch rate.source {
+        case .automatic: source = "ECB"
+        case .manual: source = "manual"
+        case .provisional: source = "provisional"
+        }
         return "\(source) · updated \(shortDate(rate.updatedAt))"
     }
 

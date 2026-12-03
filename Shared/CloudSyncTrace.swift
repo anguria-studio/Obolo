@@ -1,4 +1,3 @@
-#if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
 import CloudKit
 import Foundation
 
@@ -8,6 +7,7 @@ import Foundation
 /// characters of its id: no names, no amounts, no account. The file stays on the device until
 /// its owner exports it.
 final class CloudSyncTrace: @unchecked Sendable {
+    #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
     static let shared = CloudSyncTrace()
     static let fileName = "sync-trace.txt"
     /// Past it, the older half goes.
@@ -48,6 +48,8 @@ final class CloudSyncTrace: @unchecked Sendable {
         }
     }
 
+    #endif
+
     // MARK: Words
 
     /// "subscription:1a2b". A rate's id is its currency, and is left out.
@@ -87,4 +89,3 @@ final class CloudSyncTrace: @unchecked Sendable {
         }
     }
 }
-#endif

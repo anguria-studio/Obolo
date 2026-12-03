@@ -227,17 +227,19 @@ struct Readout: View {
                 .monospacedDigit()
                 .foregroundStyle(PhoneDS.Palette.ink)
                 .lineLimit(1)
-                .fixedSize()
+                .minimumScaleFactor(0.4)
                 .contentTransition(roll)
                 .animation(rolling, value: content.amount)
             if !parts.suffix.isEmpty { symbol(parts.suffix) }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func symbol(_ text: String) -> some View {
         Text(text)
             .font(PhoneDS.font(.sans, 28))
             .foregroundStyle(PhoneDS.Palette.inkMuted)
+            .fixedSize()
     }
 
     private var line: some View {

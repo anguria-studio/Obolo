@@ -59,15 +59,15 @@ public struct SyncedDocument: Codable, Hashable, Sendable {
         result.settings.baseCurrency = preferences.baseCurrency
         result.settings.defaultReminderLeadDays = preferences.defaultReminderLeadDays
 
-        let keepsAutomaticRates = localDocument.rates.base == preferences.baseCurrency
-        let automaticRates = keepsAutomaticRates
-            ? localDocument.rates.rates.filter { _, rate in rate.source == .automatic }
+        let keepsLocalRates = localDocument.rates.base == preferences.baseCurrency
+        let localRates = keepsLocalRates
+            ? localDocument.rates.rates.filter { _, rate in rate.source != .manual }
             : [:]
         result.rates = RateTable(
             base: preferences.baseCurrency,
-            rates: automaticRates,
-            automaticAsOf: keepsAutomaticRates ? localDocument.rates.automaticAsOf : nil,
-            lastCheckedAt: keepsAutomaticRates ? localDocument.rates.lastCheckedAt : nil
+            rates: localRates,
+            automaticAsOf: keepsLocalRates ? localDocument.rates.automaticAsOf : nil,
+            lastCheckedAt: keepsLocalRates ? localDocument.rates.lastCheckedAt : nil
         )
         // Kept as typed, in the currency it was typed in: a rate typed against another base
         // counts through this table's rate for that currency, and waits while there is

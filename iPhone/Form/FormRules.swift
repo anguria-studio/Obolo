@@ -228,25 +228,20 @@ extension FormDay {
 /// The rate of the price's currency, asked for only while it has none.
 struct FormRate: Equatable {
     /// What was typed, for each currency the form has been in.
-    private(set) var typed: [String: String] = [:]
+    private var typed: [String: [String: String]] = [:]
 
-    /// The field's text for a currency.
-    subscript(currency: String) -> String {
-        get { typed[Subscription.normalizedCurrency(currency)] ?? "" }
-        set { typed[Subscription.normalizedCurrency(currency)] = newValue }
+    subscript(currency: String, base: String) -> String {
+        get { typed[base]?[Subscription.normalizedCurrency(currency)] ?? "" }
+        set { typed[base, default: [:]][Subscription.normalizedCurrency(currency)] = newValue }
     }
 
-    var isEmpty: Bool { typed.values.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
-
-    /// Whether the form asks for it: it has no rate, or one arrived after something was typed.
-    func isAsked(_ currency: String, rates: RateTable) -> Bool {
-        let code = Subscription.normalizedCurrency(currency)
-        guard code != rates.base else { return false }
-        return !rates.hasRate(for: code) || !self[code].trimmingCharacters(in: .whitespaces).isEmpty
+    var isEmpty: Bool {
+        typed.values.allSatisfy { entries in
+            entries.values.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+        }
     }
 
-    /// What was typed, as a rate: above zero, as on the Mac.
-    func value(_ currency: String) -> Decimal? { Self.parse(self[currency]) }
+    func value(_ currency: String, base: String) -> Decimal? { Self.parse(self[currency, base]) }
 
     /// A typed rate, by either decimal mark; `nil` for what is not one.
     static func parse(_ text: String) -> Decimal? {
@@ -259,9 +254,9 @@ struct FormRate: Equatable {
 
     /// The rates with the typed one among them, for the line under the amount.
     func applied(to rates: RateTable, currency: String) -> RateTable {
-        guard isAsked(currency, rates: rates), let value = value(currency) else { return rates }
+        guard let value = value(currency, base: rates.base) else { return rates }
         var result = rates
-        result.setRate(value, for: currency, updatedAt: .distantPast)
+        result.setProvisionalRate(value, for: currency, updatedAt: .distantPast)
         return result
     }
 }

@@ -56,7 +56,7 @@ final class PhoneSync {
     }
 
     /// The last of the safety backups.
-    var backup: BackupEntry? { library?.keptBackups.first }
+    var backup: BackupEntry? { library?.iCloudBackups.first }
 
     // MARK: The library
 

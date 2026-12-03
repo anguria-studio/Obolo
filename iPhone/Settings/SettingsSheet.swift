@@ -141,9 +141,8 @@ private struct SettingsRootPage: View {
         ) { code in
             Button("Cancel", role: .cancel) {}
             Button("Change") { write { try await model.setBaseCurrency(code) } }
-        } message: { _ in
-            Text("Obolo gets new exchange rates. Prices without one stay out of your totals until they have it. Your subscriptions don’t change."
-                + (model.document.rates.typedRatesWait(rebasingTo: base ?? "") ? " Rates you typed stay as you typed them, and count again once Obolo has a rate for \(model.document.rates.base)." : ""))
+        } message: { code in
+            Text(model.document.baseCurrencyChangeMessage(to: code))
         }
     }
 

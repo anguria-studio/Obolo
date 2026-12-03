@@ -27,24 +27,74 @@ final class PhoneReminders {
 
     @ObservationIgnored private let center: any ReminderCenter
     @ObservationIgnored private let delay: Duration
+    @ObservationIgnored private let updateBackgroundRefresh: @Sendable (Date?) async -> Void
     /// The run under way or waiting. The next one starts once it has ended.
     @ObservationIgnored private(set) var run: Task<Void, Never>?
 
-    init(center: any ReminderCenter, delay: Duration = .milliseconds(400)) {
+    init(
+        center: any ReminderCenter,
+        delay: Duration = .milliseconds(400),
+        updateBackgroundRefresh: @escaping @Sendable (Date?) async -> Void = { _ in }
+    ) {
         self.center = center
         self.delay = delay
+        self.updateBackgroundRefresh = updateBackgroundRefresh
     }
 
-    /// Schedules what `ledger` says, once nothing newer has come for a moment.
+    /// Schedules what the current ledger says once foreground changes settle.
     func reschedule(_ ledger: @escaping @MainActor () -> Ledger?) {
         run?.cancel()
-        let previous = run
-        run = Task { [weak self, delay] in
-            await previous?.value
+        enqueue { [weak self, delay] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
-            await update(ledger)
+            guard !Task.isCancelled else { return }
+            await self?.update(ledger)
         }
+    }
+
+    /// Uses the saved library, even when iOS wakes an app whose foreground model hasn't
+    /// loaded. Reuses the same queue so an edit can supersede an in-flight refill.
+    func refill(
+        from store: DocumentStore,
+        now: @escaping @Sendable () -> Date = Date.init,
+        calendar: Calendar = .autoupdatingCurrent
+    ) async {
+        let task = enqueue { [weak self] in
+            guard let self else { return }
+            // Keep a retry pending in case the file is temporarily inaccessible or iOS
+            // ends this task before a new notification schedule is ready.
+            await updateBackgroundRefresh(now().addingTimeInterval(Self.retryInterval))
+            guard !Task.isCancelled, let document = try? await store.load() else { return }
+            await update { Ledger(document: document, today: now(), calendar: calendar) }
+        }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private static let retryInterval: TimeInterval = 24 * 60 * 60
+    private static let minimumRefillInterval: TimeInterval = 6 * 60 * 60
+    private static let maximumRefillInterval: TimeInterval = 7 * 24 * 60 * 60
+
+    @discardableResult
+    private func enqueue(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = run
+        let task = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        run = task
+        return task
+    }
+
+    /// Ask again after about a quarter of the queue fires, with room for an iOS delay.
+    private func nextRefill(after now: Date, for reminders: [PlannedReminder]) -> Date? {
+        guard !reminders.isEmpty else { return nil }
+        let target = reminders[(reminders.count - 1) / 4].fire
+        return min(max(target, now.addingTimeInterval(Self.minimumRefillInterval)),
+                   now.addingTimeInterval(Self.maximumRefillInterval))
     }
 
     /// First what is not wanted any more goes, then what is wanted comes, each in its own
@@ -62,6 +112,8 @@ final class PhoneReminders {
             guard !Task.isCancelled else { return }
             await center.add(reminder)
         }
+        guard !Task.isCancelled else { return }
+        await updateBackgroundRefresh(nextRefill(after: ledger.today, for: wanted))
     }
 
     func refreshPermission() async { permission = await center.status() }

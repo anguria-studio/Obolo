@@ -2,10 +2,8 @@ import Foundation
 
 /// One exchange rate, with the date it was last written and where it came from.
 ///
-/// The source is what makes an automatic refresh safe: a number the user typed is a
-/// decision — the rate their bank actually charged, a card fee folded in — and a daily
-/// download must never quietly overwrite it. Everything else is a reference rate that
-/// is only ever improved by being replaced.
+/// Rates entered in Settings are pinned. A rate entered while adding a subscription
+/// supplies a provisional conversion until a reference rate becomes available.
 public struct Rate: Codable, Hashable, Sendable {
 
     /// Who wrote this rate.
@@ -14,6 +12,8 @@ public struct Rate: Codable, Hashable, Sendable {
         case manual
         /// Downloaded from the ECB's daily reference rates.
         case automatic
+        /// Entered in the subscription form for a currency without a rate.
+        case provisional
     }
 
     /// Multiply an amount in this currency by `value` to get the base currency, or
@@ -36,7 +36,7 @@ public struct Rate: Codable, Hashable, Sendable {
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case value, updatedAt, source, quotedIn
+        case value, updatedAt, source, quotedIn, provisional
     }
 
     /// A document written before rates could refresh themselves has no `source`, and
@@ -46,8 +46,20 @@ public struct Rate: Codable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         value = try container.decode(Decimal.self, forKey: .value)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
-        source = try container.decodeIfPresent(Source.self, forKey: .source) ?? .manual
+        let storedSource = try container.decodeIfPresent(Source.self, forKey: .source) ?? .manual
+        let provisional = try container.decodeIfPresent(Bool.self, forKey: .provisional) ?? false
+        source = storedSource == .automatic && provisional ? .provisional : storedSource
         quotedIn = try container.decodeIfPresent(String.self, forKey: .quotedIn).map(Subscription.normalizedCurrency)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(value, forKey: .value)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        // Older versions also treat a provisional rate as replaceable.
+        try container.encode(source == .provisional ? Source.automatic : source, forKey: .source)
+        if source == .provisional { try container.encode(true, forKey: .provisional) }
+        try container.encodeIfPresent(quotedIn, forKey: .quotedIn)
     }
 }
 
@@ -138,13 +150,24 @@ public struct RateTable: Codable, Hashable, Sendable {
         [base] + rates.keys.filter { $0 != base }.sorted()
     }
 
-    /// Writes a rate the user typed. Always `.manual`: this is only ever called from
-    /// the pane, and typing over a downloaded number is how the user says "no, this
-    /// one".
+    /// Pins a rate entered in Settings.
     public mutating func setRate(_ value: Decimal, for currency: String, updatedAt: Date) {
         let code = Subscription.normalizedCurrency(currency)
         guard code != base else { return }
         rates[code] = Rate(value: value, updatedAt: updatedAt, source: .manual)
+    }
+
+    public func canSetProvisionalRate(for currency: String) -> Bool {
+        let code = Subscription.normalizedCurrency(currency)
+        return code != base && rates[code] == nil
+    }
+
+    /// Fills a gap without replacing an existing rate, including a pinned rate still
+    /// waiting for its quote currency.
+    public mutating func setProvisionalRate(_ value: Decimal, for currency: String, updatedAt: Date) {
+        let code = Subscription.normalizedCurrency(currency)
+        guard value > 0, canSetProvisionalRate(for: code) else { return }
+        rates[code] = Rate(value: value, updatedAt: updatedAt, source: .provisional)
     }
 
     /// Writes a typed rate quoted in `quotedIn`, as it came from another device.
@@ -158,10 +181,8 @@ public struct RateTable: Codable, Hashable, Sendable {
         rates.removeValue(forKey: Subscription.normalizedCurrency(currency))
     }
 
-    /// The table for a new base. Downloaded rates go: they answered a question nobody is
-    /// asking any more. Typed ones stay as typed, quoted in the old base (or the one they
-    /// were already quoted in), and count through the new table's rate for that currency,
-    /// which a refresh brings.
+    /// A new base clears reference and provisional rates. Pinned rates keep their
+    /// quotes and count through the new table's rate for the currency they were entered in.
     ///
     /// The typed rates that lead from the new base towards the old one turn round, each
     /// against the currency it was typed in: with 1 CHF = 0.90 EUR and 1 EUR = 1.25 USD
@@ -236,7 +257,7 @@ public struct RateTable: Codable, Hashable, Sendable {
 
     // MARK: - Automatic rates
 
-    /// Folds a downloaded set of rates in, leaving every hand-entered one alone.
+    /// Folds a downloaded set of rates in, leaving pinned rates alone.
     ///
     /// `asOf` stamps both the rates written and `automaticAsOf`, so "updated 21 Aug"
     /// means the day the ECB published the number rather than the day the app happened

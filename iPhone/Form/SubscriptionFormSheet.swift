@@ -59,13 +59,16 @@ struct SubscriptionFormSheet: View {
     private var today: BillingDay { BillingDay(model.ledger.today, calendar: model.calendar) }
     private var target: SubscriptionDraft.PriceTarget { typedTarget ?? draft.priceTarget(today: today) }
     private var isDirty: Bool { draft != initialDraft || cycle != initialCycle || !rate.isEmpty || logo.logo(for: draft) != nil }
+    private var originalWasDeleted: Bool {
+        original.map { model.subscription($0.id) == nil } ?? false
+    }
     /// The currency of today's price.
     private var currency: String { Subscription.normalizedCurrency(draft.currency(at: target)) }
-    private var asksRate: Bool { rate.isAsked(currency, rates: model.document.rates) }
+    private var asksRate: Bool { model.document.rates.canSetProvisionalRate(for: currency) }
 
     /// The draft as it would be saved, or `nil` while something is missing.
     private var prepared: SubscriptionDraft? {
-        guard let repeats = cycle.cycle else { return nil }
+        guard !originalWasDeleted, let repeats = cycle.cycle else { return nil }
         var result = draft
         result.cycle = repeats
         return result.subscription() == nil ? nil : result
@@ -86,6 +89,10 @@ struct SubscriptionFormSheet: View {
         .onChange(of: cycle) { _, next in
             if let repeats = next.cycle { draft.cycle = repeats }
         }
+        .onChange(of: originalWasDeleted && !isSaving, initial: true) { _, wasDeleted in
+            // An open picker or save alert must finish before the form can present an alert.
+            if wasDeleted, !isSaved, panel == nil, problem == nil { askToClose() }
+        }
         // Closed without saving: nothing is waiting for the logo any more.
         .onDisappear { if !isSaved { logo.cancel() } }
         .formPanels($panel, draft: $draft, cycle: $cycle, logo: logo, storedIcon: initialDraft.icon, model: model) {
@@ -94,6 +101,8 @@ struct SubscriptionFormSheet: View {
         .alert("Discard changes?", isPresented: $confirmsDiscard) {
             Button("Discard", role: .destructive) { dismiss() }
             Button("Keep editing", role: .cancel) {}
+        } message: {
+            if originalWasDeleted { Text("This subscription was deleted. Your changes can’t be saved.") }
         }
         .alert("Couldn’t save", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK", role: .cancel) {}
@@ -132,6 +141,7 @@ struct SubscriptionFormSheet: View {
             guard marksMissing else { return }
             // Once the sheet is up, the first row to fill in, if it is not in sight.
             try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(asksRate ? Mark.rate : Mark.firstPayment) }
         }
     }
@@ -173,7 +183,8 @@ struct SubscriptionFormSheet: View {
             defer { isSaving = false }
             do {
                 logo.websiteSettled(prepared)
-                let typedRate = asksRate ? rate.value(currency).map { (currency: currency, value: $0) } : nil
+                let base = model.document.rates.base
+                let typedRate = asksRate ? rate.value(currency, base: base).map { (currency: currency, base: base, value: $0) } : nil
                 // What goes in with the save, and the lookup still under way as it starts: one
                 // that ends while the library writes is no longer fetching after it.
                 let withSave = logo.logo(for: prepared)
@@ -191,7 +202,7 @@ struct SubscriptionFormSheet: View {
                 }
                 dismiss()
             } catch {
-                problem = error.localizedDescription
+                if !originalWasDeleted { problem = error.localizedDescription }
             }
         }
     }
@@ -353,12 +364,13 @@ struct SubscriptionFormSheet: View {
     /// "1 $ in €", typed in place.
     private var rateRow: some View {
         // Until it is a rate: a zero, or a comma alone, fills nothing in.
-        let isMarked = marksMissing && rate.value(currency) == nil
+        let base = model.document.rates.base
+        let isMarked = marksMissing && rate.value(currency, base: base) == nil
         let label = "1 \(SubscriptionDraft.symbol(of: currency, locale: locale)) in "
-            + SubscriptionDraft.symbol(of: model.document.settings.baseCurrency, locale: locale)
+            + SubscriptionDraft.symbol(of: base, locale: locale)
         return FormRow(LocalizedStringKey(label)) {
             FormTextField(
-                text: $rate[currency], prompt: "No rate", face: .mono,
+                text: $rate[currency, base], prompt: "No rate", face: .mono,
                 promptColor: isMarked ? PhoneDS.Palette.warning : PhoneDS.Palette.inkDisabled
             )
             .keyboardType(.decimalPad)
@@ -407,7 +419,7 @@ struct SubscriptionFormSheet: View {
                     }
                 }
             }
-            dayRow("First payment", .firstPayment)
+            dayRow("First payment", .firstPayment).id(Mark.firstPayment)
             if draft.priceChanges.isEmpty { addChangeRow }
         }
     }
@@ -422,7 +434,6 @@ struct SubscriptionFormSheet: View {
                 isMarked: isMarked, isOpen: openDay == day
             ) { toggle(day) }
             .formMark(isMarked)
-            .id(day == .firstPayment ? Mark.firstPayment : nil)
             wheels(day)
         }
     }

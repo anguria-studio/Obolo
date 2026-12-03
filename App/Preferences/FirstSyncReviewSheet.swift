@@ -3,34 +3,43 @@ import OboloCore
 
 struct FirstSyncReviewSheet: View {
     let review: FirstSyncReview
+    let pairedResult: SyncMergeResult?
     let isCurrent: Bool
     let errorMessage: String?
     let isChecking: Bool
     let cancel: () -> Void
-    let confirm: () -> Void
+    let confirm: (Bool) -> Void
     let refresh: () -> Void
     @FocusState private var reviewHasFocus: Bool
     @State private var hasLeftReview = false
+    @State private var useICloudMatches = true
+
+    private var result: SyncMergeResult {
+        useICloudMatches ? pairedResult ?? review.result : review.result
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Review first sync").font(.title2.bold())
             Text("Continue to apply these changes. Cancel turns off sync on this Mac.")
+            if pairedResult != nil {
+                Toggle("Use iCloud versions of matching subscriptions", isOn: $useICloudMatches)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    changes("On this Mac", review.result.changesForLocalStore, existing: review.local.recordMap)
-                    changes("In iCloud", review.result.changesForRemoteStore, existing: review.remote.recordMap)
+                    changes("On this Mac", result.changesForLocalStore, existing: review.local.recordMap)
+                    changes("In iCloud", result.changesForRemoteStore, existing: review.remote.recordMap)
                     if !logos.isEmpty {
                         VStack(alignment: .leading) {
                             Text("Download logos").font(.headline)
                             ForEach(logos) { Text($0.name) }
                         }
                     }
-                    if !review.result.conflicts.isEmpty {
+                    if !result.conflicts.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Conflicts (\(review.result.conflicts.count))").font(.headline)
+                            Text("Conflicts (\(result.conflicts.count))").font(.headline)
                             Text("Both versions stay available. Choose which to keep in Settings after syncing.")
-                            ForEach(review.result.conflicts) { conflict in
+                            ForEach(result.conflicts) { conflict in
                                 VStack(alignment: .leading) {
                                     Text(syncRecordTitle(conflict.local ?? conflict.remote ?? conflict.base))
                                     Text("This Mac · \(syncRecordSummary(conflict.local))")
@@ -66,7 +75,7 @@ struct FirstSyncReviewSheet: View {
                 Button("Cancel", role: .cancel, action: cancel)
                     .keyboardShortcut(.cancelAction)
                 if isCurrent {
-                    Button("Continue", action: confirm).keyboardShortcut(.defaultAction)
+                    Button("Continue") { confirm(useICloudMatches && pairedResult != nil) }.keyboardShortcut(.defaultAction)
                 } else {
                     Button("Review Updated Changes", action: refresh).keyboardShortcut(.defaultAction)
                 }
@@ -77,9 +86,9 @@ struct FirstSyncReviewSheet: View {
     }
 
     private var logos: [SyncedSubscription] {
-        let conflicts = Set(review.result.conflicts.map(\.recordID))
+        let conflicts = Set(result.conflicts.map(\.recordID))
         let remote = review.remote.recordMap
-        return review.result.document.subscriptions.filter { subscription in
+        return result.document.subscriptions.filter { subscription in
             let id = SyncRecordID.subscription(subscription.id)
             guard review.logoIDs.contains(id), !conflicts.contains(id),
                   case .subscription(let source) = remote[id] else { return false }
@@ -103,7 +112,7 @@ struct FirstSyncReviewSheet: View {
                             Text(action).foregroundStyle(.secondary)
                         }
                         if case .subscription(let value) = record {
-                            Text("\(value.currency) \(value.price) \(value.cycle.perUnitSuffix)")
+                            Text("\(value.currency) \(value.price, format: .number) \(value.cycle.perUnitSuffix)")
                                 .foregroundStyle(.secondary)
                         } else if case .category = record {
                             EmptyView()

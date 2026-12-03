@@ -21,7 +21,8 @@ final class PhoneSyncModel {
     private let deviceStore: DeviceStateStore
     @ObservationIgnored private lazy var service: any CloudSyncService = injectedService ?? CloudKitSyncService(
         stateStore: CloudSyncStateStore(url: rootDirectory.appending(path: "cloud-sync.json")),
-        iconsDirectory: rootDirectory.appending(path: "Icons", directoryHint: .isDirectory)
+        iconsDirectory: rootDirectory.appending(path: "Icons", directoryHint: .isDirectory),
+        logos: LogoStore(directory: rootDirectory.appending(path: "Icons", directoryHint: .isDirectory))
     )
     private let injectedService: (any CloudSyncService)?
 

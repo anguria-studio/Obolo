@@ -1,10 +1,9 @@
 import CloudKit
-import CryptoKit
 import Foundation
 import OboloCore
 import OSLog
 
-private enum CloudSyncDevice {
+enum CloudSyncDevice {
     #if os(iOS)
     static let name = "iPhone"
     #else
@@ -15,453 +14,6 @@ private enum CloudSyncDevice {
     #else
     static let signIn = "Sign in to iCloud in System Settings to use sync."
     #endif
-}
-
-private enum CloudSyncCoding {
-    static func makeEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        // The shared document format writes whole ISO-8601 seconds. Cloud sync must
-        // keep the exact Date value, or the next comparison can report a false edit.
-        encoder.dateEncodingStrategy = .deferredToDate
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return encoder
-    }
-
-    static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .deferredToDate
-        return decoder
-    }
-}
-
-/// Durable state that belongs to one CloudKit session on one Mac.
-///
-/// Synthesised `Codable`: every revision of this type that the app has used writes
-/// every non-optional key, so no stored file lacks one. A key added later is optional,
-/// so a file written before it still loads.
-struct CloudSyncStateFile: Codable, Sendable {
-    var version: Int = currentVersion
-    var engineState: CKSyncEngine.State.Serialization?
-    var baseDocument: SyncedDocument
-    var pendingRemoteDocument: SyncedDocument?
-    /// Fetched identities include payloads that compare equal but have new system fields or assets.
-    var pendingRemoteRecordIDs: Set<SyncRecordID>?
-    var pendingChanges: [SyncChange] = []
-    var recordSystemFields: [String: Data] = [:]
-    var pendingRemoteAssets: [String: Data] = [:]
-    var localIconFingerprints: [String: String] = [:]
-    var conflicts: [SyncConflict] = []
-    var zoneCreated = false
-    var accountRecordName: String?
-    var accountNeedsApproval = false
-    var initialMergeCompleted = false
-    /// True after a complete first fetch, also when its merge was
-    /// refused. A replay that applies later can then complete the first merge. Nil in a
-    /// file written before this key, and before the first fetch finishes.
-    var initialFetchCompleted: Bool?
-    var lastSuccessfulSyncAt: Date?
-    /// `CKError.Code` of the zone's last fetch, when it failed. Nil after one that read the
-    /// zone, and in a file written before this key.
-    var zoneFetchError: Int?
-    /// By record name. Nil when there are none, and in a file written before this key.
-    var unreadRecords: [String: UnreadRecord]?
-
-    static let currentVersion = 2
-
-    init(baseDocument: SyncedDocument) {
-        self.baseDocument = baseDocument
-    }
-
-    mutating func enqueue(_ changeSet: SyncChangeSet) {
-        var latest: [SyncRecordID: SyncChange] = [:]
-        for change in pendingChanges {
-            latest[change.recordID] = change
-        }
-        for change in changeSet.changes {
-            latest[change.recordID] = change
-        }
-        pendingChanges = latest.keys.sorted().compactMap { latest[$0] }
-    }
-
-    /// Folds in iCloud's side of `resolved`, once the library has applied it as `result`.
-    ///
-    /// A newer edit of the same record that came in meanwhile is another question: it stays
-    /// for review, and this choice doesn't go to iCloud over it. This device's side of each
-    /// conflict left is read again from `library`, the newest saved document, since keeping
-    /// one can change another's (a turned-round rate, for one), and the user may have
-    /// edited one while this choice applied.
-    mutating func settle(
-        _ resolved: SyncConflict, merged result: SyncMergeResult, library: SyncedDocument, cloudChanges: [SyncChange]
-    ) {
-        let recordID = resolved.recordID
-        let newerEdit = conflicts.contains { $0.recordID == recordID && $0 != resolved }
-        conflicts.removeAll { $0 == resolved }
-        if !newerEdit {
-            pendingRemoteAssets.removeValue(forKey: CloudKitRecordCodec.recordID(for: recordID).recordName)
-        }
-        let records = library.recordMap
-        conflicts = Array(Set((conflicts + result.conflicts).map { conflict in
-            var conflict = conflict
-            conflict.local = records[conflict.recordID]
-            return conflict
-        }))
-        .filter { $0.local != $0.remote }
-        .sorted { $0.recordID < $1.recordID }
-        // In order: the picked currency's writes win over the merge's.
-        for changes in [result.changesForRemoteStore.changes, cloudChanges] {
-            enqueue(SyncChangeSet(changes: changes.filter { !newerEdit || $0.recordID != recordID }))
-        }
-    }
-
-    mutating func removePendingChange(
-        for id: SyncRecordID,
-        when expected: SyncChange
-    ) {
-        guard pendingChanges.first(where: { $0.recordID == id }) == expected else { return }
-        pendingChanges.removeAll { $0.recordID == id }
-    }
-
-    func pendingChange(for id: SyncRecordID) -> SyncChange? {
-        pendingChanges.first { $0.recordID == id }
-    }
-
-    @discardableResult
-    mutating func enqueueSavedLocalChanges(
-        from previous: SyncedDocument,
-        to document: SyncedDocument,
-        iconFingerprints: [String: String]
-    ) -> Bool {
-        let changeSet = SyncChangeSet(changes:
-            SyncChangeSet(from: previous, to: document).changes
-                + iconChanges(in: document, iconFingerprints: iconFingerprints)
-        )
-        guard !changeSet.changes.isEmpty else { return false }
-
-        localIconFingerprints = iconFingerprints
-        let values = document.recordMap
-        let conflictIDs = Set(conflicts.map(\.recordID))
-        for index in conflicts.indices {
-            conflicts[index].local = values[conflicts[index].recordID]
-        }
-        enqueue(SyncChangeSet(changes: changeSet.changes.filter {
-            !conflictIDs.contains($0.recordID)
-        }))
-        return true
-    }
-
-    /// Saves of the records in `document` whose icon file is not the one that
-    /// `localIconFingerprints` records. `iconFingerprints` are the files now on disk.
-    func iconChanges(
-        in document: SyncedDocument,
-        iconFingerprints: [String: String]
-    ) -> [SyncChange] {
-        let recordsByID = document.recordMap
-        var changes: [SyncChange] = []
-        for (name, fingerprint) in iconFingerprints
-        where localIconFingerprints[name] != fingerprint {
-            let recordID = CKRecord.ID(recordName: name, zoneID: CloudKitRecordCodec.zoneID)
-            guard let id = CloudKitRecordCodec.syncRecordID(for: recordID),
-                  let record = recordsByID[id] else { continue }
-            changes.append(.save(record))
-        }
-        return changes
-    }
-
-    /// Queues the local changes that this state does not hold, and returns them.
-    ///
-    /// The state expects the local document to be `baseDocument` with `pendingChanges`
-    /// applied. A change that this Mac saved but did not queue (the queue write failed,
-    /// or sync was off) is the difference. A session start calls this, because the
-    /// session's first local document is otherwise only the start point for later
-    /// saves. A record that is already pending with the same value is not a difference,
-    /// so nothing is queued twice, and an unchanged record is not sent again.
-    ///
-    /// Nothing is queued:
-    /// - before the first merge, which compares the whole local document itself;
-    /// - while the account waits for approval: nothing is sent before approval;
-    /// - while a refused remote batch waits: `baseDocument` does not have it yet, and
-    ///   its merge queues the local changes when it applies. A value queued now could
-    ///   replace a remote change that conflicts with it.
-    /// A record with an open conflict is left out: the user's choice decides it.
-    @discardableResult
-    mutating func enqueueUnqueuedLocalChanges(
-        in localDocument: SyncedDocument,
-        iconFingerprints: [String: String]
-    ) -> SyncChangeSet {
-        guard initialMergeCompleted,
-              !accountNeedsApproval,
-              !hasUnappliedRemoteChanges else { return SyncChangeSet(changes: []) }
-        let expected = baseDocument.applying(SyncChangeSet(changes: pendingChanges))
-        let conflictIDs = Set(conflicts.map(\.recordID))
-        let changes = (
-            SyncChangeSet(from: expected, to: localDocument).changes
-                + iconChanges(in: localDocument, iconFingerprints: iconFingerprints)
-        ).filter { !conflictIDs.contains($0.recordID) }
-        let changeSet = SyncChangeSet(changes: changes)
-        localIconFingerprints = iconFingerprints
-        enqueue(changeSet)
-        return changeSet
-    }
-
-    func requiresApprovalForMissingZone(_ code: CKError.Code, zoneID: CKRecordZone.ID) -> Bool {
-        guard zoneID == CloudKitRecordCodec.zoneID else { return false }
-        return code == .userDeletedZone || (code == .zoneNotFound && zoneCreated)
-    }
-
-    mutating func pauseForRemovedZone() {
-        zoneCreated = false
-        recordSystemFields.removeAll()
-        pendingRemoteDocument = nil
-        pendingRemoteRecordIDs = nil
-        pendingRemoteAssets.removeAll()
-        accountNeedsApproval = true
-    }
-
-    var canSendRecords: Bool {
-        initialMergeCompleted && zoneCreated && !accountNeedsApproval && !hasUnappliedRemoteChanges
-    }
-
-    /// The first fetch can arrive in pages. Its rows and logos stay staged together
-    /// until the whole fetch has finished, including after a restart.
-    var canReplayRemoteChanges: Bool {
-        !accountNeedsApproval && hasUnappliedRemoteChanges
-            && (initialMergeCompleted || initialFetchCompleted == true)
-    }
-
-    var changesToSend: [SyncChange] {
-        guard canSendRecords else { return [] }
-        let conflictIDs = Set(conflicts.map(\.recordID))
-        return pendingChanges.filter { !conflictIDs.contains($0.recordID) }
-    }
-
-    mutating func stageRemoteChanges(_ changeSet: SyncChangeSet) {
-        pendingRemoteRecordIDs = (pendingRemoteRecordIDs ?? []).union(changeSet.changes.map(\.recordID))
-        pendingRemoteDocument = (pendingRemoteDocument ?? baseDocument).applying(changeSet)
-    }
-
-    /// Fetched identities also cover a replacement CKAsset whose filename and record
-    /// payload are unchanged. A document diff alone cannot describe that fetch.
-    var fetchedSubscriptionChanges: [SyncChange] {
-        guard let remote = pendingRemoteDocument else { return [] }
-        let records = remote.recordMap
-        return (pendingRemoteRecordIDs ?? []).sorted().compactMap { id in
-            guard case .subscription = id else { return nil }
-            return records[id].map(SyncChange.save) ?? .delete(id)
-        }
-    }
-
-    /// An acknowledgement can arrive for a batch that had already been handed to CloudKit.
-    /// Keep overlapping fetched records for the merge, and advance both snapshots for other IDs.
-    mutating func acknowledgeSentChange(
-        _ change: SyncChange,
-        systemFields: Data?,
-        sentIconFingerprint: String? = nil
-    ) {
-        if pendingRemoteRecordIDs?.contains(change.recordID) == true { return }
-        let changeSet = SyncChangeSet(changes: [change])
-        baseDocument = baseDocument.applying(changeSet)
-        pendingRemoteDocument = pendingRemoteDocument?.applying(changeSet)
-        let name = CloudKitRecordCodec.recordID(for: change.recordID).recordName
-        recordSystemFields[name] = systemFields
-        if let sentIconFingerprint, localIconFingerprints[name] != sentIconFingerprint { return }
-        removePendingChange(for: change.recordID, when: change)
-    }
-
-    /// Whether the engine's token may be saved now. Before the first merge, the last good one
-    /// stays after an error, so a retry fetches any unreadable page again.
-    func acceptsToken(firstFetchFailed: Bool) -> Bool {
-        !accountNeedsApproval && (initialMergeCompleted || !firstFetchFailed)
-    }
-
-    /// The zone's own fetch ended, with or without an error. A finished database fetch that
-    /// follows an error says nothing of the zone: this Mac does not have its changes.
-    /// A zone that is yet to be made has nothing to read.
-    mutating func noteZoneFetch(error: CKError.Code?) {
-        guard initialMergeCompleted, error != .zoneNotFound || zoneCreated else { return }
-        zoneFetchError = error?.rawValue
-    }
-
-    /// Takes in what a fetch brought. Returns whether there is anything to keep.
-    ///
-    /// A record that does not decode is kept as it came (`unreadRecords`) and reported, and
-    /// the others of its batch go on. Before the first merge it stops the fetch instead: a
-    /// review must show everything. A name that is no record of Obolo's is left alone.
-    mutating func ingest(saved: [CKRecord], deleted: [CKRecord.ID]) throws -> Bool {
-        var changes: [SyncChange] = []
-        var keptUnread = false
-        for record in saved {
-            guard record.recordID.zoneID == CloudKitRecordCodec.zoneID else { continue }
-            let decoded: CloudKitRecordCodec.DecodedRecord
-            do {
-                decoded = try CloudKitRecordCodec.decode(record)
-            } catch {
-                guard CloudKitRecordCodec.syncRecordID(for: record.recordID) != nil else { continue }
-                guard initialMergeCompleted else { throw error }
-                keepUnread(record)
-                keptUnread = true
-                continue
-            }
-            changes.append(.save(decoded.record))
-            let name = record.recordID.recordName
-            unreadRecords?.removeValue(forKey: name)
-            recordSystemFields[name] = CloudKitRecordCodec.systemFields(for: record)
-            if let iconData = decoded.iconData {
-                pendingRemoteAssets[name] = iconData
-            } else if case .subscription = decoded.record {
-                pendingRemoteAssets.removeValue(forKey: name)
-            }
-        }
-        for recordID in deleted {
-            guard let id = CloudKitRecordCodec.syncRecordID(for: recordID) else { continue }
-            changes.append(.delete(id))
-            unreadRecords?.removeValue(forKey: recordID.recordName)
-            recordSystemFields.removeValue(forKey: recordID.recordName)
-            pendingRemoteAssets.removeValue(forKey: recordID.recordName)
-        }
-        if !changes.isEmpty { stageRemoteChanges(SyncChangeSet(changes: changes)) }
-        return !changes.isEmpty || keptUnread
-    }
-
-    /// A record that this Obolo cannot read, as it came. It stays in the state, and so in the
-    /// file with the token that has moved past it, until a version that can read it does.
-    struct UnreadRecord: Codable, Sendable {
-        var payload: Data?
-        var systemFields: Data
-        var iconData: Data?
-    }
-
-    var hasUnreadRecords: Bool { unreadRecords?.isEmpty == false }
-
-    private mutating func keepUnread(_ record: CKRecord) {
-        let name = record.recordID.recordName
-        unreadRecords = unreadRecords ?? [:]
-        unreadRecords?[name] = UnreadRecord(
-            payload: record[CloudKitRecordCodec.payloadKey] as? Data,
-            systemFields: CloudKitRecordCodec.systemFields(for: record),
-            iconData: CloudKitRecordCodec.iconData(of: record)
-        )
-    }
-
-    /// Tries again what could not be read, and stages what now can. Returns whether any did.
-    mutating func readUnreadRecords() -> Bool {
-        guard initialMergeCompleted, !accountNeedsApproval, let unread = unreadRecords, !unread.isEmpty else { return false }
-        var changes: [SyncChange] = []
-        for (name, kept) in unread {
-            guard let record = try? CloudKitRecordCodec.record(fromSystemFields: kept.systemFields) else { continue }
-            record[CloudKitRecordCodec.payloadKey] = kept.payload
-            guard let decoded = try? CloudKitRecordCodec.decode(record) else { continue }
-            changes.append(.save(decoded.record))
-            recordSystemFields[name] = kept.systemFields
-            pendingRemoteAssets[name] = kept.iconData
-            unreadRecords?.removeValue(forKey: name)
-        }
-        guard !changes.isEmpty else { return false }
-        stageRemoteChanges(SyncChangeSet(changes: changes))
-        return true
-    }
-
-    /// The merge decides which payloads still need sending. The queue also carries icon
-    /// changes that can have the same payload as the base and so are absent from the diff.
-    ///
-    /// `merged` is the remote state that the app merged. One that has grown since keeps
-    /// waiting, on the merged one as its base: taken for merged, the records that came in
-    /// between would read as deleted here.
-    mutating func finishRemoteMerge(
-        with result: SyncMergeResult,
-        merged: SyncedDocument? = nil,
-        localDocument: SyncedDocument,
-        iconFingerprints: [String: String]
-    ) {
-        guard let pending = pendingRemoteDocument else { return }
-        let remote = merged ?? pending
-        let localRecords = localDocument.recordMap
-        let remoteRecords = remote.recordMap
-        var conflictsByID: [SyncRecordID: SyncConflict] = [:]
-        for var conflict in conflicts + result.conflicts {
-            let id = conflict.recordID
-            guard localRecords[id] != remoteRecords[id] else { continue }
-            conflict.local = localRecords[id]
-            conflict.remote = remoteRecords[id]
-            conflictsByID[id] = conflict
-        }
-        conflicts = conflictsByID.values.sorted { $0.recordID < $1.recordID }
-
-        let fetchedIDs = pendingRemoteRecordIDs ?? []
-        let iconSaves = (pendingChanges + iconChanges(in: localDocument, iconFingerprints: iconFingerprints))
-            .filter { change in
-                guard !fetchedIDs.contains(change.recordID),
-                      case .save(.subscription(let value)) = change,
-                      value.icon.imageFilename != nil else { return false }
-                return localRecords[change.recordID] == .subscription(value)
-            }
-        let payloadChanges = SyncChangeSet(from: remote, to: localDocument).changes
-        pendingChanges = SyncChangeSet(changes: (iconSaves + payloadChanges).filter {
-            conflictsByID[$0.recordID] == nil
-        }).changes
-        baseDocument = remote
-        localIconFingerprints = iconFingerprints
-        guard remote == pending else { return }
-        pendingRemoteDocument = nil
-        pendingRemoteRecordIDs = nil
-        let conflictNames = Set(conflicts.map {
-            CloudKitRecordCodec.recordID(for: $0.recordID).recordName
-        })
-        pendingRemoteAssets = pendingRemoteAssets.filter { conflictNames.contains($0.key) }
-    }
-
-    /// A fetched remote batch that the app has not applied yet.
-    ///
-    /// `pendingRemoteDocument` stays set when `AppModel` refuses a batch (a newer schema,
-    /// or a save that failed), and the next start or fetch tries it again. After a failed
-    /// save, `AppModel` also asks for one replay when a later local save succeeds
-    /// (`CloudSyncService.replayRemoteChanges`). Until then
-    /// this Mac does not have the iCloud data, so no sync counts as a success.
-    var hasUnappliedRemoteChanges: Bool { pendingRemoteDocument != nil }
-
-    /// Stamps `lastSuccessfulSyncAt` after a fetch, a send, or a replay that applied,
-    /// unless a remote batch is still waiting to apply. Returns whether it stamped.
-    mutating func recordSuccessfulSync(at date: Date) -> Bool {
-        guard initialMergeCompleted, !accountNeedsApproval, !hasUnappliedRemoteChanges,
-              !hasUnreadRecords, zoneFetchError == nil else { return false }
-        lastSuccessfulSyncAt = date
-        return true
-    }
-
-    /// Whether a kept batch that applies outside a fetch (a replay) completes the first
-    /// merge. A partial first fetch stays staged until all pages arrive.
-    var replayCompletesInitialMerge: Bool {
-        initialFetchCompleted == true && !initialMergeCompleted && !accountNeedsApproval
-    }
-
-    /// The sentence that goes with a failed `phase`.
-    var phaseMessage: String? {
-        guard phase == .failed else { return nil }
-        if hasUnreadRecords { return Self.unreadMessage }
-        return zoneFetchError.map {
-            "Obolo cannot finish iCloud sync. \(CKError(CKError.Code(rawValue: $0) ?? .internalError).localizedDescription)"
-        }
-    }
-
-    /// `AppModel`'s words for a batch that it cannot merge.
-    static let unreadMessage = "Obolo cannot merge the iCloud changes. Update Obolo and try again."
-
-    /// Errors that `CKSyncEngine` documents it waits out and retries by itself.
-    private static func isRetried(_ code: Int) -> Bool {
-        let retried: [CKError.Code] = [
-            .notAuthenticated, .accountTemporarilyUnavailable, .networkFailure, .networkUnavailable,
-            .requestRateLimited, .serviceUnavailable, .zoneBusy
-        ]
-        return retried.contains { $0.rawValue == code }
-    }
-
-    /// The phase that this state supports.
-    var phase: CloudSyncPhase {
-        if accountNeedsApproval { return .paused }
-        if hasUnreadRecords { return .failed }
-        if let zoneFetchError { return Self.isRetried(zoneFetchError) ? .syncing : .failed }
-        if !initialMergeCompleted || hasUnappliedRemoteChanges { return .syncing }
-        return pendingChanges.isEmpty ? .current : .syncing
-    }
 }
 
 /// Which zones a fetch may read. `isIsolated` is a test build, which reads its own zone only.
@@ -483,8 +35,23 @@ struct CloudSyncFetchScope {
 
 /// A fetch when the app comes forward or the device wakes. A missed notification is
 /// otherwise made good only by the next one.
-enum CloudSyncActiveFetch {
+struct CloudSyncActiveFetch {
     static let interval: TimeInterval = 60
+    private var request: UUID?
+    private var lastSuccess: Date?
+
+    mutating func begin(_ state: CloudSyncStateFile?, at now: Date) -> UUID? {
+        guard request == nil, Self.isDue(state, last: lastSuccess, now: now) else { return nil }
+        let next = UUID()
+        request = next
+        return next
+    }
+
+    mutating func finish(_ completed: UUID, successfulAt date: Date? = nil) {
+        guard request == completed else { return }
+        request = nil
+        if let date { lastSuccess = date }
+    }
 
     /// After the first merge, not while the account waits for approval, and at most once a
     /// minute.
@@ -493,6 +60,18 @@ enum CloudSyncActiveFetch {
         guard let last else { return true }
         return now.timeIntervalSince(last) >= interval || now < last
     }
+}
+
+private final class CloudSyncAccountObservation {
+    private let center: NotificationCenter
+    private let token: any NSObjectProtocol
+
+    init(center: NotificationCenter, didChange: @escaping @Sendable () -> Void) {
+        self.center = center
+        token = center.addObserver(forName: .CKAccountChanged, object: nil, queue: nil) { _ in didChange() }
+    }
+
+    deinit { center.removeObserver(token) }
 }
 
 /// One engine in place of another.
@@ -508,348 +87,6 @@ enum CloudSyncEngineSwap {
     }
 }
 
-/// Atomic storage for the engine token, record change tags, and unsent work.
-struct CloudSyncStateStore: Sendable {
-    enum StoreError: LocalizedError, Equatable {
-        /// A newer Obolo wrote the file. It stays in place, so that version can use it.
-        case unsupportedVersion(found: Int, supported: Int)
-        /// The file was read, but its contents do not decode. A read error from the
-        /// file system is not this case: it can be temporary.
-        case unreadable(reason: String)
-
-        /// The Data pane shows this text after "Obolo cannot start iCloud sync."
-        /// (`CloudKitSyncService.startFailureMessage`). The versions and the decoder's
-        /// reason go to the log, not to the user.
-        var errorDescription: String? {
-            switch self {
-            case .unsupportedVersion:
-                "A newer version of Obolo wrote the iCloud sync state on this \(CloudSyncDevice.name). Update Obolo to continue. Your data on this \(CloudSyncDevice.name) is unchanged."
-            case .unreadable:
-                "Obolo cannot read the iCloud sync state on this \(CloudSyncDevice.name). Your data on this \(CloudSyncDevice.name) is unchanged."
-            }
-        }
-    }
-
-    /// What `loadForStart` found.
-    enum StartingState: Sendable {
-        /// The file loaded.
-        case loaded(CloudSyncStateFile)
-        /// There was no file. Sync starts with the fresh state, as on a first enable.
-        case fresh(CloudSyncStateFile)
-        /// The file did not decode. It is now at `movedTo`, and a fresh state that
-        /// waits for the user's approval is saved in its place.
-        case replacedUnreadable(CloudSyncStateFile, movedTo: URL)
-    }
-
-    nonisolated let url: URL
-
-    init(url: URL) {
-        self.url = url
-    }
-
-    func load() throws -> CloudSyncStateFile? {
-        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
-            return nil
-        }
-        let data = try Data(contentsOf: url)
-        let decoder = CloudSyncCoding.makeDecoder()
-        // The version first: a file from a newer adapter is not damaged, and a newer
-        // Obolo can still use it.
-        let version: Int
-        do {
-            version = try decoder.decode(VersionProbe.self, from: data).version
-        } catch {
-            throw StoreError.unreadable(reason: error.localizedDescription)
-        }
-        guard version <= CloudSyncStateFile.currentVersion else {
-            throw StoreError.unsupportedVersion(
-                found: version,
-                supported: CloudSyncStateFile.currentVersion
-            )
-        }
-        do {
-            return try decoder.decode(CloudSyncStateFile.self, from: data)
-        } catch {
-            throw StoreError.unreadable(reason: error.localizedDescription)
-        }
-    }
-
-    /// Loads the state for a new session.
-    ///
-    /// A file that does not decode is moved aside, never deleted, and `fresh` with
-    /// `accountNeedsApproval` set is saved in its place. So sync waits for the user's
-    /// continue action, on this launch and on each later one, and that action makes a
-    /// backup before the first sync. Other errors (a file-system read error, a file
-    /// from a newer adapter) are thrown, and the file stays where it is.
-    func loadForStart(
-        orFresh fresh: CloudSyncStateFile,
-        now: Date
-    ) throws -> StartingState {
-        do {
-            guard let state = try load() else { return .fresh(fresh) }
-            return .loaded(state)
-        } catch StoreError.unreadable {
-            var paused = fresh
-            paused.accountNeedsApproval = true
-            let movedTo = try replaceUnreadableFile(with: paused, now: now)
-            return .replacedUnreadable(paused, movedTo: movedTo)
-        }
-    }
-
-    func save(_ state: CloudSyncStateFile) throws {
-        let directory = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let data = try CloudSyncCoding.makeEncoder().encode(state)
-        try data.write(to: url, options: [.atomic])
-    }
-
-    private struct VersionProbe: Decodable {
-        let version: Int
-    }
-
-    /// Moves the file to `cloud-sync.json.corrupt-<yyyyMMdd-HHmmss>` beside itself, then
-    /// saves `replacement` at the file's own path. Returns where the file went.
-    ///
-    /// The move never replaces a file: an existing quarantine name gets a `-2`, `-3`
-    /// suffix. If the replacement cannot be saved, the file is moved back. Without a
-    /// replacement, the next start would find no file and begin a first sync that the
-    /// user did not start.
-    private func replaceUnreadableFile(
-        with replacement: CloudSyncStateFile,
-        now: Date
-    ) throws -> URL {
-        let manager = FileManager.default
-        // A fixed pattern, in a fixed locale, as for the store quarantine in `AppModel`.
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = formatter.string(from: now)
-
-        let folder = url.deletingLastPathComponent()
-        let base = url.lastPathComponent
-        var destination = folder.appending(
-            path: "\(base).corrupt-\(stamp)",
-            directoryHint: .notDirectory
-        )
-        var attempt = 2
-        while manager.fileExists(atPath: destination.path(percentEncoded: false)) {
-            destination = folder.appending(
-                path: "\(base).corrupt-\(stamp)-\(attempt)",
-                directoryHint: .notDirectory
-            )
-            attempt += 1
-        }
-
-        try manager.moveItem(at: url, to: destination)
-        do {
-            try save(replacement)
-        } catch {
-            try? manager.moveItem(at: destination, to: url)
-            throw error
-        }
-        return destination
-    }
-}
-
-enum CloudKitRecordCodec {
-    struct DecodedRecord: Sendable {
-        let record: SyncRecord
-        let iconData: Data?
-    }
-
-    enum CodecError: LocalizedError {
-        case invalidRecordName
-        case recordTypeMismatch
-        case missingPayload
-        case recordIdentityMismatch
-        case invalidSystemFields
-
-        /// A sent record that does not decode reaches the Data pane after "Obolo cannot
-        /// finish iCloud sync." Each case means the same thing to the user.
-        var errorDescription: String? {
-            "Obolo cannot read a record from iCloud."
-        }
-    }
-
-    #if OBOLO_SYNC_VALIDATION && OBOLO_VALIDATION_5B
-    static let zoneName = "OboloValidation5b"
-    #elseif OBOLO_SYNC_VALIDATION
-    static let zoneName = "OboloValidation38"
-    #elseif OBOLO_PHONE_DEV
-    static let zoneName = "OboloPhoneDev"
-    #else
-    static let zoneName = "OboloData"
-    #endif
-    static let payloadKey = "payload"
-    static let iconAssetKey = "iconAsset"
-    static let maximumIconBytes = 8 * 1_024 * 1_024
-    static let zoneID = CKRecordZone.ID(zoneName: zoneName)
-
-    static func recordID(for id: SyncRecordID) -> CKRecord.ID {
-        CKRecord.ID(recordName: id.sortKey, zoneID: zoneID)
-    }
-
-    static func syncRecordID(for recordID: CKRecord.ID) -> SyncRecordID? {
-        guard recordID.zoneID == zoneID else { return nil }
-        let name = recordID.recordName
-        if name == "preferences" { return .preferences }
-        if name.hasPrefix("subscription:"),
-           let id = UUID(uuidString: String(name.dropFirst("subscription:".count))) {
-            return .subscription(id)
-        }
-        if name.hasPrefix("category:"),
-           let id = UUID(uuidString: String(name.dropFirst("category:".count))) {
-            return .category(id)
-        }
-        if name.hasPrefix("manual-rate:") {
-            let currency = Subscription.normalizedCurrency(
-                String(name.dropFirst("manual-rate:".count))
-            )
-            guard currency.count == 3, currency.allSatisfy({ $0.isLetter }) else { return nil }
-            return .manualRate(currency)
-        }
-        return nil
-    }
-
-    static func makeRecord(
-        for value: SyncRecord,
-        systemFields: Data?,
-        iconsDirectory: URL
-    ) throws -> CKRecord {
-        let id = recordID(for: value.id)
-        let cloudRecord: CKRecord
-        if let systemFields {
-            let decoded = try record(fromSystemFields: systemFields)
-            guard decoded.recordID == id else { throw CodecError.invalidSystemFields }
-            cloudRecord = decoded
-        } else {
-            cloudRecord = CKRecord(recordType: recordType(for: value), recordID: id)
-        }
-        guard cloudRecord.recordType == recordType(for: value) else {
-            throw CodecError.recordTypeMismatch
-        }
-
-        cloudRecord[payloadKey] = try CloudSyncCoding.makeEncoder().encode(value)
-        cloudRecord[iconAssetKey] = nil
-        if case .subscription(let subscription) = value,
-           let url = iconAssetURL(for: subscription, in: iconsDirectory) {
-            cloudRecord[iconAssetKey] = CKAsset(fileURL: url)
-        }
-        return cloudRecord
-    }
-
-    static func decode(_ record: CKRecord) throws -> DecodedRecord {
-        guard let id = syncRecordID(for: record.recordID) else {
-            throw CodecError.invalidRecordName
-        }
-        guard let data = record[payloadKey] as? Data else {
-            throw CodecError.missingPayload
-        }
-        let value = try CloudSyncCoding.makeDecoder().decode(SyncRecord.self, from: data)
-        guard value.id == id else { throw CodecError.recordIdentityMismatch }
-        guard record.recordType == recordType(for: value) else {
-            throw CodecError.recordTypeMismatch
-        }
-
-        var iconData: Data?
-        if case .subscription(let subscription) = value, safeImageFilename(for: subscription) != nil {
-            iconData = Self.iconData(of: record)
-        }
-        return DecodedRecord(record: value, iconData: iconData)
-    }
-
-    /// The record's logo file. One that cannot be read is no reason to lose the record.
-    static func iconData(of record: CKRecord) -> Data? {
-        guard let asset = record[iconAssetKey] as? CKAsset, let fileURL = asset.fileURL, isSafeAssetFile(fileURL),
-              let data = try? Data(contentsOf: fileURL), data.starts(with: pngSignature) else { return nil }
-        return data
-    }
-
-    static func systemFields(for record: CKRecord) -> Data {
-        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
-        record.encodeSystemFields(with: archiver)
-        archiver.finishEncoding()
-        return archiver.encodedData
-    }
-
-    static func containedIconURL(filename: String, in directory: URL) -> URL? {
-        guard Icon.isValidImageFilename(filename) else { return nil }
-        let candidate = directory
-            .appending(path: filename, directoryHint: .notDirectory)
-            .standardizedFileURL
-        var folder = directory.standardizedFileURL.path(percentEncoded: false)
-        if !folder.hasSuffix("/") { folder += "/" }
-        guard candidate.path(percentEncoded: false).hasPrefix(folder) else { return nil }
-        return candidate
-    }
-
-    static func iconAssetURL(
-        for subscription: SyncedSubscription,
-        in directory: URL
-    ) -> URL? {
-        guard let filename = safeImageFilename(for: subscription),
-              let url = containedIconURL(filename: filename, in: directory),
-              let attributes = try? FileManager.default.attributesOfItem(
-                atPath: url.path(percentEncoded: false)
-              ),
-              attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? NSNumber,
-              size.intValue <= maximumIconBytes else { return nil }
-        return url
-    }
-
-    static func iconFingerprint(
-        for subscription: SyncedSubscription,
-        in directory: URL
-    ) -> String? {
-        guard subscription.icon.imageFilename != nil else { return nil }
-        guard let url = iconAssetURL(for: subscription, in: directory),
-              let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
-            return "missing"
-        }
-        return Data(SHA256.hash(data: data)).base64EncodedString()
-    }
-
-    private static let pngSignature = Data([137, 80, 78, 71, 13, 10, 26, 10])
-
-    private static func isSafeAssetFile(_ url: URL) -> Bool {
-        guard let attributes = try? FileManager.default.attributesOfItem(
-            atPath: url.path(percentEncoded: false)
-        ),
-        attributes[.type] as? FileAttributeType == .typeRegular,
-        let size = attributes[.size] as? NSNumber else { return false }
-        return size.intValue <= maximumIconBytes
-    }
-
-    private static func safeImageFilename(for subscription: SyncedSubscription) -> String? {
-        guard let filename = subscription.icon.imageFilename,
-              Icon.isValidImageFilename(filename),
-              let fileID = UUID(uuidString: String(filename.dropLast(4))),
-              fileID == subscription.id else { return nil }
-        return filename
-    }
-
-    private static func recordType(for record: SyncRecord) -> CKRecord.RecordType {
-        switch record {
-        case .subscription: "OBSubscription"
-        case .category: "OBCategory"
-        case .preferences: "OBPreferences"
-        case .manualRate: "OBManualRate"
-        }
-    }
-
-    static func record(fromSystemFields data: Data) throws -> CKRecord {
-        let unarchiver = try NSKeyedUnarchiver(forReadingFrom: data)
-        unarchiver.requiresSecureCoding = true
-        defer { unarchiver.finishDecoding() }
-        guard let record = CKRecord(coder: unarchiver) else {
-            throw CodecError.invalidSystemFields
-        }
-        return record
-    }
-}
-
 /// Syncs the private Obolo zone after the user enables iCloud sync.
 actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     static let containerIdentifier = "iCloud.studio.anguria.obolo"
@@ -860,11 +97,15 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         category: "CloudSync"
     )
 
-    private let container: CKContainer
+    private let suppliedContainer: CKContainer?
+    private lazy var container = suppliedContainer ?? CKContainer(identifier: Self.containerIdentifier)
     private let stateStore: CloudSyncStateStore
     private let iconsDirectory: URL
+    private let logos: any SyncedLogoStore
     private let automaticallySync: Bool
     private let clock: @Sendable () -> Date
+    private let accountStatus: (@Sendable () async throws -> CKAccountStatus)?
+    private let notificationCenter: NotificationCenter
     private var syncEngine: CKSyncEngine?
     private var state: CloudSyncStateFile?
     private var latestLocalSnapshot: CloudSyncLocalSnapshot?
@@ -876,7 +117,10 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     private var firstFetchTask: Task<Void, Never>?
     private var firstFetchError: (any Error)?
     private var isRunning = false
-    private var lastActiveFetch: Date?
+    private var activeFetch = CloudSyncActiveFetch()
+    private var accountObservation: CloudSyncAccountObservation?
+    private var checkingAccount = false
+    private var accountChangedWhileChecking = false
     /// Moves when a session starts, stops or changes account: an engine asked for by an
     /// earlier one is not made.
     private var sessionNumber = 0
@@ -884,15 +128,21 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     init(
         stateStore: CloudSyncStateStore,
         iconsDirectory: URL,
-        container: CKContainer = CKContainer(identifier: containerIdentifier),
+        logos: any SyncedLogoStore,
+        container: CKContainer? = nil,
         automaticallySync: Bool = true,
-        clock: @escaping @Sendable () -> Date = { Date() }
+        clock: @escaping @Sendable () -> Date = { Date() },
+        accountStatus: (@Sendable () async throws -> CKAccountStatus)? = nil,
+        notificationCenter: NotificationCenter = .default
     ) {
         self.stateStore = stateStore
         self.iconsDirectory = iconsDirectory
-        self.container = container
+        self.logos = logos
+        self.suppliedContainer = container
         self.automaticallySync = automaticallySync
         self.clock = clock
+        self.accountStatus = accountStatus
+        self.notificationCenter = notificationCenter
         #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         CloudSyncTrace.shared.use(stateStore.url.deletingLastPathComponent().appending(
             path: CloudSyncTrace.fileName, directoryHint: .notDirectory
@@ -900,84 +150,120 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         #endif
     }
 
-    #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
-    private nonisolated func trace(_ line: String) { CloudSyncTrace.shared.log(line) }
-    #endif
+    private func trace(_ line: @autoclosure () -> String) {
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        CloudSyncTrace.shared.log(line())
+        #endif
+    }
 
     func start(
         localDocument: SyncedDocument,
         receiveRemoteChanges: @escaping CloudSyncRemoteChangeHandler,
         reportStatus: @escaping CloudSyncStatusHandler
     ) async {
-        guard syncEngine == nil else { return }
+        guard !isRunning, syncEngine == nil else { return }
         isRunning = true
         sessionNumber += 1
+        let session = sessionNumber
         firstSyncBatchID = UUID()
         firstFetchError = nil
         self.receiveRemoteChanges = receiveRemoteChanges
         self.reportStatus = reportStatus
         latestLocalSnapshot = CloudSyncLocalSnapshot(document: localDocument)
-        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         trace("session start")
-        #endif
         await reportStatus(CloudSyncSnapshot(phase: .preparing))
-
-        do {
-            guard try await accountIsAvailable() else { return }
-            let fresh = CloudSyncStateFile(baseDocument: emptyDocument(using: localDocument))
-            switch try stateStore.loadForStart(orFresh: fresh, now: clock()) {
-            case .loaded(let loaded):
-                state = loaded
-            case .fresh(let fresh):
-                state = fresh
-            case .replacedUnreadable(let paused, let movedTo):
-                // The continue action (`approveCurrentAccount`) starts the first sync
-                // after `AppModel` makes a backup. The saved state keeps sync paused on
-                // later launches too.
-                state = paused
-                Self.log.error(
-                    "Cloud sync moved an unreadable state file to \(movedTo.lastPathComponent, privacy: .public)"
-                )
-                await publishStatus(
-                    phase: .paused,
-                    message: "Obolo cannot read the iCloud sync state on this \(CloudSyncDevice.name). Your data on this \(CloudSyncDevice.name) is unchanged."
-                )
-                return
-            }
-            // An update may read what the last version could not.
-            if var current = state, current.readUnreadRecords() { state = current }
-            // A first session refetches before offering even a previously staged review.
-            if state?.initialMergeCompleted == true, try await replayRemoteChangesIfNeeded() {
-                try await finishAppliedReplay()
-            }
-            // A local change that a failed queue write, or a session with sync off, did
-            // not queue is otherwise never sent: this session compares later saves with
-            // `localDocument`, which already has the change.
-            if var current = state, let local = latestLocalSnapshot?.document {
-                current.enqueueUnqueuedLocalChanges(
-                    in: local,
-                    iconFingerprints: iconFingerprints(in: local)
-                )
-                state = current
-            }
-            if let state { try persist(state) }
-            guard state?.accountNeedsApproval != true else {
-                await publishStatus(
-                    phase: .paused,
-                    message: Self.accountApprovalMessage
-                )
-                return
-            }
-            initializeEngine()
-            refreshEnginePendingChanges()
-            await publishStatus(phase: .syncing)
-        } catch {
-            Self.log.error("Cloud sync cannot start: \(String(describing: error), privacy: .public)")
-            await publishStatus(
-                phase: .failed,
-                message: Self.startFailureMessage(for: error)
-            )
+        guard isRunning, sessionNumber == session else { return }
+        // Until an engine exists, the container notification is how this session learns
+        // it can leave the signed-out state.
+        accountObservation = CloudSyncAccountObservation(center: notificationCenter) { [weak self] in
+            Task { await self?.startWhenAccountAvailable(in: session) }
         }
+        await startWhenAccountAvailable(in: session)
+    }
+
+    private func startWhenAccountAvailable(in session: Int) async {
+        guard isRunning, sessionNumber == session, accountObservation != nil else { return }
+        if checkingAccount {
+            accountChangedWhileChecking = true
+            return
+        }
+        checkingAccount = true
+        defer { if sessionNumber == session { checkingAccount = false } }
+
+        repeat {
+            accountChangedWhileChecking = false
+            do {
+                let status = if let accountStatus {
+                    try await accountStatus()
+                } else {
+                    try await container.accountStatus()
+                }
+                guard isRunning, sessionNumber == session else { return }
+                if let message = Self.unavailableAccountMessage(status) {
+                    await publishStatus(phase: .paused, message: message)
+                } else {
+                    accountObservation = nil
+                    try await prepareEngine(in: session)
+                    return
+                }
+            } catch {
+                guard isRunning, sessionNumber == session else { return }
+                Self.log.error("Cloud sync cannot start: \(String(describing: error), privacy: .public)")
+                await publishStatus(phase: .failed, message: Self.startFailureMessage(for: error))
+            }
+        } while isRunning && sessionNumber == session && accountChangedWhileChecking
+    }
+
+    private func prepareEngine(in session: Int) async throws {
+        guard let localDocument = latestLocalSnapshot?.document else { return }
+        let fresh = CloudSyncStateFile(baseDocument: emptyDocument(using: localDocument))
+        switch try stateStore.loadForStart(orFresh: fresh, now: clock()) {
+        case .loaded(let loaded):
+            state = loaded
+        case .fresh(let fresh):
+            state = fresh
+        case .replacedUnreadable(let paused, let movedTo):
+            // The continue action (`approveCurrentAccount`) starts the first sync
+            // after the app makes a backup. The saved state keeps sync paused on
+            // later launches too.
+            state = paused
+            Self.log.error(
+                "Cloud sync moved an unreadable state file to \(movedTo.lastPathComponent, privacy: .public)"
+            )
+            await publishStatus(
+                phase: .paused,
+                message: "Obolo cannot read the iCloud sync state on this \(CloudSyncDevice.name). Your data on this \(CloudSyncDevice.name) is unchanged."
+            )
+            return
+        }
+        // An update may read what the last version could not.
+        if var current = state, current.readUnreadRecords() { state = current }
+        // A first session refetches before offering even a previously staged review.
+        if state?.initialMergeCompleted == true, try await replayRemoteChangesIfNeeded() {
+            try await finishAppliedReplay()
+        }
+        guard isRunning, sessionNumber == session else { return }
+        // A local change that a failed queue write, or a session with sync off, did
+        // not queue is otherwise never sent: this session compares later saves with
+        // `localDocument`, which already has the change.
+        if var current = state, let local = latestLocalSnapshot?.document {
+            current.enqueueUnqueuedLocalChanges(
+                in: local,
+                iconFingerprints: iconFingerprints(in: local)
+            )
+            state = current
+        }
+        if let state { try persist(state) }
+        guard state?.accountNeedsApproval != true else {
+            await publishStatus(
+                phase: .paused,
+                message: Self.accountApprovalMessage
+            )
+            return
+        }
+        initializeEngine()
+        refreshEnginePendingChanges()
+        await publishStatus(phase: currentPhase == .failed ? .failed : .syncing, message: state?.phaseMessage)
     }
 
     /// The Data pane's line for a start that failed.
@@ -993,36 +279,42 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     /// Silent: what it brings comes as any other event does, and an error of its own says
     /// nothing that the engine's events don't.
     func fetchLatest() async {
-        guard isRunning, let syncEngine, CloudSyncActiveFetch.isDue(state, last: lastActiveFetch, now: clock()) else { return }
-        lastActiveFetch = clock()
-        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        guard isRunning else { return }
+        if accountObservation != nil {
+            await startWhenAccountAvailable(in: sessionNumber)
+            return
+        }
+        guard let syncEngine, let fetch = activeFetch.begin(state, at: clock()) else { return }
+        defer { activeFetch.finish(fetch) }
         trace("active fetch: asked")
-        #endif
         do {
             try await syncEngine.fetchChanges()
-            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+            if isRunning, self.syncEngine === syncEngine, state?.accountNeedsApproval == false, state?.zoneFetchError == nil,
+               !syncEngine.state.zoneIDsWithUnfetchedServerChanges.contains(CloudKitRecordCodec.zoneID) {
+                activeFetch.finish(fetch, successfulAt: clock())
+            }
             trace("active fetch: done")
-            #endif
         } catch {
-            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
             trace("active fetch: error=\(CloudSyncTrace.error(error))")
-            #endif
             Self.log.notice("Cloud sync did not fetch on becoming active: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     func stop() async {
-        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         trace("session stop")
-        #endif
         isRunning = false
         sessionNumber += 1
+        accountObservation = nil
+        checkingAccount = false
+        accountChangedWhileChecking = false
+        activeFetch = CloudSyncActiveFetch()
         firstFetchTask?.cancel()
         firstFetchTask = nil
         remoteReplayTask?.cancel()
         if let syncEngine { await syncEngine.cancelOperations() }
         _ = try? await remoteReplayTask?.value
         syncEngine = nil
+        state = nil
         sentIconFingerprints.removeAll()
         receiveRemoteChanges = nil
         latestLocalSnapshot = nil
@@ -1031,8 +323,12 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) async {
-        guard isRunning, var state, let previous = latestLocalSnapshot,
+        guard isRunning, let previous = latestLocalSnapshot,
               snapshot.remoteRevision >= previous.remoteRevision else { return }
+        guard var state else {
+            latestLocalSnapshot = snapshot
+            return
+        }
         let document = snapshot.document
         guard state.enqueueSavedLocalChanges(
             from: previous.document,
@@ -1048,10 +344,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             self.state = state
             latestLocalSnapshot = snapshot
             if state.canSendRecords { refreshEnginePendingChanges() }
-            await publishStatus(
-                phase: state.accountNeedsApproval ? .paused : .syncing,
-                message: state.accountNeedsApproval ? Self.accountApprovalMessage : nil
-            )
+            if state.accountNeedsApproval {
+                await publishStatus(phase: .paused, message: Self.accountApprovalMessage)
+            } else {
+                await publishCurrentStatus()
+            }
         } catch {
             if state.hasUnappliedRemoteChanges { latestLocalSnapshot = snapshot }
             Self.log.error("Cloud sync cannot queue a local change: \(error.localizedDescription, privacy: .public)")
@@ -1168,6 +465,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         guard isRunning else { return }
         isRunning = false
         sessionNumber += 1
+        activeFetch = CloudSyncActiveFetch()
         firstFetchTask?.cancel()
         firstFetchTask = nil
         remoteReplayTask?.cancel()
@@ -1198,8 +496,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         }
     }
 
-    /// Offers the kept remote batch to `AppModel` again, on the path that a start and a
-    /// fetch use (`replayRemoteChangesIfNeeded`). `AppModel` calls this after a local
+    /// Offers the kept remote batch to the app again, on the path that a start and a
+    /// fetch use (`replayRemoteChangesIfNeeded`). The app calls this after a local
     /// save succeeds, when the last batch failed because the store could not save it.
     func replayRemoteChanges(approving reviewID: UUID?) async {
         // A click can arrive while the preceding fetch is still publishing its preview.
@@ -1231,7 +529,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         traceEvent(event, engine: syncEngine)
         #endif
-        // An AppModel-initiated replay may already be waiting for the store. Let it
+        // An app-initiated replay may already be waiting for the store. Let it
         // commit before handling the next change to either of its snapshots.
         switch event {
         case .fetchedRecordZoneChanges, .fetchedDatabaseChanges, .sentRecordZoneChanges,
@@ -1241,9 +539,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             break
         }
         guard isRunning, self.syncEngine === syncEngine else {
-            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
             trace("  ignored: \(isRunning ? "another engine's" : "stopped")")
-            #endif
             return
         }
         do {
@@ -1293,9 +589,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             }
         } catch {
             if state?.initialMergeCompleted == false { firstFetchError = error }
-            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
             trace("  handler error=\(CloudSyncTrace.error(error))")
-            #endif
             Self.log.error("Cloud sync cannot handle an event: \(error.localizedDescription, privacy: .public)")
             await publishStatus(
                 phase: .failed,
@@ -1371,10 +665,10 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             asked: options.scope, needsApproval: state?.accountNeedsApproval == true, isIsolated: isIsolated
         )
         options.scope = scope.scope
-        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         trace("fetch options: reason=\(context.reason == .manual ? "manual" : "scheduled") asked=\(CloudSyncTrace.scope(context.options.scope)) given=\(CloudSyncTrace.scope(scope.scope)) engine=\(self.syncEngine === syncEngine ? "current" : "other")")
+        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
+        options.prioritizedZoneIDs = options.prioritizedZoneIDs.filter { scope.scope.contains($0) }
         #endif
-        if isIsolated { options.prioritizedZoneIDs = options.prioritizedZoneIDs.filter { scope.scope.contains($0) } }
         return options
     }
 
@@ -1392,9 +686,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         #endif
         let engine = CKSyncEngine(configuration)
         syncEngine = engine
-        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         trace("engine made: automatic=\(configuration.automaticallySync) token=\(state.engineState == nil ? "none" : "kept") zoneCreated=\(state.zoneCreated)")
-        #endif
         guard !state.accountNeedsApproval else { return }
         if !state.initialMergeCompleted {
             startFirstFetch(using: engine)
@@ -1413,9 +705,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             saved: event.modifications.map(\.record), deleted: event.deletions.map(\.recordID)
         ) else { return }
         if !state.initialMergeCompleted { firstSyncBatchID = UUID() }
-        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         trace("staged: \(CloudSyncTrace.ids((state.pendingRemoteRecordIDs ?? []).map(\.sortKey).sorted())) unread=\(state.unreadRecords?.count ?? 0)")
-        #endif
         try keepRemoteChanges(state)
         try await replayRemoteChangesIfNeeded()
     }
@@ -1430,6 +720,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             try await pauseForRemovedZone(using: syncEngine)
         } else if !state.zoneCreated, event.modifications.contains(where: { $0.zoneID == zoneID }) {
             state.zoneCreated = true
+            state.zoneSendError = nil
             try persist(state)
             self.state = state
             refreshEnginePendingChanges()
@@ -1552,7 +843,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         refreshEnginePendingChanges()
     }
 
-    /// Offers the kept remote batch to `AppModel`. Returns true when it applied and the
+    /// Offers the kept remote batch to the app. Returns true when it applied and the
     /// state no longer keeps it.
     @discardableResult
     private func replayRemoteChangesIfNeeded(approving reviewID: UUID? = nil) async throws -> Bool {
@@ -1573,14 +864,10 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         let task = Task {
             defer { remoteReplayTask = nil }
             guard let merge = await receiveRemoteChanges(base, remote, firstSync) else {
-                #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
                 trace("merge: refused, \(state.pendingRemoteRecordIDs?.count ?? 0) records wait")
-                #endif
                 return false
             }
-            #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
             trace("merge: applied, local=\(merge.result.changesForLocalStore.changes.count) remote=\(merge.result.changesForRemoteStore.changes.count) conflicts=\(merge.result.conflicts.count)")
-            #endif
             return try await self.finishRemoteReplay(merge, of: remote)
         }
         remoteReplayTask = task
@@ -1645,8 +932,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         }
         var acknowledgedIDs: Set<SyncRecordID> = []
 
-        for record in event.savedRecords {
-            let decoded = try CloudKitRecordCodec.decode(record)
+        for record in event.savedRecords where record.recordID.zoneID == CloudKitRecordCodec.zoneID {
+            guard let decoded = try? CloudKitRecordCodec.decode(record) else {
+                state.noteRecordSend(record.recordID, error: CKError(.internalError))
+                continue
+            }
             state.acknowledgeSentChange(
                 .save(decoded.record),
                 systemFields: CloudKitRecordCodec.systemFields(for: record),
@@ -1665,17 +955,21 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         var serverDeletions: [SyncRecordID] = []
         var retryZone = false
         for failure in event.failedRecordSaves where failure.record.recordID.zoneID == CloudKitRecordCodec.zoneID {
-            sentIconFingerprints.removeValue(forKey: failure.record.recordID.recordName)
+            let recordID = failure.record.recordID
+            sentIconFingerprints.removeValue(forKey: recordID.recordName)
+            state.noteRecordSend(recordID, error: failure.error)
             switch failure.error.code {
             case .serverRecordChanged:
                 if let serverRecord = failure.error.serverRecord {
+                    state.noteRecordSend(recordID, error: nil)
                     serverRecords.append(serverRecord)
                 }
             case .zoneNotFound:
                 retryZone = true
-                state.recordSystemFields.removeValue(forKey: failure.record.recordID.recordName)
+                state.recordSystemFields.removeValue(forKey: recordID.recordName)
             case .unknownItem:
-                if let id = CloudKitRecordCodec.syncRecordID(for: failure.record.recordID) {
+                if let id = CloudKitRecordCodec.syncRecordID(for: recordID) {
+                    state.noteRecordSend(recordID, error: nil)
                     serverDeletions.append(id)
                 }
             default:
@@ -1683,9 +977,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             }
         }
         for (recordID, error) in event.failedRecordDeletes where recordID.zoneID == CloudKitRecordCodec.zoneID {
+            state.noteRecordSend(recordID, error: error)
             switch error.code {
             case .serverRecordChanged:
                 if let serverRecord = error.serverRecord {
+                    state.noteRecordSend(recordID, error: nil)
                     serverRecords.append(serverRecord)
                 }
             case .zoneNotFound:
@@ -1701,8 +997,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         }
 
         if retryZone { state.zoneCreated = false }
-        try persist(state)
         self.state = state
+        try persist(state)
         if retryZone {
             syncEngine.state.add(pendingDatabaseChanges: [
                 .saveZone(CKRecordZone(zoneID: CloudKitRecordCodec.zoneID))
@@ -1736,23 +1032,20 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             try await pauseForRemovedZone(using: syncEngine)
             return
         }
-        if event.savedZones.contains(where: { $0.zoneID == zoneID }) ||
-            event.failedZoneSaves.contains(where: { $0.zone.zoneID == zoneID && $0.error.code == .serverRecordChanged }) {
+        let failedSave = event.failedZoneSaves.first { $0.zone.zoneID == zoneID }
+        if event.savedZones.contains(where: { $0.zoneID == zoneID }) || failedSave?.error.code == .serverRecordChanged {
             state.zoneCreated = true
+            state.zoneSendError = nil
+        } else if let error = failedSave?.error ?? event.failedZoneDeletes[zoneID] {
+            state.zoneSendError = CloudSyncStateFile.SendFailure(error)
         }
-        try persist(state)
         self.state = state
+        try persist(state)
         refreshEnginePendingChanges()
     }
 
     private func keepServerRecord(_ record: CKRecord) throws {
         guard var state, !state.accountNeedsApproval, try state.ingest(saved: [record], deleted: []) else { return }
-        guard state.hasUnappliedRemoteChanges else {
-            // Only an unread one: kept, without offering the refused save to the engine again.
-            self.state = state
-            try persist(state)
-            return
-        }
         try keepRemoteChanges(state)
     }
 
@@ -1760,6 +1053,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         guard var state, !state.accountNeedsApproval else { return }
         state.stageRemoteChanges(SyncChangeSet(changes: [.delete(id)]))
         let name = CloudKitRecordCodec.recordID(for: id).recordName
+        state.unreadRecords?.removeValue(forKey: name)
         state.recordSystemFields.removeValue(forKey: name)
         state.pendingRemoteAssets.removeValue(forKey: name)
         try keepRemoteChanges(state)
@@ -1873,38 +1167,21 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         try persist(state)
     }
 
-    private func accountIsAvailable() async throws -> Bool {
-        let status = try await container.accountStatus()
+    private static func unavailableAccountMessage(_ status: CKAccountStatus) -> String? {
         switch status {
         case .available:
-            return true
+            nil
         case .noAccount:
-            await publishStatus(
-                phase: .paused,
-                message: CloudSyncDevice.signIn
-            )
+            CloudSyncDevice.signIn
         case .restricted:
-            await publishStatus(
-                phase: .paused,
-                message: "This \(CloudSyncDevice.name) does not allow access to the iCloud account."
-            )
+            "This \(CloudSyncDevice.name) does not allow access to the iCloud account."
         case .couldNotDetermine:
-            await publishStatus(
-                phase: .paused,
-                message: "Obolo cannot check the iCloud account now."
-            )
+            "Obolo cannot check the iCloud account now."
         case .temporarilyUnavailable:
-            await publishStatus(
-                phase: .paused,
-                message: "iCloud is temporarily unavailable. Obolo will keep your local data."
-            )
+            "iCloud is temporarily unavailable. Obolo will keep your local data."
         @unknown default:
-            await publishStatus(
-                phase: .paused,
-                message: "Obolo cannot use the iCloud account with this system version."
-            )
+            "Obolo cannot use the iCloud account with this system version."
         }
-        return false
     }
 
     /// A fetch or send finished. It counts as a success only if no refused remote batch
@@ -1938,9 +1215,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         message: String? = nil
     ) async {
         guard let reportStatus else { return }
-        #if OBOLO_SYNC_VALIDATION || OBOLO_PHONE_DEV
         trace("status: \(phase.rawValue) pending=\(state?.pendingChanges.count ?? 0)")
-        #endif
         await reportStatus(CloudSyncSnapshot(
             phase: phase,
             pendingChangeCount: state?.pendingChanges.count ?? 0,
@@ -1986,20 +1261,15 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         result: SyncMergeResult,
         changes: [SyncChange]? = nil
     ) throws {
-        #if os(iOS)
-        let logos = LogoStore(directory: iconsDirectory)
-        #else
-        let logos = LogoStore.shared
-        #endif
         try Self.installRemoteAssets(from: state, result: result, changes: changes, in: logos)
     }
 
     @MainActor
-    static func installRemoteAssets(
+    static func installRemoteAssets<Logos: SyncedLogoStore>(
         from state: CloudSyncStateFile,
         result: SyncMergeResult,
         changes: [SyncChange]? = nil,
-        in logos: LogoStore
+        in logos: Logos
     ) throws {
         let newConflicts = Set(result.conflicts.map(\.recordID))
         let priorConflicts = Set(state.conflicts.map(\.recordID))
@@ -2008,7 +1278,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         for change in changes ?? state.fetchedSubscriptionChanges {
             let id = change.recordID
             guard case .subscription(let subscriptionID) = id, !newConflicts.contains(id) else { continue }
-            let filename = LogoStore.filename(for: subscriptionID)
+            let filename = Logos.filename(for: subscriptionID)
             guard case .save(.subscription(let remote)) = change else {
                 if merged[id] == nil { logos.delete(filename: filename) }
                 continue
@@ -2025,7 +1295,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             // A filesystem failure leaves the durable batch available for replay.
             do {
                 try logos.storeArrived(imageData: data, for: subscriptionID)
-            } catch let error as LogoStore.StoreError {
+            } catch let error as Logos.StoreError {
                 log.error("Cloud sync ignored an invalid icon asset: \(error.localizedDescription, privacy: .public)")
             }
         }

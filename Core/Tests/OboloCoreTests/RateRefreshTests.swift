@@ -181,6 +181,33 @@ struct AutomaticRateTests {
         #expect(table.source(for: "GBP") == .automatic)
     }
 
+    @Test("A provisional rate stays local and is usable until a reference rate for its currency arrives")
+    func provisionalRates() throws {
+        let quoted = Fixed.today
+        var document = StoreDocument.initial()
+        document.rates.setRate(2, for: "USD", updatedAt: quoted)
+        document.rates.setProvisionalRate(3, for: "CHF", updatedAt: quoted)
+        document.rates.setProvisionalRate(4, for: "USD", updatedAt: quoted)
+        let encoded = try DocumentStore.encode(document)
+        let decoded = try DocumentStore.decode(encoded)
+        #expect(decoded == document)
+        #expect(decoded.version == 1)
+        let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let table = try #require(fields["rates"] as? [String: Any])
+        let rates = try #require(table["rates"] as? [String: [String: Any]])
+        #expect(rates["CHF"]?["source"] as? String == "automatic")
+
+        let projection = SyncedDocument(document: decoded)
+        #expect(projection.manualRates["CHF"] == nil)
+        #expect(projection.applying(to: decoded).rates == document.rates)
+
+        document.rates.applyAutomatic(["USD": 5], asOf: quoted)
+        #expect(document.rates.rate(for: "CHF") == 3 && document.rates.source(for: "CHF") == .provisional)
+        document.rates.applyAutomatic(["CHF": 4, "USD": 5], asOf: quoted)
+        #expect(document.rates.rate(for: "USD") == 2 && document.rates.source(for: "USD") == .manual)
+        #expect(document.rates.rate(for: "CHF") == 4 && document.rates.source(for: "CHF") == .automatic)
+    }
+
     @Test("Typing over a downloaded rate makes it manual")
     func typingClaimsTheRate() {
         var table = RateTable(base: "EUR")

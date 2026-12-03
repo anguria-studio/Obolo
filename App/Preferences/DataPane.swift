@@ -90,16 +90,17 @@ struct DataPane: View {
         .sheet(item: $presentedReview) { review in
             FirstSyncReviewSheet(
                 review: review,
+                pairedResult: model.pairedFirstSyncResult(for: review),
                 isCurrent: model.firstSyncReview?.id == review.id,
                 errorMessage: model.cloudSyncRemoteChangesError,
                 isChecking: cloudSyncActionInProgress
             ) {
                 presentedReview = nil
                 disableCloudSync()
-            } confirm: {
+            } confirm: { useICloudMatches in
                 cloudSyncActionInProgress = true
                 Task {
-                    await model.confirmFirstSync(review)
+                    await model.confirmFirstSync(review, useICloudMatches: useICloudMatches)
                     cloudSyncActionInProgress = false
                 }
             } refresh: {
