@@ -23,6 +23,19 @@ struct DocumentStoreTests {
         }
     }
 
+    @Test("Moving categories uses display order and preserves the order of multiple selections")
+    func moveCategories() {
+        var document = StoreDocument.initial()
+        let ordered = document.orderedCategories
+        document.categories.reverse()
+        let moved = document.movingCategory(from: IndexSet([1, 3]), to: 5)
+        var expected = ordered
+        expected[1...4] = [ordered[2], ordered[4], ordered[1], ordered[3]][...]
+        #expect(moved.map(\.id) == expected.map(\.id))
+        #expect(moved.map(\.sortOrder) == Array(moved.indices))
+        #expect(document.movingCategory(from: IndexSet(integer: ordered.count), to: 0) == ordered)
+    }
+
     @Test("A stored date is the value that a write and a read give back")
     func storedDateMatchesTheFile() throws {
         let intervals: [TimeInterval] = [
@@ -143,7 +156,7 @@ struct DocumentStoreTests {
         await #expect(throws: (any Error).self) { try await store.load() }
     }
 
-    @Test("A library with a rate quoted in another currency is format 2, which Obolo 1.0 refuses; any other stays 1")
+    @Test("A library with a rate quoted in another currency is format 2, which Obolo 1.0.1 refuses; any other stays 1")
     func quotedRatesFormat() throws {
         let day = Date(timeIntervalSince1970: 1_796_000_000)
         var document = StoreDocument.initial(baseCurrency: "USD")
@@ -159,7 +172,6 @@ struct DocumentStoreTests {
         // A typed rate in the base again: format 1.
         document.rates.setRate(Decimal(string: "1.25")!, for: "CHF", updatedAt: day)
         #expect(try written() == 1)
-        // What Obolo 1.0 does with format 2: it reads format 1 only.
         let newer = Data(#"{"version":3,"subscriptions":[]}"#.utf8)
         #expect(throws: StoreDocument.NewerVersion(version: 3)) { try DocumentStore.decodeBackup(newer) }
     }
@@ -182,6 +194,30 @@ struct DocumentStoreTests {
         }
         // What Obolo writes is a backup.
         #expect(try DocumentStore.decodeBackup(DocumentStore.encode(SampleData.handoff())).subscriptions.count == SampleData.handoff().subscriptions.count)
+    }
+
+    @Test("Restore saves the exact previous file and leaves it in place if the safety copy fails")
+    func restoreSafetyCopy() async throws {
+        let sandbox = try Sandbox()
+        let store = DocumentStore(url: sandbox.url())
+        let oldBytes = Data(#"{"version":1,"subscriptions":[],"settings":{}}"#.utf8)
+        try oldBytes.write(to: store.url)
+        let newDocument = SampleData.handoff()
+        let newBytes = try DocumentStore.encode(newDocument)
+        let blocked = store.url.appending(path: "blocked.json")
+        await #expect(throws: (any Error).self) {
+            try await store.restore(newBytes, backingUpTo: blocked)
+        }
+        #expect(try Data(contentsOf: store.url) == oldBytes)
+
+        let safetyCopy = sandbox.url("safety.json")
+        await #expect(throws: DocumentStore.NotABackup.self) {
+            try await store.restore(Data("{}".utf8), backingUpTo: safetyCopy)
+        }
+        #expect(!FileManager.default.fileExists(atPath: safetyCopy.path))
+        #expect(try await store.restore(newBytes, backingUpTo: safetyCopy) == newDocument)
+        #expect(try Data(contentsOf: safetyCopy) == oldBytes)
+        #expect(try await store.load() == newDocument)
     }
 
     @Test("A newer backup is rejected before it changes the live document")

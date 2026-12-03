@@ -36,6 +36,7 @@ struct AllScreen: View {
     private static let searchRoom: CGFloat = 52
 
     var body: some View {
+        let contents = AllContents(ledger: model.ledger, filter: filter, sorting: sorting, query: searched)
         Group {
             if !model.isLoaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -44,11 +45,14 @@ struct AllScreen: View {
             } else if model.document.subscriptions.isEmpty {
                 nothing
             } else {
-                list(AllContents(ledger: model.ledger, filter: filter, sorting: sorting, query: searched))
+                list(contents)
             }
         }
         .background(PhoneDS.Palette.bg100)
         .menuPanel($sortPanel)
+        .onChange(of: contents.inactiveCount, initial: true) { _, count in
+            if count == 0 { filter = .active }
+        }
         #if DEBUG
         .onChange(of: model.isLoaded, initial: true) { _, isLoaded in
             guard isLoaded, let name = UserDefaults.standard.string(forKey: "detail") else { return }
@@ -57,10 +61,6 @@ struct AllScreen: View {
         .onAppear { if UserDefaults.standard.bool(forKey: "allCancelled") { filter = .inactive } }
         #endif
         .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
-        // A tapped reminder has its own to show; one being edited stays.
-        .onChange(of: ReminderRoute.shared.roomWanted) { _, _ in
-            if ReminderRoute.depth <= 1 { detail = nil }
-        }
         .sheet(item: $editor) { route in
             SubscriptionFormSheet(model: model, original: route.original, draft: route.draft)
         }
@@ -159,9 +159,6 @@ struct AllScreen: View {
         .onChange(of: key) { _, _ in
             headerState.show()
             position.scrollTo(edge: .top)
-        }
-        .onChange(of: contents.inactiveCount) { _, count in
-            if count == 0 { filter = .active }
         }
     }
 
@@ -441,6 +438,7 @@ struct AllScreen: View {
                 .contentShape(Capsule())
                 .buttonStyle(.plain)
                 .padding(.top, 12)
+                .accessibilityIdentifier("all-add")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)

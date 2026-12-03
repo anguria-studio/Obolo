@@ -2,7 +2,7 @@ import Foundation
 
 /// What the sync engine asks of the logos, over the phone's own files.
 @MainActor
-struct LogoStore {
+struct LogoStore: SyncedLogoStore {
     enum StoreError: LocalizedError {
         case notAnImage
 

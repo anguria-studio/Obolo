@@ -6,12 +6,13 @@ struct RateRow: Equatable, Identifiable {
     let code: String
     /// "US dollar".
     let name: String
-    /// "USD · ECB", "CHF · yours", "CHF · yours, in EUR" (waiting for a euro rate), "CHF".
+    /// "USD · ECB", "CHF · yours", "CHF · yours, in EUR" or "CHF · provisional".
     let detail: String
     /// "0,861"; `nil` without a rate.
     let value: String?
     /// Typed, and so never overwritten.
     let isTyped: Bool
+    let isProvisional: Bool
 
     var id: String { code }
 
@@ -21,12 +22,20 @@ struct RateRow: Equatable, Identifiable {
         let codes = Set(rates.rates.keys).union(rates.currenciesNeedingRates(in: document)).union(adding.map { [$0] } ?? [])
         return codes.filter { $0 != rates.base }.sorted().map { code in
             let source = rates.source(for: code)
+            let provenance: String?
+            switch source {
+            case .automatic: provenance = "ECB"
+            case .manual: provenance = "yours" + (rates.waitingQuote(for: code).map { ", in \($0)" } ?? "")
+            case .provisional: provenance = "provisional"
+            case nil: provenance = nil
+            }
             return RateRow(
                 code: code,
                 name: name(of: code, locale: locale),
-                detail: source.map { "\(code) · \($0 == .automatic ? "ECB" : "yours")" + (rates.waitingQuote(for: code).map { ", in \($0)" } ?? "") } ?? code,
+                detail: provenance.map { "\(code) · \($0)" } ?? code,
                 value: rates.rate(for: code).map { text($0, locale: locale) },
-                isTyped: source == .manual
+                isTyped: source == .manual,
+                isProvisional: source == .provisional
             )
         }
     }

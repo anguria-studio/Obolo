@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Review the first iCloud sync when both libraries contain subscriptions. You can see which items will change on each side, then continue or cancel.
+- Changing the base currency preserves pinned exchange rates. Obolo clears downloaded and provisional rates, and checks for new reference rates when automatic updates are on.
+- Exchange rates entered in the iPhone subscription form are provisional. A later download can replace them. Pin a rate in Exchange Rates to keep it.
+- Adding a price change starts on the next scheduled payment after the latest recorded change, including for weekly plans and plans billed at month end.
+- Restore validates the backup and saves a copy of the current library before replacing it. This copy is available from the restore list.
+- Libraries with a pinned rate quoted in a currency other than the base use format 2. Obolo 1.0.1 requires a format 1 backup. Keep a backup from before changing the base or receiving a rate quoted in another currency if you need to return to 1.0.1.
 
 ## [1.0.1](https://github.com/anguria-studio/Obolo/releases/tag/v1.0.1) — 2026-11-27
 

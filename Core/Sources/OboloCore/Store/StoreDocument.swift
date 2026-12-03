@@ -6,11 +6,12 @@ import Foundation
 /// writes one file and "Restore" reads one file — there is no second place where a
 /// preference could get out of step with the data it configures.
 public struct StoreDocument: Codable, Hashable, Sendable {
-    /// The on-disk format version this document is written in: 2 when a typed rate is
-    /// quoted in a currency other than the base (`Rate.quotedIn`), which Obolo 1.0 would
-    /// read in the wrong currency, and so refuses; 1 otherwise, which every Obolo reads.
+    /// A rate quoted in another currency requires format 2. Obolo 1.0.1 refuses
+    /// that format so it cannot silently interpret the quote as the base currency.
     public var version: Int {
-        rates.rates.values.contains { $0.quotedIn != nil } ? 2 : 1
+        rates.rates.values.contains { rate in
+            rate.quotedIn.map { $0 != rates.base } ?? false
+        } ? 2 : 1
     }
     public var subscriptions: [Subscription]
     public var categories: [Category]
@@ -131,7 +132,7 @@ public struct StoreDocument: Codable, Hashable, Sendable {
 
         init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
-            version = try fields.decodeIfPresent(Int.self, forKey: .version) ?? StoreDocument.currentVersion
+            version = try fields.decodeIfPresent(Int.self, forKey: .version) ?? 1
             guard version <= StoreDocument.currentVersion else { throw NewerVersion(version: version) }
         }
     }

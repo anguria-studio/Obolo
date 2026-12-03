@@ -52,7 +52,7 @@ struct RestorePage: View {
             Button("Restore", role: .destructive) { restore(picked) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("It replaces your subscriptions, categories, exchange rates and settings. You can't undo this.")
+            Text("This replaces your subscriptions, categories, exchange rates and settings. Obolo saves a copy of the current library before restoring.")
         }
         .alert("Restore", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK", role: .cancel) {}

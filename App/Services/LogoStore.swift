@@ -19,7 +19,7 @@ import OboloCore
 /// to happen.
 @MainActor
 @Observable
-final class LogoStore {
+final class LogoStore: SyncedLogoStore {
 
     /// One per process. `IconInitial` draws in a dozen places and has no model to reach
     /// through, and there is only ever one icons folder anyway.

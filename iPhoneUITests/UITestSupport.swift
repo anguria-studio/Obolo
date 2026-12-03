@@ -1,0 +1,66 @@
+import XCTest
+
+func testNumber(_ value: Decimal, fractionDigits: Int) -> String {
+    value.formatted(.number.precision(.fractionLength(fractionDigits)))
+}
+
+extension XCUIApplication {
+    /// Converts the design-space point to a touch inside the fitted chart.
+    @MainActor
+    func chartPoint(x: CGFloat, y: CGFloat) -> XCUICoordinate {
+        let chart = descendants(matching: .any)["home-chart"].firstMatch
+        let frame = chart.frame
+        let scale = min(frame.width / 402, frame.height / 354)
+        return chart.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: (x - 201) * scale, dy: (y - 177) * scale))
+    }
+
+    @MainActor
+    func revealSubscription(_ name: String) -> XCUIElement {
+        let card = buttons[name].firstMatch
+        let list = scrollViews["subscriptions-list"]
+        for _ in 0..<6 {
+            let bar = tabBars.firstMatch
+            let bottom = bar.exists ? bar.frame.minY : frame.maxY
+            if card.isHittable, card.frame.maxY <= bottom { break }
+            list.swipeUp(velocity: .slow)
+        }
+        return card
+    }
+
+    @MainActor
+    func dismissSheet(from title: XCUIElement) {
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).press(
+            forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)),
+            withVelocity: .fast, thenHoldForDuration: 0
+        )
+    }
+}
+
+extension XCUIElement {
+    @MainActor
+    func waitUntil(_ predicate: NSPredicate, timeout: TimeInterval = 3) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: self)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    @MainActor
+    func waitForHittable(timeout: TimeInterval = 3) -> Bool {
+        waitUntil(NSPredicate(format: "hittable == true"), timeout: timeout)
+    }
+
+    @MainActor
+    func waitForValue(_ text: String, timeout: TimeInterval = 3) -> Bool {
+        waitUntil(NSPredicate(format: "value == %@", text), timeout: timeout)
+    }
+
+    @MainActor
+    func waitForLabel(_ text: String, timeout: TimeInterval = 3) -> Bool {
+        waitUntil(NSPredicate(format: "label == %@", text), timeout: timeout)
+    }
+
+    @MainActor
+    func waitForSelected(timeout: TimeInterval = 3) -> Bool {
+        waitUntil(NSPredicate(format: "isSelected == true"), timeout: timeout)
+    }
+}

@@ -15,8 +15,7 @@ struct PlannedReminder: Equatable, Sendable {
 
 /// What to schedule, from the library and nothing else.
 ///
-/// The Mac's reminders, for more than the next payment: it schedules again every day, and the
-/// phone only when it is opened.
+/// The same plan feeds foreground scheduling and background refills.
 enum ReminderPlan {
     /// iOS keeps 64 for an app.
     static let limit = 60

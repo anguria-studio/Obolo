@@ -3,8 +3,6 @@ import OboloCore
 
 /// What Settings may do with the categories, and its words for it.
 extension StoreDocument {
-    var orderedCategories: [OboloCore.Category] { categories.sorted { $0.sortOrder < $1.sortOrder } }
-
     func subscriptionCount(in category: OboloCore.Category) -> Int {
         subscriptions.count { $0.categoryID == category.id }
     }
@@ -51,18 +49,5 @@ extension StoreDocument {
             tint: CategoryHue.roundRobin(categories.count),
             sortOrder: (categories.map(\.sortOrder).max() ?? -1) + 1
         )
-    }
-
-    /// The categories after a move, in order. `sortOrder` is a position, not an array index,
-    /// so reordering rewrites it.
-    func movingCategory(from offsets: IndexSet, to destination: Int) -> [OboloCore.Category] {
-        var list = orderedCategories
-        // `Array.move(fromOffsets:toOffset:)`, which is SwiftUI's.
-        let moved = offsets.map { list[$0] }
-        let before = offsets.count { $0 < destination }
-        for index in offsets.reversed() { list.remove(at: index) }
-        list.insert(contentsOf: moved, at: destination - before)
-        for index in list.indices { list[index].sortOrder = index }
-        return list
     }
 }

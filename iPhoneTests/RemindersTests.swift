@@ -6,6 +6,7 @@ import Testing
 private actor FakeCenter: ReminderCenter {
     var pending: [String: PlannedReminder?] = ["other.app": nil, "obolo.stale": nil]
     var permission: ReminderPermission
+    var refreshDates: [Date?] = []
     let slow: Bool
 
     init(_ permission: ReminderPermission = .allowed, slow: Bool = false) {
@@ -14,6 +15,7 @@ private actor FakeCenter: ReminderCenter {
     }
 
     func set(_ permission: ReminderPermission) { self.permission = permission }
+    func updateRefresh(_ date: Date?) { refreshDates.append(date) }
     func status() -> ReminderPermission { permission }
     func ask() -> Bool {
         permission = .allowed
@@ -32,6 +34,34 @@ private actor FakeCenter: ReminderCenter {
 @MainActor
 @Suite("Reminders on the phone")
 struct RemindersTests {
+    @Test("A second reminder makes room for its detail and supersedes an older tap")
+    func replacesOpenDetail() {
+        let route = ReminderRoute()
+        let first = UUID()
+        let second = UUID()
+        let latest = UUID()
+
+        route.subscription = first
+        #expect(route.requestRoom(showing: nil) { _ in true } == first)
+        #expect(route.consume(first))
+
+        route.subscription = first
+        #expect(route.requestRoom(showing: first) { _ in true } == nil)
+        #expect(!route.isWaitingForRoom)
+
+        route.subscription = second
+        #expect(route.requestRoom(showing: first) { _ in true } == second)
+        #expect(route.isWaitingForRoom)
+        #expect(route.roomWanted == second)
+
+        route.subscription = latest
+        #expect(!route.consume(second))
+        #expect(route.requestRoom(showing: first) { _ in true } == latest)
+        #expect(route.isWaitingForRoom)
+        #expect(route.consume(latest))
+        #expect(!route.isWaitingForRoom)
+    }
+
     private static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
@@ -199,6 +229,100 @@ struct RemindersTests {
         reminders.reschedule { last }
         await reminders.run?.value
         #expect(Set(await center.pending.keys) == Set(ReminderPlan.reminders(for: last).map(\.identifier)).union(["other.app"]))
+    }
+
+    @Test("A background refill reads the saved library, replaces expired reminders and stays within the limit")
+    func refill() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let center = FakeCenter()
+        let reminders = PhoneReminders(center: center, delay: .zero) { await center.updateRefresh($0) }
+        let start = Self.at(2026, 3, 10)
+        var plan = Self.one("Weekly plan", anchor: Self.at(2026, 1, 20), cycle: .weekly)
+        let opened = Self.ledger([plan], now: start)
+        reminders.reschedule { opened }
+        await reminders.run?.value
+        let first = Set(await center.pending.keys)
+        #expect(first.count == ReminderPlan.limit + 1)
+
+        // Payment dates have gone by and the latest saved data includes a different amount.
+        let later = Self.at(2026, 6, 10)
+        plan.price = 15
+        let saved = Self.ledger([plan], now: later)
+        try await store.save(saved.document)
+        await reminders.refill(from: store, now: { later }, calendar: Self.calendar)
+
+        let expected = ReminderPlan.reminders(for: saved)
+        let pending = await center.pending
+        #expect(pending.count == ReminderPlan.limit + 1)
+        #expect(Set(pending.keys) == Set(expected.map(\.identifier)).union(["other.app"]))
+        #expect(!first.isSubset(of: Set(pending.keys)))
+        #expect(expected.allSatisfy { pending[$0.identifier] == .some($0) })
+        let next = try #require(await center.refreshDates.last ?? nil)
+        #expect(next > later && next <= later.addingTimeInterval(7 * 24 * 60 * 60))
+
+        var disabled = saved.document
+        disabled.settings.notificationsEnabled = false
+        try await store.save(disabled)
+        await reminders.refill(from: store, now: { later }, calendar: Self.calendar)
+        #expect(Set(await center.pending.keys) == ["other.app"])
+        #expect(await center.refreshDates.last == .some(nil))
+    }
+
+    @Test("An unread background library retains queued notifications and asks again")
+    func unreadRefill() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        try Data("unreadable".utf8).write(to: store.url)
+        let center = FakeCenter()
+        let reminders = PhoneReminders(center: center) { await center.updateRefresh($0) }
+        let now = Self.at(2026, 3, 10)
+        await reminders.refill(from: store, now: { now }, calendar: Self.calendar)
+        #expect(Set(await center.pending.keys) == ["other.app", "obolo.stale"])
+        #expect(await center.refreshDates == [now.addingTimeInterval(24 * 60 * 60)])
+    }
+
+    @Test("A foreground edit supersedes an in-progress background refill")
+    func refillThenEdit() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let center = FakeCenter(slow: true)
+        let reminders = PhoneReminders(center: center, delay: .zero) { await center.updateRefresh($0) }
+        let now = Self.at(2026, 3, 10)
+        let before = Self.ledger([Self.one("Old", anchor: Self.at(2026, 1, 20))], now: now)
+        try await store.save(before.document)
+        let background = Task { await reminders.refill(from: store, now: { now }, calendar: Self.calendar) }
+        for _ in 0..<50 where await center.pending.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await center.pending.count >= 3)
+
+        let after = Self.ledger([Self.one("New", anchor: Self.at(2026, 2, 10))], now: now)
+        reminders.reschedule { after }
+        await background.value
+        await reminders.run?.value
+        #expect(Set(await center.pending.keys) == Set(ReminderPlan.reminders(for: after).map(\.identifier)).union(["other.app"]))
+    }
+
+    @Test("An interrupted background refill keeps its retry pending")
+    func interruptedRefill() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let center = FakeCenter(slow: true)
+        let reminders = PhoneReminders(center: center, delay: .zero) { await center.updateRefresh($0) }
+        let now = Self.at(2026, 3, 10)
+        let before = Self.ledger([Self.one("Plan", anchor: Self.at(2026, 1, 20))], now: now)
+        try await store.save(before.document)
+
+        let background = Task { await reminders.refill(from: store, now: { now }, calendar: Self.calendar) }
+        for _ in 0..<50 where await center.pending.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await center.pending.count >= 3)
+        background.cancel()
+        await background.value
+        #expect(await center.refreshDates == [now.addingTimeInterval(24 * 60 * 60)])
     }
 
     @Test("Every write of the library asks for a new schedule")

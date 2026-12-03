@@ -4,6 +4,7 @@ import UserNotifications
 
 @main
 struct OboloiPhoneApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     #if OBOLO_PHONE_DEV
     @UIApplicationDelegateAdaptor(TracedPushes.self) private var pushes
     #endif
@@ -15,12 +16,15 @@ struct OboloiPhoneApp: App {
         now: PhoneClock.now
     )
 
-    @State private var reminders = PhoneReminders(center: Self.reminderCenter)
+    @State private var reminders = PhoneReminders(center: Self.reminderCenter) { date in
+        guard await Self.usesReminderCenter else { return }
+        await ReminderBackgroundRefresh.update(earliest: date)
+    }
 
     /// One per launch: each Home chart builds once, however often it is shown.
     @State private var buildLog = HomeBuildLog()
 
-    private static var store: DocumentStore {
+    private static let store: DocumentStore = {
         #if DEBUG
         if let fixture = PhoneFixture.requestedStore() { return fixture }
         #endif
@@ -29,7 +33,7 @@ struct OboloiPhoneApp: App {
                 .appending(path: DocumentStore.directoryName, directoryHint: .isDirectory)
                 .appending(path: DocumentStore.fileName, directoryHint: .notDirectory)
         )
-    }
+    }()
 
     private static var logoFetcher: any LogoFetching {
         #if DEBUG
@@ -40,9 +44,8 @@ struct OboloiPhoneApp: App {
 
     /// None in a fixture, or under a held clock: iCloud is not asked for a test.
     private static var sync: PhoneSync? {
-        #if DEBUG
+        #if OBOLO_PHONE_DEV
         if UserDefaults.standard.string(forKey: "fixture") != nil || UserDefaults.standard.string(forKey: "today") != nil { return nil }
-        #endif
         let folder = URL.applicationSupportDirectory.appending(path: DocumentStore.directoryName, directoryHint: .isDirectory)
         let environment = CloudEnvironment.current
         return PhoneSync(
@@ -53,20 +56,28 @@ struct OboloiPhoneApp: App {
                 guard let environment else { return DisabledCloudSyncService() }
                 return CloudKitSyncService(
                     stateStore: CloudSyncStateStore(url: folder.appending(path: environment.stateFileName, directoryHint: .notDirectory)),
-                    iconsDirectory: PhoneLogoFiles.standard.directory
+                    iconsDirectory: PhoneLogoFiles.standard.directory,
+                    logos: LogoStore.shared
                 )
             },
             onStart: { UIApplication.shared.registerForRemoteNotifications() }
         )
+        #else
+        return nil
+        #endif
+    }
+
+    private static var usesReminderCenter: Bool {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "fixture") != nil || UserDefaults.standard.string(forKey: "today") != nil {
+            return false
+        }
+        #endif
+        return true
     }
 
     private static var reminderCenter: any ReminderCenter {
-        #if DEBUG
-        if UserDefaults.standard.string(forKey: "fixture") != nil || UserDefaults.standard.string(forKey: "today") != nil {
-            return NoReminderCenter()
-        }
-        #endif
-        return SystemReminderCenter()
+        usesReminderCenter ? SystemReminderCenter() : NoReminderCenter()
     }
 
     init() {
@@ -87,7 +98,10 @@ struct OboloiPhoneApp: App {
         WindowGroup {
             PhoneRootView(model: library, reminders: reminders)
                 .environment(\.homeBuildLog, buildLog)
-                .task {
+                .task(id: scenePhase) {
+                    // A reminder refresh can launch the app without presenting a window.
+                    // Load the interactive library and its services only in the foreground.
+                    guard scenePhase == .active, !library.isLoaded else { return }
                     library.didApply = { [library, reminders] in
                         reminders.reschedule { library.isLoaded && library.loadError == nil ? library.ledger : nil }
                     }
@@ -104,6 +118,10 @@ struct OboloiPhoneApp: App {
                         library.refreshLedger()
                     }
                 }
+        }
+        .backgroundTask(.appRefresh(ReminderBackgroundRefresh.identifier)) { [reminders] in
+            guard await Self.usesReminderCenter else { return }
+            await reminders.refill(from: Self.store)
         }
     }
 }
