@@ -7,7 +7,6 @@ import Observation
 final class PhoneLibrary {
     enum WriteError: LocalizedError, Equatable {
         case notLoaded
-        case busy
         case invalidDraft
         case changedSubscription
         case missingSubscription
@@ -15,7 +14,6 @@ final class PhoneLibrary {
         var errorDescription: String? {
             switch self {
             case .notLoaded: "Open the subscription library before making changes."
-            case .busy: "Obolo is still working. Try again in a moment."
             case .invalidDraft: "Enter a name, a valid price, and a currency."
             case .changedSubscription: "This subscription has changed. Close and reopen it to see the latest version."
             case .missingSubscription: "This subscription has been removed."
@@ -86,7 +84,7 @@ final class PhoneLibrary {
 
     func load() async {
         guard !isBusy else { return }
-        await turns.run(.write) {
+        await turns.run {
             defer { isLoaded = true }
             do {
                 apply(try await readDocument())
@@ -162,10 +160,10 @@ final class PhoneLibrary {
         _ draft: SubscriptionDraft, replacing original: Subscription? = nil, copying source: Subscription? = nil,
         logo: FormLogo.Found? = nil, rate: (currency: String, base: String, value: Decimal)? = nil
     ) async throws -> Subscription {
-        guard var subscription = draft.subscription() else { throw WriteError.invalidDraft }
+        guard let subscription = draft.subscription() else { throw WriteError.invalidDraft }
         if let original, original.id != subscription.id { throw WriteError.invalidDraft }
 
-        return try await userWrite { latest in
+        return try await queuedWrite { latest in
             try await write(subscription, over: latest, replacing: original, copying: source, logo: logo, rate: rate)
         }
     }
@@ -173,7 +171,7 @@ final class PhoneLibrary {
     /// Save's write, in its turn, against the library as it is now.
     private func write(
         _ subscription: Subscription, over latest: StoreDocument, replacing original: Subscription?, copying source: Subscription?,
-        logo: FormLogo.Found?, rate: (currency: String, value: Decimal)?
+        logo: FormLogo.Found?, rate: (currency: String, base: String, value: Decimal)?
     ) async throws -> Subscription {
         var subscription = subscription
         let stored = latest.subscription(id: subscription.id)
@@ -272,7 +270,7 @@ final class PhoneLibrary {
     /// Marks a subscription cancelled: it stops charging today, and its access runs to
     /// `endsOn`.
     func cancel(_ id: Subscription.ID, endsOn: BillingDay) async throws {
-        try await userWrite { latest in
+        try await queuedWrite { latest in
             var next = latest
             guard var subscription = next.subscription(id: id) else { throw WriteError.missingSubscription }
             subscription.status = .cancelled
@@ -286,7 +284,7 @@ final class PhoneLibrary {
     /// Removes a subscription, and its logo after it. Sync needs nothing more: it finds a
     /// deletion by the row's absence.
     func delete(_ id: Subscription.ID) async throws {
-        try await userWrite { latest in
+        try await queuedWrite { latest in
             var next = latest
             guard let index = next.subscriptions.firstIndex(where: { $0.id == id }) else { throw WriteError.missingSubscription }
             let removed = next.subscriptions.remove(at: index)
@@ -335,7 +333,7 @@ final class PhoneLibrary {
     /// Folds the answer in, leaving typed rates alone, in a write of its own. One that changes
     /// no rate writes nothing.
     private func storeRates(_ ratesToBase: [String: Decimal], asOf: Date, base: String) async throws {
-        try await turns.run(.rates) {
+        try await turns.run {
             guard isLoaded, loadError == nil else { return }
             var next = try await readDocument()
             // The base or the automatic update setting may have changed during the request.
@@ -473,7 +471,7 @@ final class PhoneLibrary {
 
     private func replace(with data: Data) async throws {
         _ = try DocumentStore.decodeBackup(data)
-        try await turns.run(.write) {
+        try await turns.run {
             if loadError != nil { try moveUnreadableLibraryAside() }
             let safetyCopy = BackupLibrary.beforeRestore(besideStoreAt: store.url, date: now())
             try await store.restore(data, backingUpTo: safetyCopy)
@@ -659,19 +657,9 @@ final class PhoneLibrary {
         Task { await refreshRates(force: true) }
     }
 
-    /// A write a form asked for. It waits its turn behind rates and sync, but not behind another
-    /// write the user asked for: that one is refused (`busy`), as a second tap is.
-    private func userWrite<T>(_ work: (_ latest: StoreDocument) async throws -> T) async throws -> T {
-        if turns.running == .write { throw WriteError.busy }
-        return try await queuedWrite(work)
-    }
-
-    /// A write in its turn, behind every write asked for before it: two taps in a row are two
-    /// changes, not a refusal.
-    private func queuedWrite<T>(
-        as kind: WriteTurns.Kind = .write, _ work: (_ latest: StoreDocument) async throws -> T
-    ) async throws -> T {
-        try await turns.run(kind) { try await work(try await latestForWrite()) }
+    /// Reads the latest document and applies one change after earlier writes finish.
+    private func queuedWrite<T>(_ work: (_ latest: StoreDocument) async throws -> T) async throws -> T {
+        try await turns.run { try await work(try await latestForWrite()) }
     }
 
     /// Re-reads the library for the write whose turn it is, so that a completed write elsewhere
@@ -745,7 +733,7 @@ final class PhoneLibrary {
     func mergeForSync<Outcome>(
         _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (document: StoreDocument?, logos: [String], outcome: Outcome)?
     ) async throws -> Outcome? {
-        try await queuedWrite(as: .merge) { latest in
+        try await queuedWrite { latest in
             guard let (next, gone, outcome) = merge(latest, now(), calendar) else { return nil }
             guard let next else { return outcome }
             if next != latest { try await store.save(next) }
