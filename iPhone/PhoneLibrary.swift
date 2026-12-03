@@ -733,19 +733,21 @@ final class PhoneLibrary {
     }
 
     /// One merge, in a write of its own: against the newest library, with nothing between.
-    /// `merge` gives the document to write, if any, the logos that go once it is written, and
-    /// what became of it.
+    /// `merge` gives the document to write, the logos that go once it is written, the outcome,
+    /// and a receipt if it applied a conflict choice.
     func mergeForSync<Outcome>(
-        _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (document: StoreDocument?, logos: [String], outcome: Outcome)?
+        _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (
+            document: StoreDocument?, logos: [String], outcome: Outcome, receipt: CloudConflictChoiceReceipt?
+        )?
     ) async throws -> Outcome? {
         while isBusy { try? await Task.sleep(for: .milliseconds(10)) }
         isMerging = true
         defer { isMerging = false }
         let latest = try await beginWrite()
         defer { isBusy = false }
-        guard let (next, gone, outcome) = merge(latest, now(), calendar) else { return nil }
+        guard let (next, gone, outcome, receipt) = merge(latest, now(), calendar) else { return nil }
         guard let next else { return outcome }
-        if next != latest { try await store.save(next) }
+        if next != latest || receipt != nil { try await store.save(next, cloudConflictChoice: receipt) }
         sync?.didMerge()
         apply(next)
         let named = Set(next.subscriptions.compactMap(\.icon.imageFilename))

@@ -201,7 +201,10 @@ struct CloudKitSyncServiceTests {
             changesForRemoteStore: SyncChangeSet(changes: [.save(rate(Decimal(string: "1.10")!))])
         )
 
-        state.settle(chosen, merged: result, library: applied, cloudChanges: [.save(rate(Decimal(string: "1.10")!))])
+        state.settle(
+            chosen, receipt: CloudConflictChoiceReceipt(id: UUID(), recordID: chosen.recordID, merge: result),
+            library: applied, cloudChanges: [.save(rate(Decimal(string: "1.10")!))]
+        )
 
         // Still to decide, against what this device has now.
         #expect(state.conflicts.map(\.remote) == [rate(Decimal(string: "1.30")!)])
@@ -228,7 +231,10 @@ struct CloudKitSyncServiceTests {
         applied.manualRates["GBP"] = pound
         let result = SyncMergeResult(document: applied, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: []))
 
-        state.settle(usd, merged: result, library: applied, cloudChanges: [.delete(.manualRate("USD")), .save(.manualRate(currency: "GBP", rate: pound))])
+        state.settle(
+            usd, receipt: CloudConflictChoiceReceipt(id: UUID(), recordID: usd.recordID, merge: result),
+            library: applied, cloudChanges: [.delete(.manualRate("USD")), .save(.manualRate(currency: "GBP", rate: pound))]
+        )
 
         // Not "Deleted" any more: keeping this device's side keeps the rate.
         #expect(state.conflicts.map(\.recordID) == [.manualRate("GBP")])
@@ -269,15 +275,7 @@ struct CloudKitSyncServiceTests {
             .applying(to: .initial(baseCurrency: "USD")))
         // Then the state file's write fails.
         var settled = state
-        settled.settle(
-            conflict,
-            merged: SyncMergeResult(
-                document: library, conflicts: [],
-                changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: [])
-            ),
-            library: library,
-            cloudChanges: kept.changes
-        )
+        settled.settle(conflict, receipt: nil, library: library, cloudChanges: kept.changes)
         let folder = directory.path(percentEncoded: false)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
         #expect(throws: (any Error).self) { try store.save(settled) }
@@ -325,6 +323,189 @@ struct CloudKitSyncServiceTests {
         #expect(state.pendingChanges.isEmpty)
     }
 
+    @Test("The service recovers a choice after both journal writes fail and queues the newer rate",
+          arguments: [SyncConflictChoice.remote, .local])
+    @MainActor
+    func recoversChoiceAndKeepsLaterRate(retry: SyncConflictChoice) async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = directory.appending(path: "Journal", directoryHint: .isDirectory)
+        let stateStore = CloudSyncStateStore(url: journal.appending(path: "sync.json"))
+        let libraryStore = DocumentStore(url: directory.appending(path: "library.json"))
+        let original = StoreDocument.initial(baseCurrency: "USD")
+        try await libraryStore.save(original)
+        let local = SyncedDocument(document: original)
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let remoteRate = SyncRecord.manualRate(currency: "USD", rate: SyncedManualRate(
+            value: Decimal(string: "0.80")!, updatedAt: day
+        ))
+        let conflict = SyncConflict(recordID: remoteRate.id, base: nil, local: nil, remote: remoteRate)
+        let keeping = try #require(conflict.keepingRemoteRate(quotedIn: "EUR", in: local))
+        var state = CloudSyncStateFile(baseDocument: local.applying(SyncChangeSet(changes: [.save(remoteRate)])))
+        state.initialMergeCompleted = true
+        state.zoneCreated = true
+        state.conflicts = [conflict]
+        try stateStore.save(state)
+        let service = CloudKitSyncService(
+            stateStore: stateStore, libraryStore: libraryStore, iconsDirectory: directory,
+            logos: LogoStore(directory: directory), startsEngine: false, accountStatus: { .available }
+        )
+        let reports = StatusReports()
+        await service.start(localDocument: local) { base, remote, _, request in
+            do {
+                let result = try SyncMerge.merge(base: base, local: local, remote: remote, today: day, calendar: .current)
+                try await libraryStore.save(result.document.applying(to: original), cloudConflictChoice: request?.receipt(for: result))
+                try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: journal.path(percentEncoded: false))
+                return CloudSyncAppliedMerge(result: result, remoteRevision: 1)
+            } catch {
+                Issue.record(error)
+                return nil
+            }
+        } reportStatus: { await reports.append($0) }
+        #expect(await !service.resolveConflict(conflict, choice: .remote, keeping: keeping))
+        let pending = try #require(try stateStore.load()?.pendingChoice)
+        let id = try #require(pending.id)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: journal.path(percentEncoded: false)) }
+        #expect(try await libraryStore.loadCloudConflictChoice(id) != nil)
+        var newer = try await libraryStore.load()
+        newer.rates.setRate(Decimal(string: "1.30")!, for: "EUR", updatedAt: day.addingTimeInterval(1))
+        try await libraryStore.save(newer)
+        let newerProjection = SyncedDocument(document: newer)
+        await service.localDocumentDidSave(CloudSyncLocalSnapshot(document: newerProjection, remoteRevision: 1))
+        #expect(try stateStore.load()?.pendingChanges.isEmpty == true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: journal.path(percentEncoded: false))
+
+        #expect(await service.resolveConflict(conflict, choice: retry, keeping: retry == .remote ? keeping : nil) == (retry == .remote))
+        let recovered = try #require(try stateStore.load())
+        let newerRate = try #require(newerProjection.recordMap[.manualRate("EUR")])
+        #expect(recovered.pendingChoice == nil)
+        #expect(recovered.conflicts.isEmpty)
+        #expect(recovered.changesToSend == [.save(newerRate), .delete(.manualRate("USD"))])
+        #expect(await reports.last?.conflicts.isEmpty == true)
+        #expect(try await libraryStore.loadCloudConflictChoice(id) == nil)
+        await service.stop()
+    }
+
+    @Test("A refused choice retains its conflict and releases unrelated queued work")
+    @MainActor
+    func refusedChoiceReleasesUnrelatedWork() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stateStore = CloudSyncStateStore(url: directory.appending(path: "sync.json"))
+        let libraryStore = DocumentStore(url: directory.appending(path: "library.json"))
+        let cloud = syncedSubscription(name: "iCloud")
+        var localSubscription = cloud
+        localSubscription.name = "This device"
+        let other = syncedSubscription(name: "New local subscription")
+        var before = SyncedDocument(document: .initial())
+        before.subscriptions = [cloud]
+        var local = before
+        local.subscriptions = [localSubscription, other]
+        try await libraryStore.save(local.applying(to: .initial()))
+        let conflict = SyncConflict(recordID: cloud.idRecord, base: nil, local: .subscription(localSubscription), remote: .subscription(cloud))
+        var state = CloudSyncStateFile(baseDocument: before)
+        state.initialMergeCompleted = true
+        state.zoneCreated = true
+        state.conflicts = [conflict]
+        try stateStore.save(state)
+        let service = CloudKitSyncService(
+            stateStore: stateStore, libraryStore: libraryStore, iconsDirectory: directory,
+            logos: LogoStore(directory: directory), startsEngine: false, accountStatus: { .available }
+        )
+        let reports = StatusReports()
+        await service.start(localDocument: local) { _, _, _, _ in nil } reportStatus: { await reports.append($0) }
+
+        #expect(await !service.resolveConflict(conflict, choice: .remote))
+        let saved = try #require(try stateStore.load())
+        #expect(saved.pendingChoice == nil)
+        #expect(saved.conflicts == [conflict])
+        #expect(saved.changesToSend == [.save(.subscription(other))])
+        #expect(await reports.last?.phase == .failed)
+        await service.stop()
+    }
+
+    @Test("Startup protects the choice and staged fetch until its logo can be installed",
+          arguments: [false, true])
+    @MainActor
+    func startsAgainAfterChoiceAssetFailure(accountNeedsApproval: Bool) async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stateStore = CloudSyncStateStore(url: directory.appending(path: "sync.json"))
+        let libraryStore = DocumentStore(url: directory.appending(path: "library.json"))
+        let logos = RecoveryLogos(directory: directory)
+        var chosen = syncedSubscription(name: "iCloud version")
+        chosen.icon = .image(RecoveryLogos.filename(for: chosen.id))
+        var other = syncedSubscription(name: "Unrelated local logo")
+        let otherFilename = RecoveryLogos.filename(for: other.id)
+        other.icon = .image(otherFilename)
+        let fetched = syncedSubscription(name: "Staged fetch")
+        var localChoice = chosen
+        localChoice.name = "This device's version"
+        var library = SyncedDocument(document: .initial())
+        library.subscriptions = [chosen, other]
+        let conflict = SyncConflict(
+            recordID: chosen.idRecord, base: nil, local: .subscription(localChoice), remote: .subscription(chosen)
+        )
+        let id = UUID()
+        let logoData = Data([1, 2, 3])
+        let receipt = CloudConflictChoiceReceipt(id: id, recordID: conflict.recordID, merge: SyncMergeResult(
+            document: library, conflicts: [],
+            changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: [])
+        ))
+        try await libraryStore.save(library.applying(to: .initial()), cloudConflictChoice: receipt)
+        try Data([4, 5, 6]).write(to: directory.appending(path: otherFilename))
+
+        var state = CloudSyncStateFile(baseDocument: library)
+        state.initialMergeCompleted = true
+        state.zoneCreated = true
+        state.accountNeedsApproval = accountNeedsApproval
+        state.conflicts = [conflict]
+        state.pendingChoice = CloudSyncStateFile.PendingChoice(
+            conflict: conflict, changes: [.save(.subscription(chosen))],
+            cloudChanges: [], quotedIn: nil, id: id, remoteAsset: logoData
+        )
+        state.localIconFingerprints[CloudKitRecordCodec.recordID(for: other.idRecord).recordName] = "previous"
+        state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(fetched))]))
+        try stateStore.save(state)
+        let service = CloudKitSyncService(
+            stateStore: stateStore, libraryStore: libraryStore, iconsDirectory: directory,
+            logos: logos, startsEngine: false, accountStatus: { .available }
+        )
+        let reports = StatusReports()
+        await service.start(localDocument: library) { base, remote, _, _ in
+            do {
+                let local = try await libraryStore.load()
+                let result = try SyncMerge.merge(
+                    base: base, local: SyncedDocument(document: local), remote: remote, today: Date(), calendar: .current
+                )
+                try await libraryStore.save(result.document.applying(to: local))
+                return CloudSyncAppliedMerge(result: result, remoteRevision: 1)
+            } catch {
+                Issue.record(error)
+                return nil
+            }
+        } reportStatus: { await reports.append($0) }
+
+        #expect(await reports.last?.phase == (accountNeedsApproval ? .paused : .failed))
+        #expect(logos.attempts == (accountNeedsApproval ? 0 : 1))
+        #expect(try stateStore.load()?.pendingChoice == state.pendingChoice)
+        #expect(try stateStore.load()?.pendingRemoteDocument == state.pendingRemoteDocument)
+        #expect(try await libraryStore.loadCloudConflictChoice(id) != nil)
+        if !accountNeedsApproval {
+            logos.failWrites = false
+            await service.fetchLatest()
+            let recovered = try #require(try stateStore.load())
+            #expect(logos.attempts == 2)
+            #expect(recovered.pendingChoice == nil)
+            #expect(recovered.pendingRemoteDocument == nil)
+            #expect(recovered.conflicts.isEmpty)
+            #expect(recovered.changesToSend == [.save(.subscription(other))])
+            #expect(try await libraryStore.loadCloudConflictChoice(id) == nil)
+            #expect(try await libraryStore.load().subscriptions.contains { $0.id == fetched.id })
+        }
+        await service.stop()
+    }
+
     @Test("An edit saved while a choice applies is this device's side of its own conflict")
     func settleKeepsLaterLocalEdit() {
         let day = Date(timeIntervalSince1970: 1_796_000_000)
@@ -341,7 +522,7 @@ struct CloudKitSyncServiceTests {
         saved.manualRates["GBP"] = SyncedManualRate(value: 25, updatedAt: day, base: "EUR")
         let result = SyncMergeResult(document: merged, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: []))
 
-        state.settle(first, merged: result, library: saved, cloudChanges: [])
+        state.settle(first, receipt: CloudConflictChoiceReceipt(id: UUID(), recordID: first.recordID, merge: result), library: saved, cloudChanges: [])
 
         #expect(state.conflicts.map(\.local) == [rate("GBP", 25)])
         #expect(state.conflicts.first?.resolution(.local) == .save(rate("GBP", 25)))
@@ -1297,6 +1478,36 @@ struct CloudKitSyncServiceTests {
             path: "OboloCloudKitTests-\(UUID().uuidString)",
             directoryHint: .isDirectory
         )
+    }
+}
+
+private actor StatusReports {
+    private(set) var last: CloudSyncSnapshot?
+
+    func append(_ snapshot: CloudSyncSnapshot) { last = snapshot }
+}
+
+@MainActor
+private final class RecoveryLogos: SyncedLogoStore {
+    enum StoreError: LocalizedError { case invalidImage }
+
+    let directory: URL
+    var failWrites = true
+    private(set) var attempts = 0
+
+    init(directory: URL) { self.directory = directory }
+
+    nonisolated static func filename(for subscriptionID: UUID) -> String { "\(subscriptionID.uuidString).png" }
+
+    func storeArrived(imageData: Data, for subscriptionID: UUID) throws -> Bool {
+        attempts += 1
+        if failWrites { throw CocoaError(.fileWriteNoPermission) }
+        try imageData.write(to: directory.appending(path: Self.filename(for: subscriptionID)))
+        return true
+    }
+
+    func delete(filename: String) {
+        try? FileManager.default.removeItem(at: directory.appending(path: filename))
     }
 }
 

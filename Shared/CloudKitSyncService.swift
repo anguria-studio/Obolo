@@ -100,9 +100,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     private let suppliedContainer: CKContainer?
     private lazy var container = suppliedContainer ?? CKContainer(identifier: Self.containerIdentifier)
     private let stateStore: CloudSyncStateStore
+    private let libraryStore: DocumentStore
     private let iconsDirectory: URL
     private let logos: any SyncedLogoStore
     private let automaticallySync: Bool
+    private let startsEngine: Bool
     private let clock: @Sendable () -> Date
     private let accountStatus: (@Sendable () async throws -> CKAccountStatus)?
     private let notificationCenter: NotificationCenter
@@ -117,30 +119,35 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     private var firstFetchTask: Task<Void, Never>?
     private var firstFetchError: (any Error)?
     private var isRunning = false
+    private var isStopping = false
     private var activeFetch = CloudSyncActiveFetch()
     private var accountObservation: CloudSyncAccountObservation?
     private var checkingAccount = false
     private var accountChangedWhileChecking = false
-    private var isResolvingConflict = false
+    private var conflictChoiceTask: Task<Bool, Never>?
     /// Moves when a session starts, stops or changes account: an engine asked for by an
     /// earlier one is not made.
     private var sessionNumber = 0
 
     init(
         stateStore: CloudSyncStateStore,
+        libraryStore: DocumentStore,
         iconsDirectory: URL,
         logos: any SyncedLogoStore,
         container: CKContainer? = nil,
         automaticallySync: Bool = true,
+        startsEngine: Bool = true,
         clock: @escaping @Sendable () -> Date = { Date() },
         accountStatus: (@Sendable () async throws -> CKAccountStatus)? = nil,
         notificationCenter: NotificationCenter = .default
     ) {
         self.stateStore = stateStore
+        self.libraryStore = libraryStore
         self.iconsDirectory = iconsDirectory
         self.logos = logos
         self.suppliedContainer = container
         self.automaticallySync = automaticallySync
+        self.startsEngine = startsEngine
         self.clock = clock
         self.accountStatus = accountStatus
         self.notificationCenter = notificationCenter
@@ -162,7 +169,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         receiveRemoteChanges: @escaping CloudSyncRemoteChangeHandler,
         reportStatus: @escaping CloudSyncStatusHandler
     ) async {
-        guard !isRunning, syncEngine == nil else { return }
+        guard !isRunning, !isStopping, syncEngine == nil else { return }
         isRunning = true
         sessionNumber += 1
         let session = sessionNumber
@@ -182,8 +189,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         await startWhenAccountAvailable(in: session)
     }
 
-    private func startWhenAccountAvailable(in session: Int) async {
-        guard isRunning, sessionNumber == session, accountObservation != nil else { return }
+    private func startWhenAccountAvailable(in session: Int, afterChoice: Bool = false) async {
+        guard isRunning, sessionNumber == session, accountObservation != nil,
+              conflictChoiceTask == nil || afterChoice else { return }
         if checkingAccount {
             accountChangedWhileChecking = true
             return
@@ -203,8 +211,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 if let message = Self.unavailableAccountMessage(status) {
                     await publishStatus(phase: .paused, message: message)
                 } else {
-                    accountObservation = nil
                     try await prepareEngine(in: session)
+                    if sessionNumber == session { accountObservation = nil }
                     return
                 }
             } catch {
@@ -237,18 +245,19 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             )
             return
         }
+        guard state?.accountNeedsApproval != true else {
+            await publishStatus(phase: .paused, message: Self.accountApprovalMessage)
+            return
+        }
+        // Recovery must commit before replay or catch-up can use the library.
+        if state?.pendingChoice != nil {
+            try await finishPendingChoice(in: session)
+        } else {
+            await cleanChoiceReceipt()
+        }
+        guard isRunning, sessionNumber == session else { return }
         // An update may read what the last version could not.
         if var current = state, current.readUnreadRecords() { state = current }
-        // A conflict choice that reached the library and not the state file, before
-        // anything else reads the library against it.
-        if state?.pendingChoice != nil, !isResolvingConflict {
-            do {
-                try await finishPendingChoice()
-            } catch {
-                // It stays in the file, and choosing again finishes it.
-                Self.log.error("Cloud sync cannot finish a conflict choice: \(error.localizedDescription, privacy: .public)")
-            }
-        }
         // A first session refetches before offering even a previously staged review.
         if state?.initialMergeCompleted == true, try await replayRemoteChangesIfNeeded() {
             try await finishAppliedReplay()
@@ -265,13 +274,6 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             state = current
         }
         if let state { try persist(state) }
-        guard state?.accountNeedsApproval != true else {
-            await publishStatus(
-                phase: .paused,
-                message: Self.accountApprovalMessage
-            )
-            return
-        }
         initializeEngine()
         refreshEnginePendingChanges()
         await publishStatus(phase: currentPhase == .failed ? .failed : .syncing, message: state?.phaseMessage)
@@ -312,6 +314,9 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     func stop() async {
+        guard !isStopping else { return }
+        isStopping = true
+        defer { isStopping = false }
         trace("session stop")
         isRunning = false
         sessionNumber += 1
@@ -322,8 +327,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         firstFetchTask?.cancel()
         firstFetchTask = nil
         remoteReplayTask?.cancel()
+        conflictChoiceTask?.cancel()
         if let syncEngine { await syncEngine.cancelOperations() }
         _ = try? await remoteReplayTask?.value
+        _ = await conflictChoiceTask?.value
+        conflictChoiceTask = nil
         syncEngine = nil
         state = nil
         sentIconFingerprints.removeAll()
@@ -361,7 +369,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 await publishCurrentStatus()
             }
         } catch {
-            if state.hasUnappliedRemoteChanges { latestLocalSnapshot = snapshot }
+            if state.hasUnappliedRemoteChanges || state.pendingChoice != nil { latestLocalSnapshot = snapshot }
             Self.log.error("Cloud sync cannot queue a local change: \(error.localizedDescription, privacy: .public)")
             await publishStatus(
                 phase: .failed,
@@ -376,25 +384,36 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         keeping: SyncRateChoice?
     ) async -> Bool {
         await waitForRemoteReplay()
-        let recordID = reviewed.recordID
+        // A second choice must not recover this one before it has saved the library.
         guard isRunning,
-              !isResolvingConflict,
-              let started = state,
-              started.initialMergeCompleted,
-              !started.accountNeedsApproval
+              !checkingAccount,
+              conflictChoiceTask == nil,
+              state?.initialMergeCompleted == true,
+              state?.accountNeedsApproval == false
         else { return false }
-        // One choice at a time: another, while this one waits for the library, would find
-        // this one's `pendingChoice` and not yet the library that has it.
-        isResolvingConflict = true
-        defer { isResolvingConflict = false }
-        if started.pendingChoice != nil {
+        let session = sessionNumber
+        let task = Task { await resolveConflict(reviewed, choice: choice, keeping: keeping, in: session) }
+        conflictChoiceTask = task
+        let resolved = await task.value
+        if sessionNumber == session { conflictChoiceTask = nil }
+        return resolved
+    }
+
+    private func resolveConflict(
+        _ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice?, in session: Int
+    ) async -> Bool {
+        await waitForRemoteReplay()
+        guard canFinishChoice(in: session) else { return false }
+        let recordID = reviewed.recordID
+        if state?.pendingChoice != nil {
             // An earlier choice reached the library and not this file. It finishes as it was
             // worked out then: the library has changed what working it out again gives.
             do {
-                let finished = try await finishPendingChoice()
+                let finished = try await finishPendingChoice(in: session)
+                guard canFinishChoice(in: session) else { return false }
+                await resumeAfterChoice(in: session)
                 if let finished, choice == .remote, finished.conflict == reviewed,
                    finished.quotedIn == keeping?.quotedIn {
-                    await publishCurrentStatus()
                     return true
                 }
             } catch {
@@ -405,7 +424,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 return false
             }
         }
-        guard isRunning,
+        guard canFinishChoice(in: session),
               var state,
               !state.accountNeedsApproval,
               let conflict = state.conflicts.first(where: { $0.recordID == recordID }),
@@ -450,6 +469,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         case .remote:
             guard let receiveRemoteChanges else { return false }
             let local = localDocument
+            let request = CloudSyncConflictChoice(id: UUID(), recordID: recordID)
             // This file holds the choice before the library does, so a failure between the
             // two saves loses none of it: a retry or the next start finishes it.
             let pending = CloudSyncStateFile.PendingChoice(
@@ -458,12 +478,15 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 // iCloud still has the rate without its currency: it goes back with the one
                 // picked.
                 cloudChanges: conflict.needsQuoteCurrency ? changes : [],
-                quotedIn: conflict.needsQuoteCurrency ? keeping?.quotedIn : nil
+                quotedIn: conflict.needsQuoteCurrency ? keeping?.quotedIn : nil,
+                id: request.id,
+                remoteAsset: state.pendingRemoteAssets[CloudKitRecordCodec.recordID(for: recordID).recordName]
             )
             state.pendingChoice = pending
             do {
                 try persist(state)
                 self.state = state
+                refreshEnginePendingChanges()
             } catch {
                 await publishStatus(
                     phase: .failed,
@@ -472,44 +495,18 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 return false
             }
             let selectedRemote = local.applying(SyncChangeSet(changes: changes))
-            // Refused, the library is as it was. The choice stays in this file until the
-            // next one, or the next start, finds the library without it and drops it.
-            guard let merge = await receiveRemoteChanges(local, selectedRemote, nil),
-                  let latestState = self.state,
-                  !latestState.accountNeedsApproval
-            else {
-                await publishStatus(
-                    phase: .failed,
-                    message: "Obolo cannot apply the iCloud version."
-                )
-                return false
-            }
-            let result = merge.result
-            latestLocalSnapshot = latestLocalSnapshot?.afterApplying(merge)
-
+            let merge = await receiveRemoteChanges(local, selectedRemote, nil, request)
+            guard canFinishChoice(in: session) else { return false }
+            if let merge { latestLocalSnapshot = latestLocalSnapshot?.afterApplying(merge) }
             do {
-                try await applyRemoteAssets(
-                    from: latestState, result: result, changes: changes
-                )
-            } catch {
-                await publishStatus(phase: .failed, message: "Obolo cannot save the iCloud logo. \(error.localizedDescription)")
-                return false
-            }
-
-            guard var currentState = self.state,
-                  !currentState.accountNeedsApproval else { return false }
-            currentState.settle(
-                conflict, merged: result,
-                library: latestLocalSnapshot?.document ?? result.document,
-                cloudChanges: pending.cloudChanges
-            )
-            currentState.localIconFingerprints = iconFingerprints(in: result.document)
-            do {
-                try persist(currentState)
-                self.state = currentState
-                if currentState.canSendRecords { refreshEnginePendingChanges() }
-                await publishCurrentStatus()
-                return true
+                // A failed library save releases the intent unless an earlier write already kept its receipt.
+                let finished = try await finishPendingChoice(in: session)
+                guard canFinishChoice(in: session) else { return false }
+                await resumeAfterChoice(in: session)
+                if finished == nil, canFinishChoice(in: session) {
+                    await publishStatus(phase: .failed, message: "Obolo cannot apply the iCloud version.")
+                }
+                return finished != nil
             } catch {
                 await publishStatus(
                     phase: .failed,
@@ -520,42 +517,97 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         }
     }
 
-    /// Finishes `pendingChoice` from the writes stored with it, with the logo iCloud's side
-    /// brings (`CloudSyncStateFile.finishPendingChoice`). Returns the choice that finished.
-    private func finishPendingChoice() async throws -> CloudSyncStateFile.PendingChoice? {
-        guard let started = state, let pending = started.pendingChoice,
-              let library = latestLocalSnapshot?.document else { return nil }
-        if pending.isApplied(in: library) {
-            try await applyRemoteAssets(
-                from: started,
+    private func canFinishChoice(in session: Int) -> Bool {
+        isRunning && sessionNumber == session && state?.accountNeedsApproval == false
+    }
+
+    /// Commits the effects from the library's receipt and the writes stored with the choice.
+    @discardableResult
+    private func finishPendingChoice(in session: Int) async throws -> CloudSyncStateFile.PendingChoice? {
+        guard canFinishChoice(in: session), let pending = state?.pendingChoice,
+              let beforeRead = latestLocalSnapshot else { return nil }
+        let saved = if let id = pending.id { try await libraryStore.loadCloudConflictChoice(id) }
+            else { nil as (document: StoreDocument, receipt: CloudConflictChoiceReceipt)? }
+        guard canFinishChoice(in: session), var current = state, current.pendingChoice == pending else { return nil }
+        if let saved, latestLocalSnapshot == beforeRead {
+            latestLocalSnapshot = CloudSyncLocalSnapshot(
+                document: SyncedDocument(document: saved.document), remoteRevision: beforeRead.remoteRevision
+            )
+        }
+        let receipt = saved?.receipt
+        let installedAssets: Set<SyncRecordID>
+        if let library = latestLocalSnapshot?.document, pending.isApplied(in: library, receipt: receipt) {
+            if pending.id != nil {
+                let name = CloudKitRecordCodec.recordID(for: pending.conflict.recordID).recordName
+                current.pendingRemoteAssets[name] = pending.remoteAsset
+            }
+            installedAssets = try await applyRemoteAssets(
+                from: current,
                 result: SyncMergeResult(
-                    document: library, conflicts: [],
+                    document: library, conflicts: receipt?.conflicts ?? [],
                     changesForLocalStore: SyncChangeSet(changes: []),
                     changesForRemoteStore: SyncChangeSet(changes: [])
                 ),
                 changes: pending.changes
             )
+        } else {
+            installedAssets = []
         }
-        guard var latest = state, latest.pendingChoice == pending,
+        guard canFinishChoice(in: session), var latest = state, latest.pendingChoice == pending,
               let library = latestLocalSnapshot?.document else { return nil }
-        let finished = latest.finishPendingChoice(in: library)
-        if finished != nil { latest.localIconFingerprints = iconFingerprints(in: library) }
+        let finished = latest.finishPendingChoice(in: library, receipt: receipt)
+        let fingerprints = iconFingerprints(in: library)
+        for id in installedAssets {
+            let name = CloudKitRecordCodec.recordID(for: id).recordName
+            latest.localIconFingerprints[name] = fingerprints[name]
+        }
+        latest.enqueueUnqueuedLocalChanges(in: library, iconFingerprints: fingerprints)
         try persist(latest)
         state = latest
-        if latest.canSendRecords { refreshEnginePendingChanges() }
+        refreshEnginePendingChanges()
+        if let id = finished?.id { await cleanChoiceReceipt(id) }
         return finished
+    }
+
+    private func cleanChoiceReceipt(_ id: UUID? = nil) async {
+        do {
+            try await libraryStore.removeCloudConflictChoice(id)
+        } catch {
+            Self.log.error("Cloud sync cannot remove a completed conflict choice receipt: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func resumeAfterChoice(in session: Int) async {
+        if syncEngine == nil, accountObservation != nil {
+            await startWhenAccountAvailable(in: session, afterChoice: true)
+            return
+        }
+        do {
+            if try await replayRemoteChangesIfNeeded(), canFinishChoice(in: session) {
+                try await finishAppliedReplay()
+            }
+            if canFinishChoice(in: session) { await publishCurrentStatus() }
+        } catch {
+            if canFinishChoice(in: session) {
+                await publishStatus(phase: .failed, message: "Obolo cannot finish iCloud sync. \(error.localizedDescription)")
+            }
+        }
     }
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {
         guard isRunning else { return }
         isRunning = false
         sessionNumber += 1
+        let abandonedChoice = state?.pendingChoice?.id
         activeFetch = CloudSyncActiveFetch()
         firstFetchTask?.cancel()
         firstFetchTask = nil
         remoteReplayTask?.cancel()
+        conflictChoiceTask?.cancel()
         if let syncEngine { await syncEngine.cancelOperations() }
         _ = try? await remoteReplayTask?.value
+        _ = await conflictChoiceTask?.value
+        conflictChoiceTask = nil
         syncEngine = nil
         sentIconFingerprints.removeAll()
         latestLocalSnapshot = CloudSyncLocalSnapshot(document: localDocument)
@@ -572,6 +624,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             isRunning = true
             initializeEngine()
             await publishStatus(phase: .syncing)
+            if let abandonedChoice { await cleanChoiceReceipt(abandonedChoice) }
         } catch {
             isRunning = true
             await publishStatus(
@@ -758,7 +811,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     private func initializeEngine() {
-        guard let state else { return }
+        guard startsEngine, let state else { return }
         var configuration = CKSyncEngine.Configuration(
             database: container.privateCloudDatabase,
             stateSerialization: state.engineState,
@@ -948,7 +1001,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         )
         let task = Task {
             defer { remoteReplayTask = nil }
-            guard let merge = await receiveRemoteChanges(base, remote, firstSync) else {
+            guard let merge = await receiveRemoteChanges(base, remote, firstSync, nil) else {
                 trace("merge: refused, \(state.pendingRemoteRecordIDs?.count ?? 0) records wait")
                 return false
             }
@@ -1341,31 +1394,37 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     @MainActor
+    @discardableResult
     private func applyRemoteAssets(
         from state: CloudSyncStateFile,
         result: SyncMergeResult,
         changes: [SyncChange]? = nil
-    ) throws {
+    ) throws -> Set<SyncRecordID> {
         try Self.installRemoteAssets(from: state, result: result, changes: changes, in: logos)
     }
 
     @MainActor
+    @discardableResult
     static func installRemoteAssets<Logos: SyncedLogoStore>(
         from state: CloudSyncStateFile,
         result: SyncMergeResult,
         changes: [SyncChange]? = nil,
         in logos: Logos
-    ) throws {
+    ) throws -> Set<SyncRecordID> {
         let newConflicts = Set(result.conflicts.map(\.recordID))
         let priorConflicts = Set(state.conflicts.map(\.recordID))
         let merged = result.document.recordMap
+        var installed: Set<SyncRecordID> = []
 
         for change in changes ?? state.fetchedSubscriptionChanges {
             let id = change.recordID
             guard case .subscription(let subscriptionID) = id, !newConflicts.contains(id) else { continue }
             let filename = Logos.filename(for: subscriptionID)
             guard case .save(.subscription(let remote)) = change else {
-                if merged[id] == nil { logos.delete(filename: filename) }
+                if merged[id] == nil {
+                    logos.delete(filename: filename)
+                    installed.insert(id)
+                }
                 continue
             }
             guard case .subscription(let local) = merged[id],
@@ -1373,6 +1432,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                   !priorConflicts.contains(id) || local == remote else { continue }
             guard remote.icon.imageFilename != nil else {
                 logos.delete(filename: filename)
+                installed.insert(id)
                 continue
             }
             let name = CloudKitRecordCodec.recordID(for: id).recordName
@@ -1380,10 +1440,12 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             // A filesystem failure leaves the durable batch available for replay.
             do {
                 try logos.storeArrived(imageData: data, for: subscriptionID)
+                installed.insert(id)
             } catch let error as Logos.StoreError {
                 log.error("Cloud sync ignored an invalid icon asset: \(error.localizedDescription, privacy: .public)")
             }
         }
+        return installed
     }
 }
 
