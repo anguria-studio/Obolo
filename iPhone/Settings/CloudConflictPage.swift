@@ -40,10 +40,11 @@ struct CloudConflictPage: View {
             FormCurrencyPanel(
                 choices: conflict?.quoteChoices(from: model.currencyChoices) ?? [], current: quotedIn ?? "", note: "The currency it was typed in."
             ) { code in
-                close()
-                quotedIn = code
-                askedAgain = false
-                choice = .remote
+                close {
+                    quotedIn = code
+                    askedAgain = false
+                    choice = .remote
+                }
             } onClose: { close() }
         }
         // Decided here or elsewhere.

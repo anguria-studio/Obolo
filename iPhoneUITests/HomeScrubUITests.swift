@@ -541,6 +541,32 @@ final class HomeScrubUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
     }
 
+    func testChangingChartsClearsThePickAndKeepsTheSharedMonth() {
+        let app = launch("category")
+        point(app, x: 146, chartY: 254).tap()
+        expectReadout(app, startsWith: "AI tools")
+
+        app.buttons["Months"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        point(app, x: 204, chartY: 345).tap()
+        expectReadout(app, startsWith: TestDay.full(5))
+        expectMonth(app, 5)
+
+        app.buttons["Category"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+        expectReadout(app, startsWith: "Per month")
+        expectMonth(app, 5)
+
+        app.buttons["Months"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].waitForValue("None selected"))
+        expectReadout(app, startsWith: "Per month")
+        expectMonth(app, 5)
+
+        tapOutside(app)
+        expectMonth(app, TestDay.month)
+    }
+
     /// A fast sideways drag at `chartY`.
     private func swipe(_ app: XCUIApplication, fromX: CGFloat, toX: CGFloat, chartY: CGFloat) {
         point(app, x: fromX, chartY: chartY).press(

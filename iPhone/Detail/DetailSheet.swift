@@ -5,9 +5,11 @@ import SwiftUI
 struct DetailSheet: View {
     let model: PhoneLibrary
     let id: Subscription.ID
+    let onClose: () -> Void
 
     @State private var picked: Date?
     @State private var editor: EditorRoute?
+    @State private var isDismissingChild = false
     @State private var menu: MenuPanelRequest?
     @State private var moreFrame: CGRect = .zero
     @State private var cancelling: CancelRoute?
@@ -15,7 +17,6 @@ struct DetailSheet: View {
     @State private var problem: String?
     /// The room under the sheet's content: the home indicator's, or none.
     @State private var bottomInset: CGFloat = 0
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
 
@@ -31,14 +32,13 @@ struct DetailSheet: View {
             }
         }
         .phoneSheet()
-        .sheet(item: $editor, onDismiss: closeIfNeeded) { route in
+        .sheet(item: $editor.trackingDismissal($isDismissingChild), onDismiss: childDismissed) { route in
             SubscriptionFormSheet(model: model, original: route.original, draft: route.draft, copying: route.copying)
         }
-        .menuPanel($menu)
-        .phonePanel($cancelling, anchor: \.anchor, edge: .trailing) { route, close in
-            CancelPanel(name: route.name, end: route.end, today: model.ledger.today, calendar: model.calendar, onKeep: close) { end in
-                close()
-                write { try await model.cancel(id, endsOn: end) }
+        .menuPanel($menu.trackingDismissal($isDismissingChild), onDismiss: childDismissed)
+        .phonePanel($cancelling.trackingDismissal($isDismissingChild), anchor: \.anchor, edge: .trailing, onDismiss: childDismissed) { route, close in
+            CancelPanel(name: route.name, end: route.end, today: model.ledger.today, calendar: model.calendar, onKeep: { close() }) { end in
+                close { write { try await model.cancel(id, endsOn: end) } }
             }
         }
         .alert("Delete \(deleting?.name ?? "subscription")?", isPresented: isPresented($deleting), presenting: deleting) { subscription in
@@ -58,8 +58,19 @@ struct DetailSheet: View {
 
     /// Leave the form in charge of its own dismissal, even if the subscription is gone.
     private func closeIfNeeded() {
-        guard editor == nil else { return }
-        if isGone || ReminderRoute.shared.isWaitingForRoom { dismiss() }
+        guard isGone || ReminderRoute.shared.isWaitingForRoom, editor == nil, !isDismissingChild else { return }
+        if menu != nil {
+            $menu.trackingDismissal($isDismissingChild).wrappedValue = nil
+        } else if cancelling != nil {
+            $cancelling.trackingDismissal($isDismissingChild).wrappedValue = nil
+        } else {
+            onClose()
+        }
+    }
+
+    private func childDismissed() {
+        isDismissingChild = false
+        closeIfNeeded()
     }
 
     private func content(_ figures: DetailFigures, subscription: Subscription) -> some View {
@@ -100,7 +111,7 @@ struct DetailSheet: View {
 
     private func topRow(_ figures: DetailFigures, subscription: Subscription) -> some View {
         HStack(spacing: 10) {
-            PhoneCircleButton(symbol: "xmark", label: "Close") { dismiss() }
+            PhoneCircleButton(symbol: "xmark", label: "Close") { onClose() }
                 .accessibilityIdentifier("detail-close")
             Spacer(minLength: 0)
             PhoneIcon(subscription: subscription, size: 32)

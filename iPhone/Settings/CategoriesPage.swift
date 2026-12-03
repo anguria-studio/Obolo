@@ -9,6 +9,8 @@ struct CategoriesPage: View {
 
     @State private var frames: [OboloCore.Category.ID: CGRect] = [:]
     @State private var open: CategoryRoute?
+    @State private var addsCategory = false
+    @State private var newCategory: OboloCore.Category.ID?
     @State private var dragged: OboloCore.Category.ID?
     @State private var dragOffset: CGFloat = 0
     /// The order as dropped, until the write has landed.
@@ -28,6 +30,7 @@ struct CategoriesPage: View {
         let categories = categories
         SettingsPage(title: "Categories", onClose: nil) {
             PhoneCircleButton(symbol: "plus", label: "Add category", tint: PhoneDS.Palette.accent) { add() }
+                .disabled(addsCategory || newCategory != nil)
                 .accessibilityIdentifier("categories-add")
         } content: {
             VStack(alignment: .leading, spacing: 8) {
@@ -44,8 +47,11 @@ struct CategoriesPage: View {
                     .padding(.horizontal, 16)
             }
         }
-        .onChange(of: model.document.categories) { _, _ in dropped = nil }
-        .phonePanelWithSpotlight($open, anchor: \.anchor) { route in
+        .onChange(of: model.document.categories) { _, stored in
+            dropped = nil
+            if let newCategory, !stored.contains(where: { $0.id == newCategory }) { self.newCategory = nil }
+        }
+        .phonePanelWithSpotlight($open, anchor: \.anchor, onDismiss: showNewCategory) { route in
             if let category = model.document.category(id: route.id) {
                 CategoryRow(category: category, count: model.document.subscriptionCount(in: category))
                     .frame(width: route.anchor.width, height: route.anchor.height)
@@ -58,7 +64,9 @@ struct CategoriesPage: View {
 
     private func row(_ category: OboloCore.Category, at index: Int, of categories: [OboloCore.Category]) -> some View {
         let isDragged = category.id == dragged
-        return Button { show(category.id) } label: {
+        return Button {
+            if !addsCategory, newCategory == nil { show(category.id) }
+        } label: {
             CategoryRow(category: category, count: model.document.subscriptionCount(in: category))
                 .background {
                     if isDragged {
@@ -72,7 +80,10 @@ struct CategoriesPage: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(CategoryRowStyle(isPlain: isDragged))
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[category.id] = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            frames[category.id] = frame
+            if newCategory == category.id { showNewCategory() }
+        }
         .accessibilityLabel(Text(verbatim: spoken(category)))
         .accessibilityAction(named: "Move Up") { step(index, by: -1, of: categories.count) }
         .accessibilityAction(named: "Move Down") { step(index, by: 1, of: categories.count) }
@@ -161,12 +172,21 @@ struct CategoriesPage: View {
     }
 
     private func add() {
+        guard !addsCategory, newCategory == nil else { return }
+        addsCategory = true
         write {
+            defer { addsCategory = false }
             let new = try await model.addCategory()
-            // Its row has to be there before its panel can be under it.
-            try? await Task.sleep(for: .milliseconds(120))
-            show(new.id, isNew: true)
+            guard model.document.category(id: new.id) != nil else { return }
+            newCategory = new.id
+            showNewCategory()
         }
+    }
+
+    private func showNewCategory() {
+        guard let id = newCategory, open == nil, frames[id] != nil else { return }
+        newCategory = nil
+        show(id, isNew: true)
     }
 
     private struct CategoryRoute: Identifiable {
@@ -234,15 +254,18 @@ private struct CategoryPanel: View {
     let isNew: Bool
     let width: CGFloat
     let write: SettingsWrite
-    let onClose: () -> Void
+    let onClose: PanelClose
 
     @State private var name: String
     @State private var selection: TextSelection?
+    @State private var selectsName = false
     @State private var confirms = false
+    @State private var isDeleting = false
     @FocusState private var isNaming: Bool
+    @Environment(\.phonePanelIsOpen) private var isPanelOpen
 
     init(
-        model: PhoneLibrary, id: OboloCore.Category.ID, isNew: Bool, width: CGFloat, write: @escaping SettingsWrite, onClose: @escaping () -> Void
+        model: PhoneLibrary, id: OboloCore.Category.ID, isNew: Bool, width: CGFloat, write: @escaping SettingsWrite, onClose: PanelClose
     ) {
         self.model = model
         self.id = id
@@ -257,7 +280,7 @@ private struct CategoryPanel: View {
 
     var body: some View {
         let category = category
-        FormPanelBox(title: category.name, identifier: "category-panel", onClose: onClose) {
+        FormPanelBox(title: category.name, identifier: "category-panel", onClose: { onClose() }) {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     CategoryPatch(hue: category.tint, size: 12, radius: 3)
@@ -279,28 +302,27 @@ private struct CategoryPanel: View {
             }
             .frame(width: width)
         }
-        .onAppear {
-            guard isNew else { return }
-            Task {
-                // Once it has grown in, so that the keyboard does not move it on the way.
-                try? await Task.sleep(for: .milliseconds(200))
-                isNaming = true
-                // The field has to have the focus before it has a selection.
-                try? await Task.sleep(for: .milliseconds(150))
-                selection = TextSelection(range: name.startIndex..<name.endIndex)
-            }
+        .onChange(of: isPanelOpen, initial: true) { _, isOpen in
+            guard isNew, isOpen else { return }
+            selectsName = true
+            isNaming = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
+            guard selectsName, let field = note.object as? UITextField, field.isFirstResponder else { return }
+            // Let UIKit finish focusing the field before sending it a selection.
+            Task { selectNewName() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+            selectNewName()
+            selectsName = false
+        }
+        .onChange(of: name) { _, _ in selectsName = false }
         .onChange(of: isNaming) { _, now in if !now { keepName() } }
         .onDisappear(perform: keepName)
         .confirmationDialog("Delete “\(category.name)”?", isPresented: $confirms, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
-                // Its name is not kept on the way out: there is nothing to keep it on.
-                name = ""
-                onClose()
-                // Once the panel has gone: it is drawn from the category.
-                write {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    try await model.deleteCategory(id)
+                onClose(onAccept: { isDeleting = true }) {
+                    write { try await model.deleteCategory(id) }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -311,7 +333,13 @@ private struct CategoryPanel: View {
 
     private var line: some View { PhoneDS.Palette.line.frame(height: 1) }
 
+    private func selectNewName() {
+        guard selectsName, isPanelOpen, isNaming else { return }
+        selection = TextSelection(range: name.startIndex..<name.endIndex)
+    }
+
     private func keepName() {
+        guard !isDeleting else { return }
         let kept = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kept.isEmpty else {
             if !confirms { name = category.name }
@@ -362,7 +390,7 @@ private struct CategoryPanel: View {
                     .accessibilityIdentifier("category-delete")
             }
             Spacer(minLength: 0)
-            Button(action: onClose) { Text(verbatim: "Done") }
+            Button { onClose() } label: { Text(verbatim: "Done") }
                 .buttonStyle(FormPillStyle(isPrimary: true))
                 .accessibilityLabel(Text(verbatim: "Done"))
                 .accessibilityIdentifier("category-done")
