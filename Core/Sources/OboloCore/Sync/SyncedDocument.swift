@@ -40,7 +40,7 @@ public struct SyncedDocument: Codable, Hashable, Sendable {
                 guard rate.source == .manual else { return nil }
                 let code = Subscription.normalizedCurrency(currency)
                 guard code != projectedPreferences.baseCurrency else { return nil }
-                return (code, SyncedManualRate(value: rate.value, updatedAt: rate.updatedAt).atStoredPrecision)
+                return (code, SyncedManualRate(value: rate.value, updatedAt: rate.updatedAt, base: document.rates.base).atStoredPrecision)
             }
         )
     }
@@ -65,8 +65,23 @@ public struct SyncedDocument: Codable, Hashable, Sendable {
             automaticAsOf: keepsAutomaticRates ? localDocument.rates.automaticAsOf : nil,
             lastCheckedAt: keepsAutomaticRates ? localDocument.rates.lastCheckedAt : nil
         )
+        // A rate typed against another base (another device changed it meanwhile) is
+        // converted to this one: through the typed rates already in this base, then
+        // through this device's own rates as they were. One that can't be converted is
+        // left out, and its prices say they have no rate: a rate read in the wrong
+        // currency would be a wrong total.
+        let base = preferences.baseCurrency
+        let typedInBase = RateTable(
+            base: base,
+            rates: manualRates.filter { ($0.value.base ?? base) == base }
+                .mapValues { Rate(value: $0.value, updatedAt: $0.updatedAt, source: .manual) }
+        )
+        let throughTables = [typedInBase, localDocument.rates]
         for (currency, rate) in manualRates {
-            result.rates.setRate(rate.value, for: currency, updatedAt: rate.updatedAt)
+            let typedIn = rate.base ?? base
+            let factor = typedIn == base ? 1 : throughTables.lazy.compactMap { $0.factor(from: typedIn, to: base) }.first
+            guard let factor, rate.value * factor > 0 else { continue }
+            result.rates.setRate(rate.value * factor, for: currency, updatedAt: rate.updatedAt)
         }
         result.rates.rates.removeValue(forKey: preferences.baseCurrency)
         result.repairDanglingCategories()
@@ -209,14 +224,19 @@ public struct SyncedPreferences: Codable, Hashable, Sendable {
 public struct SyncedManualRate: Codable, Hashable, Sendable {
     public var value: Decimal
     public var updatedAt: Date
+    /// The base currency `value` is in. A record from Obolo 1.0 has none, and its rate is
+    /// in its own document's base, which the merge fills in. An earlier Obolo decodes a
+    /// record with it, and ignores it.
+    public var base: String?
 
-    public init(value: Decimal, updatedAt: Date) {
+    public init(value: Decimal, updatedAt: Date, base: String? = nil) {
         self.value = value
         self.updatedAt = updatedAt
+        self.base = base.map(Subscription.normalizedCurrency)
     }
 
     /// The same rate with its date as the store file keeps it.
     var atStoredPrecision: SyncedManualRate {
-        SyncedManualRate(value: value, updatedAt: DocumentStore.storedDate(updatedAt))
+        SyncedManualRate(value: value, updatedAt: DocumentStore.storedDate(updatedAt), base: base)
     }
 }

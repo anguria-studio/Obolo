@@ -256,7 +256,11 @@ public enum SyncMerge {
             guard let rate = document.manualRates[currency], rate.value > 0 else { continue }
             let code = Subscription.normalizedCurrency(currency)
             guard code != preferences.baseCurrency else { continue }
-            manualRates[code] = rate.atStoredPrecision
+            // A rate from Obolo 1.0 is in the base of the document it came from.
+            var stored = rate.atStoredPrecision
+            stored.base = stored.base ?? preferences.baseCurrency
+            guard code != stored.base else { continue }
+            manualRates[code] = stored
         }
 
         return SyncedDocument(

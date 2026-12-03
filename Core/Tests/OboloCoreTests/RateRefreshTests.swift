@@ -431,4 +431,18 @@ struct RateRefreshPolicyTests {
         #expect(!typedUSD.losesTypedRates(rebasingTo: "USD"))
         #expect(table.rebased(to: "EUR") == table)
     }
+
+    @Test("A small typed rate stays above zero through a new base")
+    func rebasingKeepsPrecision() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let table = RateTable(base: "USD", rates: [
+            "LBP": Rate(value: Fixed.money("0.000001"), updatedAt: day, source: .manual),
+            "KWD": Rate(value: 3, updatedAt: day, source: .automatic),
+        ])
+        let kwd = table.rebased(to: "KWD")
+        let rate = kwd.rate(for: "LBP") ?? 0
+        #expect(rate > 0)
+        // 3,000,000 LBP is 1 KWD.
+        #expect(Normalizer.rounded(3_000_000 * rate) == 1)
+    }
 }

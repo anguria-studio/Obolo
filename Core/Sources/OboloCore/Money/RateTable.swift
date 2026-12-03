@@ -128,10 +128,18 @@ public struct RateTable: Codable, Hashable, Sendable {
         guard let through = rate(for: code), through > 0 else { return RateTable(base: code) }
         var typed: [String: Rate] = [:]
         for (currency, rate) in rates where currency != code && rate.source == .manual {
-            // To six places, as a downloaded rate is.
-            typed[currency] = Rate(value: Normalizer.rounded(rate.value / through, scale: 6), updatedAt: rate.updatedAt, source: .manual)
+            // Not rounded: a small rate rounded to a few places can become zero, and its
+            // prices nothing. Amounts are rounded where they are shown.
+            typed[currency] = Rate(value: rate.value / through, updatedAt: rate.updatedAt, source: .manual)
         }
         return RateTable(base: code, rates: typed)
+    }
+
+    /// How much of `target` one `source` is worth by this table's rates, `nil` without
+    /// both.
+    public func factor(from source: String, to target: String) -> Decimal? {
+        guard let from = rate(for: source), let to = rate(for: target), to > 0 else { return nil }
+        return from / to
     }
 
     /// Whether a change to `newBase` loses typed rates: there are some, and nothing to

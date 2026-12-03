@@ -212,6 +212,56 @@ struct SyncMergeTests {
         #expect(result.document.manualRates.keys.sorted() == ["GBP", "USD"])
     }
 
+    @Test("A rate typed against one base, merged with a change of base elsewhere, is converted on both devices")
+    func typedRateMeetsANewBase() throws {
+        let day = Fixed.today
+        let ancestor = Self.document()
+        // This device moved to USD, where 1 EUR is 1.25 USD.
+        var movedLocal = StoreDocument.initial()
+        movedLocal.settings.baseCurrency = "USD"
+        movedLocal.rates = RateTable(base: "USD", rates: ["EUR": Rate(value: Fixed.money("1.25"), updatedAt: day, source: .automatic)])
+        let moved = SyncedDocument(document: movedLocal)
+        // The other stayed on EUR, where 1 USD is 0.80 EUR, and typed 1 CHF = 1 EUR.
+        var stayedLocal = StoreDocument.initial()
+        stayedLocal.settings.baseCurrency = "EUR"
+        stayedLocal.rates = RateTable(base: "EUR", rates: [
+            "USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .automatic),
+            "CHF": Rate(value: 1, updatedAt: day, source: .manual),
+        ])
+        let stayed = SyncedDocument(document: stayedLocal)
+
+        let here = try Self.merge(base: ancestor, local: moved, remote: stayed)
+        let there = try Self.merge(base: ancestor, local: stayed, remote: moved)
+
+        #expect(here.conflicts.isEmpty && there.conflicts.isEmpty)
+        #expect(here.document.preferences.baseCurrency == "USD")
+        #expect(here.document.manualRates["CHF"]?.base == "EUR")
+        // 100 CHF is 125 USD on both, not 100.
+        #expect(here.document.applying(to: movedLocal).rates.rate(for: "CHF") == Fixed.money("1.25"))
+        #expect(there.document.applying(to: stayedLocal).rates.rate(for: "CHF") == Fixed.money("1.25"))
+    }
+
+    @Test("A rate from Obolo 1.0 is in its own document's base, and one that can't be converted is left out")
+    func rateWithoutBase() throws {
+        let ancestor = Self.document()
+        var local = ancestor
+        local.preferences.baseCurrency = "USD"
+        var remote = ancestor
+        remote.manualRates["CHF"] = SyncedManualRate(value: 1, updatedAt: Fixed.today)
+
+        let result = try Self.merge(base: ancestor, local: local, remote: remote)
+
+        #expect(result.document.manualRates["CHF"]?.base == "EUR")
+        // Nothing here says what a euro is in dollars: CHF has no rate rather than a wrong one.
+        var bare = StoreDocument.initial()
+        bare.rates = RateTable(base: "USD")
+        #expect(result.document.applying(to: bare).rates.rate(for: "CHF") == nil)
+        // A typed euro rate in the new base converts it.
+        var withEuro = result.document
+        withEuro.manualRates["EUR"] = SyncedManualRate(value: Fixed.money("1.10"), updatedAt: Fixed.today, base: "USD")
+        #expect(withEuro.applying(to: bare).rates.rate(for: "CHF") == Fixed.money("1.10"))
+    }
+
     @Test func mergeNormalizesPortableData() throws {
         let id = UUID(uuidString: "10000000-0000-4000-A000-000000000001")!
         let base = Self.document()
@@ -292,7 +342,7 @@ struct SyncMergeTests {
         let same = try Self.merge(base: base, local: local, remote: remote)
 
         #expect(same.conflicts.isEmpty)
-        #expect(same.document.manualRates["USD"] == SyncedManualRate(value: 0.92, updatedAt: second))
+        #expect(same.document.manualRates["USD"] == SyncedManualRate(value: 0.92, updatedAt: second, base: "EUR"))
 
         remote.manualRates["USD"] = SyncedManualRate(value: 0.95, updatedAt: second.addingTimeInterval(0.8))
         let different = try Self.merge(base: base, local: local, remote: remote)
