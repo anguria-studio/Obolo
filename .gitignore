@@ -4,6 +4,7 @@ OboloDirect.xcodeproj/
 OboloStore.xcodeproj/
 OboloPhoneValidation.xcodeproj/
 OboloMailPreview.xcodeproj/
+OboloiPhone.xcodeproj/
 
 .DS_Store
 .build/

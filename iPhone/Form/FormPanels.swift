@@ -1,0 +1,355 @@
+import OboloCore
+import SwiftUI
+
+/// A panel the form opened.
+struct FormPanel: Identifiable {
+    enum Anchor: Hashable {
+        case icon, currency, category, repeats
+    }
+
+    enum Kind {
+        case icon(Subscription)
+        case currency, category, repeats
+    }
+
+    let id = UUID()
+    let kind: Kind
+    /// Its button or its row, in the screen's coordinates.
+    let anchor: CGRect
+}
+
+extension View {
+    func formPanels(
+        _ panel: Binding<FormPanel?>, draft: Binding<SubscriptionDraft>, cycle: Binding<FormCycle>,
+        logo: FormLogo, storedIcon: Icon, model: PhoneLibrary, onOther: @escaping () -> Void
+    ) -> some View {
+        fullScreenCover(item: panel) { shown in
+            FormPanelLayer(
+                panel: shown, draft: draft, cycle: cycle, logo: logo, storedIcon: storedIcon, model: model, onOther: onOther
+            ) {
+                PhonePanels.withoutAnimation { panel.wrappedValue = nil }
+            }
+            .presentationBackground(.clear)
+        }
+    }
+}
+
+private struct FormPanelLayer: View {
+    let panel: FormPanel
+    @Binding var draft: SubscriptionDraft
+    @Binding var cycle: FormCycle
+    let logo: FormLogo
+    let storedIcon: Icon
+    let model: PhoneLibrary
+    let onOther: () -> Void
+    let onClosed: () -> Void
+
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        switch panel.kind {
+        case .icon(let subscription):
+            PhonePanelLayer(
+                anchor: panel.anchor.insetBy(dx: -4, dy: 0), gap: 9, onClosed: onClosed,
+                spotlight: { PhoneIcon(subscription: drawn(subscription), size: 56, unsaved: logo.logo(for: draft)) }
+            ) { close in
+                FormIconPanel(draft: $draft, logo: logo, storedIcon: storedIcon, onClose: close)
+            }
+        case .currency:
+            PhonePanelLayer(anchor: panel.anchor, onClosed: onClosed) { close in
+                FormCurrencyPanel(choices: choices, current: draft.currency) { code in
+                    draft.setCurrency(code)
+                    close()
+                } onClose: { close() }
+            }
+        case .category:
+            PhonePanelLayer(anchor: panel.anchor, gap: 6, onClosed: onClosed) { close in
+                FormCategoryPanel(categories: model.document.categories.sorted { $0.sortOrder < $1.sortOrder }, current: draft.categoryID, width: panel.anchor.width) { id in
+                    draft.categoryID = id
+                    close()
+                } onClose: { close() }
+            }
+        case .repeats:
+            PhonePanelLayer(anchor: panel.anchor, edge: .trailing, gap: 6, onClosed: onClosed) { close in
+                FormListPanel(title: "Repeats", identifier: "repeats-panel", onClose: close) {
+                    ForEach(FormCycle.Choice.allCases, id: \.self) { choice in
+                        PanelRow(
+                            title: choice == .other ? "Other…" : choice.rawValue,
+                            isCurrent: choice == cycle.choice, hasLine: choice != .weekly, picks: true
+                        ) {
+                            cycle.pick(choice)
+                            close()
+                            if choice == .other { onOther() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var choices: [String] {
+        let choices = model.currencyChoices
+        return choices.contains(draft.currency) ? choices : choices + [draft.currency]
+    }
+
+    private func drawn(_ subscription: Subscription) -> Subscription {
+        var result = subscription
+        result.icon = draft.icon
+        return result
+    }
+}
+
+// MARK: - Panels
+
+/// What every panel of the form is drawn on.
+struct FormPanelBox<Content: View>: View {
+    let title: String
+    let identifier: String
+    let onClose: () -> Void
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        content
+            .background(shape.fill(PhoneDS.Palette.bg200))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+            .shadow(color: PhoneDS.Palette.panelShadow, radius: 25, y: 18)
+            .contentShape(shape)
+            .onTapGesture {}
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape, onClose)
+            .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct FormListPanel<Rows: View>: View {
+    let title: String
+    let identifier: String
+    let onClose: () -> Void
+    @ViewBuilder let rows: Rows
+
+    var body: some View {
+        FormPanelBox(title: title, identifier: identifier, onClose: onClose) {
+            VStack(spacing: 0) { rows }.frame(width: 240)
+        }
+    }
+}
+
+struct FormCurrencyPanel: View {
+    let choices: [String]
+    let current: String
+    /// A line over the list.
+    var note: String?
+    let onPick: (String) -> Void
+    let onClose: () -> Void
+
+    private static let width: CGFloat = 280
+
+    var body: some View {
+        FormPanelBox(title: "Currency", identifier: "currency-panel", onClose: onClose) {
+            VStack(spacing: 0) {
+                if let note {
+                    Text(verbatim: note)
+                        .font(PhoneDS.font(.sans, 13))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .frame(width: Self.width, height: 40)
+                        .overlay(alignment: .bottom) { PhoneDS.Palette.line.frame(height: 1) }
+                }
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(choices, id: \.self) { code in
+                                CurrencyRow(code: code, isCurrent: code == current, hasLine: code != choices.first) { onPick(code) }
+                                    .id(code)
+                            }
+                        }
+                    }
+                    .onAppear { reader.scrollTo(current, anchor: .center) }
+                }
+                .frame(width: Self.width, height: min(48 * 8, 48 * CGFloat(choices.count)))
+            }
+        }
+    }
+}
+
+/// A currency: its code and its name.
+private struct CurrencyRow: View {
+    let code: String
+    let isCurrent: Bool
+    let hasLine: Bool
+    let action: () -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let name = locale.localizedString(forCurrencyCode: code)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(verbatim: code)
+                    .font(PhoneDS.font(.mono, 16))
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .fixedSize()
+                Text(verbatim: name ?? "")
+                    .font(PhoneDS.font(.sans, 15))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(PhoneDS.Palette.accent)
+                    .opacity(isCurrent ? 1 : 0)
+                    .frame(width: 18)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 48)
+            .overlay(alignment: .top) {
+                if hasLine { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelRowStyle())
+        .accessibilityLabel(Text(verbatim: name.map { "\($0), \(code)" } ?? code))
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityIdentifier("panel-\(code)")
+    }
+}
+
+private struct FormCategoryPanel: View {
+    let categories: [OboloCore.Category]
+    let current: OboloCore.Category.ID
+    let width: CGFloat
+    let onPick: (OboloCore.Category.ID) -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        FormPanelBox(title: "Category", identifier: "category-panel", onClose: onClose) {
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible())], spacing: 4) {
+                        ForEach(categories) { category in
+                            let isCurrent = category.id == current
+                            Button { UISelectionFeedbackGenerator().selectionChanged(); onPick(category.id) } label: {
+                                HStack(spacing: 10) {
+                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                        .fill(PhoneDS.category(category.tint))
+                                        .frame(width: 10, height: 10)
+                                    Text(verbatim: category.name)
+                                        .font(PhoneDS.font(.sans, 15))
+                                        .foregroundStyle(PhoneDS.Palette.ink)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(height: 44)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isCurrent ? PhoneDS.Palette.bg400 : .clear))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                            .accessibilityIdentifier("category-\(category.name)")
+                            .id(category.id)
+                        }
+                    }
+                    .padding(8)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onAppear { reader.scrollTo(current) }
+            }
+            .frame(width: width, height: min(400, CGFloat((categories.count + 1) / 2) * 48 + 12))
+        }
+    }
+}
+
+/// Logo or letter, and the letter's colour. Choosing applies at once.
+private struct FormIconPanel: View {
+    @Binding var draft: SubscriptionDraft
+    let logo: FormLogo
+    /// What it opened with: going back to Logo gives a stored one back.
+    let storedIcon: Icon
+    let onClose: () -> Void
+
+    private var isLetter: Bool { if case .letter = draft.icon { true } else { false } }
+
+    var body: some View {
+        FormPanelBox(title: "Icon", identifier: "icon-panel", onClose: onClose) {
+            VStack(alignment: .leading, spacing: 4) {
+                FormSegments(options: [(false, "Logo"), (true, "Letter")], selection: isLetter, label: "Icon", height: 32) { letter in
+                    draft.icon = letter ? .letter(.blue) : storedIcon.imageFilename == nil ? .initial : storedIcon
+                }
+                if isLetter { letters } else { source }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 14)
+            .frame(width: 300)
+        }
+    }
+
+    private var letters: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+            ForEach(LetterColor.allCases, id: \.self) { color in
+                let isCurrent = draft.icon == .letter(color)
+                let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    draft.icon = .letter(color)
+                } label: {
+                    Text(verbatim: PhoneIcon.letter(of: draft.name))
+                        .font(PhoneDS.font(.mono, 16))
+                        .foregroundStyle(PhoneDS.letterInk(color))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(shape.fill(PhoneDS.letter(color)))
+                        .overlay { if isCurrent { shape.inset(by: -4).strokeBorder(PhoneDS.Palette.ink, lineWidth: 1) } }
+                        .contentShape(shape)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: color.rawValue.capitalized))
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                .accessibilityIdentifier("letter-\(color.rawValue)")
+            }
+        }
+        .padding(3)
+    }
+
+    private var source: some View {
+        let domain = FormLogo.domain(draft), note = logo.note(domain)
+        return VStack(alignment: .leading, spacing: 10) {
+            if let domain {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("From").phoneLabel(size: 11)
+                        Text(verbatim: domain)
+                            .font(PhoneDS.font(.mono, 14))
+                            .tracking(0.28)
+                            .foregroundStyle(PhoneDS.Palette.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    let title = logo.title(domain)
+                    Button { logo.fetch(domain) } label: { Text(verbatim: title) }
+                        .buttonStyle(FormPillStyle(height: 30))
+                        .disabled(logo.state == .fetching(domain))
+                        .accessibilityLabel(Text(verbatim: title))
+                        .accessibilityIdentifier("icon-fetch")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(PhoneDS.Palette.bg300))
+            }
+            Text(verbatim: note.text)
+                .font(PhoneDS.font(.mono, 12))
+                .tracking(0.24)
+                .foregroundStyle(note.isProblem ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)
+                .accessibilityIdentifier("icon-note")
+        }
+        .padding(.top, 2)
+    }
+}

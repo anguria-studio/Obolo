@@ -108,9 +108,7 @@ private struct DetailSummaryCard: View {
             " · ends " + DateFormatting.dayAndMonth($0.startOfDay(in: model.calendar), calendar: model.calendar)
         } ?? ""
         // An end that is today or past is just "Cancelled": access has stopped.
-        let accessRunsOn = subscription.endsOn.map {
-            $0 > BillingDay(model.today, calendar: model.calendar)
-        } ?? false
+        let accessRunsOn = summary.hasAccessLeft(today: model.today, calendar: model.calendar)
         switch summary.status {
         case .active: return Text("Active").foregroundStyle(DS.Palette.positive)
         case .trial: return Text("Trial" + ends).foregroundStyle(DS.Palette.accent)
@@ -180,20 +178,13 @@ private struct DetailSummaryCard: View {
     }
 
     private var nextValue: String {
-        if summary.status == .cancelled, let ends = subscription.endsOn {
-            return DateFormatting.full(ends.startOfDay(in: model.calendar), calendar: model.calendar)
-        }
-        guard let date = summary.nextPayment else { return "–" }
+        guard let date = summary.nextFact(calendar: model.calendar) else { return "–" }
         return DateFormatting.full(date, calendar: model.calendar)
     }
 
     /// Yellow when the next payment is within a week.
     private var nextWarns: Bool {
-        guard summary.status.isBilling, let date = summary.nextPayment else { return false }
-        let days = model.calendar.dateComponents(
-            [.day], from: model.calendar.startOfDay(for: model.today), to: model.calendar.startOfDay(for: date)
-        ).day ?? 0
-        return days <= 7
+        summary.isNextFactSoon(today: model.today, calendar: model.calendar)
     }
 
     private var spentValue: String {
@@ -206,8 +197,7 @@ private struct DetailSummaryCard: View {
 
     /// The month and year of the first payment ("Aug 2021"); no duration.
     private var sinceValue: String {
-        guard let start = subscription.anchorDate?.startOfDay(in: model.calendar) else { return "–" }
-        guard start < model.calendar.startOfDay(for: model.today) else { return "–" }
+        guard let start = summary.customerSince(today: model.today, calendar: model.calendar) else { return "–" }
         return start.formatted(
             Date.FormatStyle(calendar: model.calendar, timeZone: model.calendar.timeZone).month(.abbreviated).year()
         )
@@ -455,7 +445,7 @@ private struct PriceHistoryCard: View {
                 count: paid.count
             )
         } else {
-            let counts = Self.paymentCounts(periods, paid: paid, calendar: model.calendar)
+            let counts = Subscription.PricePeriod.paymentCounts(periods, paid: paid, calendar: model.calendar)
             let rows = VStack(spacing: 0) {
                 ForEach(Array(periods.enumerated()), id: \.offset) { index, period in
                     priceRow(period, isFirst: index == 0, count: counts[index])
@@ -468,23 +458,6 @@ private struct PriceHistoryCard: View {
             } else {
                 rows
             }
-        }
-    }
-
-    /// How many payments fell in each period: from its start to the next one's.
-    static func paymentCounts(
-        _ periods: [Subscription.PricePeriod],
-        paid: [Ledger.Payment],
-        calendar: Calendar
-    ) -> [Int] {
-        let starts = periods.map { calendar.startOfDay(for: $0.start) }
-        return starts.indices.map { index in
-            let end = index + 1 < starts.count ? starts[index + 1] : nil
-            return paid.filter { payment in
-                // The first period holds everything up to the second, so the counts add
-                // up even if a payment predates the first start.
-                (index == 0 || payment.date >= starts[index]) && (end.map { payment.date < $0 } ?? true)
-            }.count
         }
     }
 

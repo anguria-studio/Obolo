@@ -22,13 +22,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `@NSApplicationDelegateAdaptor` has built this instance yet.
     static var flushBeforeTerminate: (@MainActor () async -> Void)?
 
+    /// Run when the app comes forward and when the Mac wakes. Assigned as above.
+    static var becameActive: (@MainActor () -> Void)?
+
     /// True while a login launch is still settling: SwiftUI can present the restored
     /// window just after `applicationDidFinishLaunching`, and without this the window
     /// observer would promote the app straight back to the Dock.
     private var isSettlingLoginLaunch = false
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        #if OBOLO_SYNC_VALIDATION
+        CloudSyncTrace.shared.log("app active")
+        #endif
+        Self.becameActive?()
+    }
+
+    #if OBOLO_SYNC_VALIDATION
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        CloudSyncTrace.shared.log("push received: \(application.isActive ? "active" : "not active")")
+    }
+    #endif
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         observeWindows()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                #if OBOLO_SYNC_VALIDATION
+                CloudSyncTrace.shared.log("woke")
+                #endif
+                Self.becameActive?()
+            }
+        }
         if Self.launchedAsLoginItem {
             isSettlingLoginLaunch = true
             Self.setPolicy(.accessory)

@@ -91,36 +91,14 @@ enum DS {
     /// A category's colour: the twelve-hue palette, matched in
     /// intensity (OKLCH L .64–.78, C .14) and kept clear of the orange accent.
     static func category(_ hue: CategoryHue) -> Color {
-        switch hue {
-        case .rose: Color(hex: 0xF58397)
-        case .magenta: Color(hex: 0xC86EB0)
-        case .violet: Color(hex: 0xA793F4)
-        case .blue: Color(hex: 0x5C8AE1)
-        case .sky: Color(hex: 0x37BFFA)
-        case .teal: Color(hex: 0x179FA5)
-        case .mint: Color(hex: 0x28CDA7)
-        case .green: Color(hex: 0x46A359)
-        case .lime: Color(hex: 0xA5C65B)
-        case .olive: Color(hex: 0xB09803)
-        case .slate: Color(hex: 0x8EA1B4)
-        case .gray: Color(hex: 0x7A7A80)
-        }
+        Color(hex: hue.hex)
     }
 
     /// The "Letter" icon's colours: category hues and white. `amber` (stored as such)
     /// now draws magenta, so nothing here sits near the accent.
     static func letterColor(_ color: LetterColor) -> Color {
-        switch color {
-        case .blue: category(CategoryHue.blue)
-        case .green: category(CategoryHue.green)
-        case .teal: category(CategoryHue.teal)
-        case .rose: category(CategoryHue.rose)
-        case .violet: category(CategoryHue.violet)
-        case .amber: category(CategoryHue.magenta)
-        case .gray: category(CategoryHue.gray)
         // White stays white in both themes: letter colours don't follow the theme.
-        case .white: Color(hex: 0xF2F2F0)
-        }
+        color.hue.map { category($0) } ?? Color(hex: 0xF2F2F0)
     }
 
     // MARK: - Radius, size

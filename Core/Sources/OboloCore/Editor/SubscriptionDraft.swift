@@ -299,6 +299,27 @@ public struct SubscriptionDraft: Equatable, Sendable {
         }
     }
 
+    /// Where a new price change goes: the plan's first payment after the latest date on file,
+    /// on the plan's own schedule from its first payment. A week on for a weekly plan, and a
+    /// month-end plan keeps its month ends: 31 Jan, then 28 Feb, then 31 Mar.
+    public func nextPriceChangeDay(calendar: Calendar) -> BillingDay {
+        let last = (priceChanges.map(\.date).max() ?? anchorDate).startOfDay(in: calendar)
+        let after = calendar.date(byAdding: .day, value: 1, to: last) ?? last
+        let date = RenewalSchedule.nextPayment(
+            anchor: anchorDate.startOfDay(in: calendar), cycle: cycle, today: after, calendar: calendar
+        )
+        return BillingDay(date, calendar: calendar)
+    }
+
+    /// A new change on the next payment after the latest date on file, so that it lands on a
+    /// payment rather than on today. Its id.
+    @discardableResult
+    public mutating func addPriceChange(calendar: Calendar) -> UUID {
+        let row = PriceChangeRow(date: nextPriceChangeDay(calendar: calendar), priceText: "", currency: currency)
+        priceChanges.append(row)
+        return row.id
+    }
+
     /// A bare "netflix.com" becomes `https://netflix.com`; anything unparseable
     /// becomes `nil` rather than a broken link.
     private static func parseURL(_ text: String) -> URL? {

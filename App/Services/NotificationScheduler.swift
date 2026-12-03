@@ -18,7 +18,7 @@ import OboloCore
 final class NotificationScheduler: SchedulerHook {
 
     /// Every identifier this app owns starts with this.
-    static let identifierPrefix = "obolo."
+    static let identifierPrefix = ReminderWords.identifierPrefix
 
     /// Lets Settings notice permission changes made outside Obolo.
     private(set) var wasAuthorized: Bool?
@@ -116,17 +116,24 @@ final class NotificationScheduler: SchedulerHook {
 
             var requests: [UNNotificationRequest] = []
             let lead = summary.reminderLeadDays(default: settings.defaultReminderLeadDays)
-            let body = body(for: summary)
+            // The amount this payment will be, which an announced rise may already have
+            // changed. A reminder that quotes last month's price is a reminder that gets the
+            // one thing it exists to say wrong.
+            let body = ReminderWords.body(
+                price: summary.nextCharge?.price ?? summary.price,
+                currency: summary.nextCharge?.currency ?? summary.currency,
+                isEstimate: summary.isEstimate, paymentMethod: summary.subscription.paymentMethod
+            )
 
             // The lead reminder. Skipped when the charge is today, because the
             // due-today notification below says the same thing better.
             if summary.daysUntil != 0,
                let leadDate = calendar.date(byAdding: .day, value: -lead, to: nextPayment),
-               let fire = time(settings.notificationTime, on: leadDate, calendar: calendar),
+               let fire = ReminderWords.time(settings.notificationTime, on: leadDate, calendar: calendar),
                fire > now {
                 requests.append(request(
                     identifier: identifier(summary.id, suffix: "lead"),
-                    title: leadTitle(name: summary.name, payment: nextPayment, lead: lead, calendar: calendar),
+                    title: ReminderWords.leadTitle(name: summary.name, payment: nextPayment, lead: lead, calendar: calendar),
                     body: body,
                     subscriptionID: summary.id,
                     fire: fire,
@@ -137,11 +144,11 @@ final class NotificationScheduler: SchedulerHook {
             // Due today, if the hour has not already gone by. A reminder posted at
             // 09:00 for a charge that lands today is the last useful moment to cancel.
             if summary.daysUntil == 0,
-               let fire = time(settings.notificationTime, on: nextPayment, calendar: calendar),
+               let fire = ReminderWords.time(settings.notificationTime, on: nextPayment, calendar: calendar),
                fire > now {
                 requests.append(request(
                     identifier: identifier(summary.id, suffix: "today"),
-                    title: "\(summary.name) renews today",
+                    title: ReminderWords.todayTitle(name: summary.name),
                     body: body,
                     subscriptionID: summary.id,
                     fire: fire,
@@ -155,31 +162,6 @@ final class NotificationScheduler: SchedulerHook {
 
     static func identifier(_ id: Subscription.ID, suffix: String) -> String {
         "\(identifierPrefix)\(id.uuidString).\(suffix)"
-    }
-
-    // MARK: Copy
-
-    /// Use a weekday for renewals within a week (for example, “Netflix renews Sunday”).
-    /// Longer leads use a date to distinguish between successive Sundays.
-    private static func leadTitle(name: String, payment: Date, lead: Int, calendar: Calendar) -> String {
-        if lead < 7 {
-            return "\(name) renews \(DateFormatting.weekday(payment, calendar: calendar))"
-        }
-        return "\(name) renews on \(DateFormatting.absolute(payment, today: payment, calendar: calendar))"
-    }
-
-    /// "€14.99 · Direct debit", or just the amount when there is no method recorded.
-    private static func body(for summary: SubscriptionSummary) -> String {
-        // The amount this payment will be, which an announced rise may already have
-        // changed. A reminder that quotes last month's price is a reminder that gets the
-        // one thing it exists to say wrong.
-        let amount = MoneyFormatting.amount(
-            summary.nextCharge?.price ?? summary.price,
-            currency: summary.nextCharge?.currency ?? summary.currency,
-            estimate: summary.isEstimate
-        )
-        let method = summary.subscription.paymentMethod.trimmingCharacters(in: .whitespacesAndNewlines)
-        return method.isEmpty ? amount : "\(amount) · \(method)"
     }
 
     // MARK: Requests
@@ -206,16 +188,6 @@ final class NotificationScheduler: SchedulerHook {
             // Never repeating: the next occurrence is scheduled by the next
             // `reschedule`, which the day-change timer guarantees happens.
             trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-        )
-    }
-
-    /// `time` (hour and minute only) applied to `day`.
-    private static func time(_ time: DateComponents, on day: Date, calendar: Calendar) -> Date? {
-        calendar.date(
-            bySettingHour: time.hour ?? 9,
-            minute: time.minute ?? 0,
-            second: 0,
-            of: day
         )
     }
 }

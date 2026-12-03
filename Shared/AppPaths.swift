@@ -14,6 +14,9 @@ enum AppPaths {
     static let appGroupIdentifier = "group.studio.anguria.obolo"
     #if OBOLO_MAIL_PREVIEW
     static let directoryName = "Obolo Mail Preview"
+    #elseif OBOLO_SYNC_VALIDATION && OBOLO_VALIDATION_5B
+    // A zone of its own has a library, a token and backups of its own.
+    static let directoryName = "Obolo Sync Validation 5b"
     #elseif OBOLO_SYNC_VALIDATION
     // The Mac validation build uses the registered App Group, with its own
     // library, sync token, backups and logos for the validation zone.

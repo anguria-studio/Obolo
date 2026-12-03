@@ -19,7 +19,7 @@ import OboloCore
 /// to happen.
 @MainActor
 @Observable
-final class LogoStore {
+final class LogoStore: SyncedLogoStore {
 
     /// One per process. `IconInitial` draws in a dozen places and has no model to reach
     /// through, and there is only ever one icons folder anyway.
@@ -27,11 +27,11 @@ final class LogoStore {
 
     /// The largest side a stored logo is kept at, in pixels. 256 covers the Detail's
     /// 52-point icon at 2× (104 pixels; a Mac has no 3× display) with room to spare.
-    nonisolated static let maximumDimension: CGFloat = 256
+    nonisolated static let maximumDimension = CGFloat(LogoRules.maximumDimension)
 
     /// Below this an "icon" is a tracking pixel, a spacer GIF, or a 16-pixel favicon
     /// that would be a smear in an All row.
-    nonisolated static let minimumDimension = 24
+    nonisolated static let minimumDimension = LogoRules.minimumDimension
 
     private(set) var directory: URL
 

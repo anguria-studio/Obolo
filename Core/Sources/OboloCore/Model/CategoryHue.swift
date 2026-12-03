@@ -34,6 +34,26 @@ public enum CategoryHue: String, Codable, Hashable, Sendable, CaseIterable {
         }
     }
 
+    /// The hue's sRGB value as 0xRRGGBB: the design's twelve-hue palette, matched in
+    /// intensity (OKLCH L .64–.78, C .14) and kept clear of the orange accent. The same
+    /// in both themes. The Mac's `DS.category` and the iPhone's palette both read it.
+    public var hex: UInt32 {
+        switch self {
+        case .rose: 0xF58397
+        case .magenta: 0xC86EB0
+        case .violet: 0xA793F4
+        case .blue: 0x5C8AE1
+        case .sky: 0x37BFFA
+        case .teal: 0x179FA5
+        case .mint: 0x28CDA7
+        case .green: 0x46A359
+        case .lime: 0xA5C65B
+        case .olive: 0xB09803
+        case .slate: 0x8EA1B4
+        case .gray: 0x7A7A80
+        }
+    }
+
     /// The hues a new category cycles through when nobody picked one; grey and slate
     /// are left for the categories that mean "everything else".
     public static let roundRobin: [CategoryHue] = [

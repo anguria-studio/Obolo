@@ -1,0 +1,128 @@
+import CoreGraphics
+import Foundation
+import Testing
+
+@Suite("Ring taps")
+struct RingHitTests {
+    /// The sample library's monthly amounts, in rail order, and their categories.
+    static let amounts: [Double] = [2.99, 1.67, 3.9, 3.33, 8.25, 1.02, 0.85, 7.99, 7.99, 14.99, 2.83, 0.74, 104.8, 21.96]
+    static let clusters: [Int] = [5, 5, 4, 4, 3, 3, 3, 2, 2, 1, 1, 1, 0, 0]
+
+    private func model(_ amounts: [Double], _ clusters: [Int], grown: Int? = nil) -> (hit: RingHitModel, items: [RingGeometry.Run], arcs: [RingGeometry.Run]) {
+        let (items, arcs) = RingGeometry.layout(amounts: amounts, categories: clusters)
+        return (RingHitModel(items: items, arcs: arcs, grown: grown), items, arcs)
+    }
+
+    /// `degrees` clockwise from twelve.
+    private func point(_ degrees: Double, _ radius: CGFloat) -> CGPoint {
+        let angle = degrees * .pi / 180
+        return CGPoint(
+            x: RingGeometry.centre.x + radius * sin(angle),
+            y: RingGeometry.centre.y - radius * cos(angle)
+        )
+    }
+
+    private func middle(_ run: RingGeometry.Run) -> Double { (run.start + run.end) / 2 }
+
+    /// What the circle at `radius` picks, every quarter of a degree.
+    private func round(_ model: RingHitModel, _ radius: CGFloat) -> [RingHit?] {
+        stride(from: 0.125, to: 360, by: 0.25).map { model.hit(point($0, radius)) }
+    }
+
+    @Test("Inside 76 is nothing, 76 to 100 arcs, 100 to the edge segments")
+    func bands() {
+        let (hit, items, arcs) = model(Self.amounts, Self.clusters)
+        let angle = middle(items[1])
+        let category = RingHit.category(items[1].category)
+        #expect(hit.hit(RingGeometry.centre) == nil)
+        #expect(hit.hit(point(angle, 75.9)) == nil)
+        for radius in [76.1, 88, 93, 99.9] as [CGFloat] { #expect(hit.hit(point(angle, radius)) == category) }
+        for radius in [100.1, 104, 120, 137.9] as [CGFloat] { #expect(hit.hit(point(angle, radius)) == .item(1)) }
+        #expect(hit.hit(point(angle, 138.1)) == nil)
+        // Grown, it reaches further; its neighbours do not.
+        let grown = RingHitModel(items: items, arcs: arcs, grown: 1)
+        #expect(grown.hit(point(angle, 147.9)) == .item(1))
+        #expect(grown.hit(point(angle, 148.1)) == nil)
+        #expect(grown.hit(point(middle(items[0]), 140)) == nil)
+    }
+
+    @Test("Every segment and every arc answers in its drawn middle, and no angle is dead")
+    func middles() {
+        for (amounts, clusters) in Self.libraries {
+            let (hit, items, arcs) = model(amounts, clusters)
+            for (index, item) in items.enumerated() { #expect(hit.hit(point(middle(item), 120)) == .item(index)) }
+            for arc in arcs {
+                for radius in [77, 93, 99] as [CGFloat] {
+                    #expect(hit.hit(point(middle(arc), radius)) == .category(arc.category))
+                }
+            }
+            for radius in [80, 93, 110] as [CGFloat] { #expect(!round(hit, radius).contains(nil)) }
+            #expect(abs(hit.shares.reduce(0) { $0 + $1.end - $1.start } - 360) < 0.001)
+        }
+    }
+
+    @Test("Arcs wide enough keep their boundaries; a gap goes to its nearer side")
+    func boundaries() {
+        let (hit, _, arcs) = model([100, 120, 140], [0, 1, 2])
+        for index in arcs.indices {
+            let next = (index + 1) % arcs.count
+            let edge = arcs[index].end + RingGeometry.categoryGap / 2
+            #expect(hit.hit(point(edge - 0.2, 93)) == .category(arcs[index].category))
+            #expect(hit.hit(point(edge + 0.2, 93)) == .category(arcs[next].category))
+        }
+    }
+
+    @Test("Thin arcs borrow up to 16 degrees, from wider neighbours only")
+    func thin() {
+        // A 3 degree arc between two wide ones, and across twelve o'clock.
+        for clusters in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+            let amounts = clusters.map { $0 == 1 ? 3.0 : 178 }
+            let (hit, _, _) = model(amounts, Array(clusters.indices))
+            for (index, share) in hit.shares.sorted(by: { $0.category < $1.category }).enumerated() {
+                let wide = share.end - share.start
+                if clusters[index] == 1 { #expect(abs(wide - 16) < 0.3) } else { #expect(wide > 160) }
+            }
+        }
+        for (amounts, clusters) in Self.libraries {
+            let (hit, _, arcs) = model(amounts, clusters)
+            for arc in arcs {
+                let share = hit.shares.first { $0.category == arc.category }
+                #expect((share.map { $0.end - $0.start } ?? 0) >= min(Double(RingHitModel.wantedArc), arc.sweep) - 0.001)
+            }
+        }
+    }
+
+    @Test("One category is the whole circle, and none is nothing")
+    func one() {
+        let (hit, _, _) = model([4, 5], [0, 0])
+        #expect(round(hit, 93).allSatisfy { $0 == .category(0) })
+        let (single, _, _) = model([9], [0])
+        #expect(round(single, 93).allSatisfy { $0 == .category(0) } && round(single, 120).allSatisfy { $0 == .item(0) })
+        let (none, _, _) = model([], [])
+        #expect(round(none, 93).allSatisfy { $0 == nil } && round(none, 120).allSatisfy { $0 == nil })
+        let (free, _, _) = model([0, 0], [0, 1])
+        #expect(round(free, 120).allSatisfy { $0 == nil })
+    }
+
+    @Test("The sample library's arcs")
+    func sample() {
+        let (hit, _, arcs) = model(Self.amounts, Self.clusters)
+        let drawn = arcs.map { String(format: "%.1f", $0.sweep) }
+        let touch = arcs.map { arc in
+            hit.shares.first { $0.category == arc.category }.map { String(format: "%.1f", $0.end - $0.start) } ?? ""
+        }
+        #expect(drawn == ["9.0", "14.0", "22.3", "31.0", "37.7", "245.9"])
+        #expect(touch == ["16.0", "16.0", "16.8", "31.0", "37.7", "242.4"])
+    }
+
+    /// 1, 2, 6 and 12 categories; even, and with most of them thin.
+    static let libraries: [([Double], [Int])] = [
+        ([10], [0]),
+        ([50, 1], [0, 1]),
+        (amounts, clusters),
+        ([300, 4, 3, 2, 1, 1], [0, 1, 2, 3, 4, 5]),
+        (Array(repeating: 10, count: 12), Array(0..<12)),
+        ([400] + Array(repeating: 2, count: 11), Array(0..<12)),
+        ([60, 30, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1], [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11]),
+    ]
+}

@@ -763,26 +763,14 @@ struct SubscriptionForm: View {
         }
     }
 
-    /// A new change one billing cycle after the latest date on file, so it lands on a
-    /// payment rather than on today.
+    /// A new change on the next payment after the latest date on file (the draft's rule, the
+    /// phone's too), so it lands on a payment rather than on today.
     private func addPriceChange(opensPicker: Bool = false) {
-        let lastDay = draft.priceChanges.map(\.date).max() ?? draft.anchorDate
-        let last = lastDay.startOfDay(in: model.calendar)
-        let date: Date
-        if draft.cycle == .everyFourWeeks {
-            date = RenewalSchedule.occurrence(index: 1, anchor: last, cycle: draft.cycle, calendar: model.calendar)
-        } else {
-            let months = max(1, draft.cycle.months ?? 1)
-            date = model.calendar.date(byAdding: .month, value: months, to: last) ?? last
-        }
-        let row = SubscriptionDraft.PriceChangeRow(
-            date: BillingDay(date, calendar: model.calendar), priceText: "", currency: draft.currency
-        )
-        draft.priceChanges.append(row)
+        let id = draft.addPriceChange(calendar: model.calendar)
         if opensPicker {
-            autoOpenChange = row.id
+            autoOpenChange = id
         } else {
-            Task { @MainActor in focus = .change(row.id) }
+            Task { @MainActor in focus = .change(id) }
         }
     }
 

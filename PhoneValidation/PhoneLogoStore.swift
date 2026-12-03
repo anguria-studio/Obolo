@@ -3,7 +3,7 @@ import ImageIO
 
 /// Stores received PNG logos in the validation app's own sandbox.
 @MainActor
-struct LogoStore {
+struct LogoStore: SyncedLogoStore {
     let directory: URL
 
     nonisolated static func filename(for subscriptionID: UUID) -> String {
@@ -16,7 +16,8 @@ struct LogoStore {
         var errorDescription: String? { "Obolo cannot read the synced logo." }
     }
 
-    func storeArrived(imageData: Data, for subscriptionID: UUID) throws {
+    @discardableResult
+    func storeArrived(imageData: Data, for subscriptionID: UUID) throws -> Bool {
         guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -26,9 +27,10 @@ struct LogoStore {
             throw StoreError.invalidPNG
         }
         let url = directory.appending(path: Self.filename(for: subscriptionID), directoryHint: .notDirectory)
-        if (try? Data(contentsOf: url)) == imageData { return }
+        if (try? Data(contentsOf: url)) == imageData { return false }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try imageData.write(to: url, options: .atomic)
+        return true
     }
 
     func delete(filename: String) {

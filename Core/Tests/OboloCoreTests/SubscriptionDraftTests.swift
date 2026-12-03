@@ -463,4 +463,23 @@ struct SubscriptionDraftTests {
         subscription.reminderLeadDays = lead
         #expect(try roundTrip(subscription).reminderLeadDays == lead)
     }
+
+    @Test("A new price change lands on the next payment: a week on for weekly, month ends kept")
+    func nextPriceChange() {
+        var weekly = SubscriptionDraft(chatGPT(), isNew: false, calendar: calendar)
+        weekly.priceChanges = []
+        weekly.anchorDate = BillingDay(day(2026, 3, 2), calendar: calendar)
+        weekly.cycle = .weekly
+        weekly.addPriceChange(calendar: calendar)
+        weekly.addPriceChange(calendar: calendar)
+        #expect(weekly.priceChanges.map { $0.date.startOfDay(in: calendar) } == [day(2026, 3, 9), day(2026, 3, 16)])
+
+        var monthEnd = weekly
+        monthEnd.priceChanges = []
+        monthEnd.anchorDate = BillingDay(day(2026, 1, 31), calendar: calendar)
+        monthEnd.cycle = .monthly
+        monthEnd.addPriceChange(calendar: calendar)
+        monthEnd.addPriceChange(calendar: calendar)
+        #expect(monthEnd.priceChanges.map { $0.date.startOfDay(in: calendar) } == [day(2026, 2, 28), day(2026, 3, 31)])
+    }
 }

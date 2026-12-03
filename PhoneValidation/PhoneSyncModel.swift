@@ -21,7 +21,8 @@ final class PhoneSyncModel {
     private let deviceStore: DeviceStateStore
     @ObservationIgnored private lazy var service: any CloudSyncService = injectedService ?? CloudKitSyncService(
         stateStore: CloudSyncStateStore(url: rootDirectory.appending(path: "cloud-sync.json")),
-        iconsDirectory: rootDirectory.appending(path: "Icons", directoryHint: .isDirectory)
+        iconsDirectory: rootDirectory.appending(path: "Icons", directoryHint: .isDirectory),
+        logos: LogoStore(directory: rootDirectory.appending(path: "Icons", directoryHint: .isDirectory))
     )
     private let injectedService: (any CloudSyncService)?
 
@@ -123,6 +124,11 @@ final class PhoneSyncModel {
         await start?.value
     }
 
+    func appBecameActive() {
+        guard isSyncEnabled, sessionID != nil, !status.requiresAccountApproval else { return }
+        Task { await service.fetchLatest() }
+    }
+
     func approveAccount() async {
         let approval = await storeQueue.enqueue { [self] in
             guard let sessionID, status.requiresAccountApproval else {
@@ -154,12 +160,12 @@ final class PhoneSyncModel {
         await approval?.value
     }
 
-    func resolveConflict(_ id: SyncRecordID, choice: SyncConflictChoice) async {
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice? = nil) async {
         let resolution = await storeQueue.enqueue { [self] in
-            guard let sessionID, status.conflicts.contains(where: { $0.recordID == id }) else {
+            guard let sessionID, status.conflicts.contains(reviewed) else {
                 return nil as Task<Void, Never>?
             }
-            return send(in: sessionID) { await $0.resolveConflict(id, choice: choice) }
+            return send(in: sessionID) { _ = await $0.resolveConflict(reviewed, choice: choice, keeping: keeping) }
         }.value
         await resolution?.value
     }

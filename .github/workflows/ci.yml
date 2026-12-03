@@ -26,12 +26,8 @@ jobs:
         run: swift test --package-path Core
 
       - name: Test the backup comparison command
-        run: swift test --package-path Tools/CompareBackups
-
-      - name: Build Core for the iOS simulator
         if: matrix.os == 'macos-26'
-        working-directory: Core
-        run: xcodebuild -scheme OboloCore -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+        run: swift test --package-path Tools/CompareBackups
 
       - name: Generate the Mac project
         run: |
@@ -41,15 +37,58 @@ jobs:
       - name: Test the Mac app
         run: xcodebuild -project Obolo.xcodeproj -scheme Obolo -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
+  # The iPhone steps, beside the Mac ones rather than after them.
+  iphone:
+    name: iPhone
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build Core for the iOS simulator
+        working-directory: Core
+        run: xcodebuild -scheme OboloCore -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the iPhone project
+        run: xcodegen generate --spec project-iphone.yml
+
+      - name: Build the Release iPhone app
+        run: |
+          xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/phone" CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone -configuration Release \
+            -destination 'generic/platform=iOS' -showBuildSettings -json |
+            jq -e 'first(.[] | select(.target == "OboloiPhone") | .buildSettings) |
+              (.SWIFT_ACTIVE_COMPILATION_CONDITIONS | split(" ") | index("OBOLO_PHONE_DEV") == null)
+              and ((.CODE_SIGN_ENTITLEMENTS // "") == "")'
+          plutil -lint "$RUNNER_TEMP/phone/Build/Products/Release-iphoneos/Obolo.app/PrivacyInfo.xcprivacy"
+
+      - name: Test the iPhone app on a simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -er '
+            [.devices | to_entries[] | select(.key | contains(".iOS-"))
+              | (.key | split(".iOS-")[1] | split("-") | map(tonumber)) as $version
+              | select($version[0] >= 26) | .value[] | select(.name | startswith("iPhone"))
+              | {version: $version, udid}] | sort_by(.version) | last.udid')
+          xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneUITests \
+            -destination "id=$device" -parallel-testing-enabled NO -testLanguage en -testRegion GB \
+            -only-testing:OboloiPhoneUITests/CalendarUITests/testOpeningDetailAndComingBack \
+            -only-testing:OboloiPhoneUITests/SettingsUITests/testOpeningClosingAndTheBaseCurrency test
+
+      - name: Test the iPhone library
+        run: |
+          xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneTests \
+            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+
       - name: Build the iPhone validation app
-        if: matrix.os == 'macos-26'
         run: |
           xcodegen generate --spec project-phone-validation.yml
           xcodebuild -project OboloPhoneValidation.xcodeproj -scheme OboloPhoneValidation \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 
       - name: Test the iPhone validation model
-        if: matrix.os == 'macos-26'
         run: |
           xcodebuild -project OboloPhoneValidation.xcodeproj -scheme OboloPhoneValidationTests \
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test

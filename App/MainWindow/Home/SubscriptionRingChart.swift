@@ -37,30 +37,18 @@ struct SubscriptionRingChart: View {
     }
 
     /// Subscriptions in ring order: categories biggest first, each category's
-    /// subscriptions biggest first.
+    /// subscriptions biggest first (`Ledger.homeBreakdown`).
     private var items: [Item] {
-        let categoryRank = Dictionary(
-            ledger.categoryTotals.sorted { $0.monthly > $1.monthly }.enumerated().map { ($1.category.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        return ledger.summaries
-            .compactMap { summary -> Item? in
-                guard summary.countsInTotals, let monthly = summary.monthlyInBase, monthly > 0 else { return nil }
-                return Item(
-                    id: summary.id,
-                    name: summary.name,
-                    categoryID: summary.category.id,
-                    color: DS.category(summary.category.tint),
-                    monthly: monthly,
-                    share: Normalizer.share(monthly, of: ledger.monthlyTotal)
-                )
-            }
-            .sorted {
-                let left = categoryRank[$0.categoryID] ?? .max, right = categoryRank[$1.categoryID] ?? .max
-                if left != right { return left < right }
-                if $0.monthly != $1.monthly { return $0.monthly > $1.monthly }
-                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-            }
+        ledger.homeBreakdown.items.map {
+            Item(
+                id: $0.id,
+                name: $0.name,
+                categoryID: $0.category.id,
+                color: DS.category($0.category.tint),
+                monthly: $0.monthly,
+                share: $0.share
+            )
+        }
     }
 
     var body: some View {

@@ -1,0 +1,229 @@
+import XCTest
+
+/// The detail sheet: opening, closing, its payments, and editing from it. Fixtures only.
+@MainActor
+final class DetailUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ fixture: String = "mixed", _ arguments: [String] = []) -> XCUIApplication {
+        let app = TestDay.launch(["-tab", "all", "-fixture", fixture, "-allSorting", "name"] + arguments)
+        XCTAssertTrue(app.scrollViews["subscriptions-list"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    private func open(_ app: XCUIApplication, _ name: String) {
+        let card = app.revealSubscription(name)
+        XCTAssertTrue(card.waitForHittable())
+        card.tap()
+        XCTAssertTrue(app.staticTexts["detail-name"].waitForLabel(name))
+    }
+
+    /// The list of cancelled ones, or All.
+    private func show(_ app: XCUIApplication, cancelled: Bool) {
+        let back = app.buttons["all-back"]
+        if cancelled, !back.exists {
+            app.buttons["all-sort"].tap()
+            XCTAssertTrue(app.buttons["panel-Cancelled"].waitForExistence(timeout: 2))
+            app.buttons["panel-Cancelled"].tap()
+            XCTAssertTrue(back.waitForExistence(timeout: 3))
+        } else if !cancelled, back.exists {
+            back.tap()
+            XCTAssertTrue(back.waitForNonExistence(timeout: 3))
+        }
+    }
+
+    private func expectClosed(_ app: XCUIApplication) {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.staticTexts["detail-name"])
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 4), .completed)
+    }
+
+    func testOpensAndCloses() {
+        let app = launch()
+        open(app, "Dollar plan")
+        let readout = app.descendants(matching: .any)["detail-readout"]
+        XCTAssertTrue(readout.label.hasPrefix("AI tools, \(testNumber(121.71, fractionDigits: 2, in: app))"), readout.label)
+        XCTAssertTrue(readout.label.hasSuffix("/ yr"), readout.label)
+        // The facts, and the next payment as one element.
+        XCTAssertTrue((app.descendants(matching: .any)["A year"].firstMatch.value as? String)?.contains("€") == true)
+        XCTAssertTrue(app.descendants(matching: .any)["Total spent"].exists && app.descendants(matching: .any)["Since"].exists)
+        let next = app.descendants(matching: .any)["detail-next"].firstMatch
+        XCTAssertTrue(next.label.hasPrefix("Next payment, "), next.label)
+        // Once, on the right.
+        XCTAssertEqual(next.frame.maxX, app.frame.width - 20, accuracy: 2)
+        app.buttons["detail-close"].tap()
+        expectClosed(app)
+        // Swiped down.
+        open(app, "Dollar plan")
+        app.dismissSheet(from: app.staticTexts["detail-name"])
+        expectClosed(app)
+    }
+
+    func testEveryKindOpens() {
+        let app = launch()
+        for name in ["Access left", "Cancelled", "Domain", "Estimate", "Large yearly", "No date", "No rate at all", "Old monthly", "Quarterly", "Trial", "Weekly box"] {
+            let inactive = ["Access left", "Cancelled"].contains(name)
+            show(app, cancelled: inactive)
+            open(app, name)
+            XCTAssertEqual(app.descendants(matching: .any)["detail-history"].exists, name != "No date")
+            XCTAssertEqual(app.buttons["Account page"].exists, name == "Old monthly")
+            XCTAssertEqual(app.descendants(matching: .any)["detail-reminder"].exists, !inactive)
+            XCTAssertEqual(app.descendants(matching: .any)["detail-next"].exists, !["Cancelled", "No date"].contains(name), name)
+            let isMonthly = !["Cancelled", "Domain", "Large yearly", "Quarterly", "Weekly box"].contains(name)
+            XCTAssertTrue(app.descendants(matching: .any)[isMonthly ? "A year" : "A month"].exists, name)
+            app.buttons["detail-close"].tap()
+            expectClosed(app)
+        }
+    }
+
+    func testAPaymentLightsAndGoesOut() {
+        let app = launch()
+        open(app, "Large yearly")
+        let history = app.descendants(matching: .any)["detail-history"]
+        XCTAssertTrue(history.waitForHittable())
+        // The strip's blocks run down from the left: the one at the left end is paid.
+        let scan = stride(from: 0.2, to: 0.8, by: 0.03).map { CGVector(dx: $0, dy: 0.35) }
+        var hit: XCUICoordinate?
+        for offset in scan {
+            let point = history.coordinate(withNormalizedOffset: offset)
+            point.tap()
+            if app.staticTexts["detail-payment"].waitForExistence(timeout: 0.6) { hit = point; break }
+        }
+        guard let hit else { return XCTFail("No payment lit") }
+        XCTAssertTrue(app.staticTexts["detail-payment"].label.hasSuffix("paid"), app.staticTexts["detail-payment"].label)
+        // It takes the whole row, and gives it back.
+        XCTAssertFalse(app.descendants(matching: .any)["detail-next"].exists)
+        XCTAssertEqual(history.value as? String, app.staticTexts["detail-payment"].label)
+        // The same one again, then elsewhere.
+        hit.tap()
+        XCTAssertFalse(app.staticTexts["detail-payment"].waitForExistence(timeout: 0.6))
+        hit.tap()
+        XCTAssertTrue(app.staticTexts["detail-payment"].waitForExistence(timeout: 1))
+        app.descendants(matching: .any)["detail-readout"].tap()
+        XCTAssertFalse(app.staticTexts["detail-payment"].waitForExistence(timeout: 0.6))
+        XCTAssertTrue(app.descendants(matching: .any)["detail-next"].exists)
+    }
+
+    func testEditingReturnsToDetailWithTheNewValues() {
+        let app = launch()
+        open(app, "Dollar plan")
+        app.buttons["detail-edit"].tap()
+        XCTAssertTrue(app.staticTexts["form-title"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts["form-title"].label, "Edit")
+        let name = app.textFields["form-name"]
+        name.tap()
+        name.typeText(" 2")
+        app.buttons["form-save"].tap()
+        let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Dollar plan 2'"), object: app.staticTexts["detail-name"])
+        XCTAssertEqual(XCTWaiter().wait(for: [renamed], timeout: 5), .completed)
+        app.buttons["detail-close"].tap()
+        expectClosed(app)
+        XCTAssertTrue(app.buttons["Dollar plan 2"].exists)
+    }
+
+    // MARK: ···
+
+    private func more(_ app: XCUIApplication, _ row: String) {
+        app.buttons["detail-more"].tap()
+        let action = app.buttons["panel-\(row)"]
+        XCTAssertTrue(action.waitForHittable())
+        action.tap()
+        XCTAssertTrue(action.waitForNonExistence(timeout: 3))
+    }
+
+    func testDuplicate() {
+        let app = launch()
+        open(app, "Dollar plan")
+        more(app, "Duplicate")
+        XCTAssertTrue(app.textFields["form-name"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["form-name"].value as? String, "Dollar plan copy")
+        // Nothing is written until it is added.
+        app.buttons["form-close"].tap()
+        XCTAssertTrue(app.textFields["form-name"].waitForNonExistence(timeout: 3))
+        more(app, "Duplicate")
+        XCTAssertTrue(app.buttons["form-save"].waitForHittable())
+        app.buttons["form-save"].tap()
+        XCTAssertTrue(app.textFields["form-name"].waitForNonExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts["detail-name"].label, "Dollar plan")
+        app.buttons["detail-close"].tap()
+        expectClosed(app)
+        XCTAssertTrue(app.buttons["Dollar plan copy"].waitForExistence(timeout: 2))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Dollar plan'")).count, 2)
+    }
+
+    func testCancelAndReactivate() {
+        let app = launch()
+        open(app, "Dollar plan")
+        more(app, "Mark as cancelled…")
+        XCTAssertTrue(app.buttons["cancel-confirm"].waitForExistence(timeout: 2))
+        app.buttons["Keep"].tap()
+        XCTAssertTrue(app.buttons["cancel-confirm"].waitForNonExistence(timeout: 3))
+        let readout = app.descendants(matching: .any)["detail-readout"]
+        XCTAssertFalse(readout.label.contains("Cancelled"))
+        more(app, "Mark as cancelled…")
+        // The wheels are always open here.
+        XCTAssertEqual(app.pickerWheels.count, 3)
+        app.pickerWheels.matching(NSPredicate(format: "value BEGINSWITH %@", "\(TestDay.year)")).firstMatch
+            .adjust(toPickerWheelValue: "\(TestDay.year + 1)")
+        app.buttons["cancel-confirm"].tap()
+        let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Cancelled · ends'"), object: readout)
+        XCTAssertEqual(XCTWaiter().wait(for: [cancelled], timeout: 4), .completed, readout.label)
+        app.buttons["detail-close"].tap()
+        expectClosed(app)
+        XCTAssertFalse(app.buttons["Dollar plan"].exists)
+        show(app, cancelled: true)
+        open(app, "Dollar plan")
+        more(app, "Reactivate")
+        XCTAssertTrue(app.buttons["form-save"].waitForExistence(timeout: 3))
+        app.buttons["form-save"].tap()
+        let back = XCTNSPredicateExpectation(predicate: NSPredicate(format: "NOT (label CONTAINS 'Cancelled')"), object: readout)
+        XCTAssertEqual(XCTWaiter().wait(for: [back], timeout: 4), .completed)
+    }
+
+    func testDelete() {
+        let app = launch()
+        open(app, "Dollar plan")
+        more(app, "Delete…")
+        let alert = app.alerts["Delete Dollar plan?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 2))
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'can’t be undone'")).firstMatch.exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["detail-name"].exists)
+        more(app, "Delete…")
+        alert.buttons["Delete"].tap()
+        // The sheet goes with it.
+        expectClosed(app)
+        XCTAssertFalse(app.buttons["Dollar plan"].exists)
+    }
+
+    /// Deleting and cancelling from Detail while something is picked on Home.
+    func testHomesPickOutlivesChangesFromDetail() {
+        let app = TestDay.launch(["-fixture", "many", "-allSorting", "name"])
+        XCTAssertTrue(app.descendants(matching: .any)["home-readout"].waitForExistence(timeout: 10))
+        let rail = app.descendants(matching: .any)["home-rail"]
+        XCTAssertTrue(rail.waitForExistence(timeout: 3))
+        let selected = NSPredicate(format: "value BEGINSWITH %@", "AI tools 2, ")
+        // The last tick of all.
+        let angle = 345 * Double.pi / 180
+        app.chartPoint(x: 201 + 120 * sin(angle), y: 186 - 120 * cos(angle)).tap()
+        XCTAssertTrue(rail.waitUntil(selected))
+        app.tabBars.buttons["All"].firstMatch.tap()
+        open(app, "Cloud storage 1")
+        more(app, "Delete…")
+        app.alerts.firstMatch.buttons["Delete"].tap()
+        expectClosed(app)
+        app.tabBars.buttons["Home"].firstMatch.tap()
+        XCTAssertTrue(rail.waitUntil(selected), rail.value as? String ?? "")
+        app.tabBars.buttons["All"].firstMatch.tap()
+        open(app, "AI tools 2")
+        more(app, "Mark as cancelled…")
+        app.buttons["cancel-confirm"].tap()
+        XCTAssertTrue(app.buttons["cancel-confirm"].waitForNonExistence(timeout: 3))
+        app.buttons["detail-close"].tap()
+        expectClosed(app)
+        app.tabBars.buttons["Home"].firstMatch.tap()
+        XCTAssertTrue(rail.waitForValue("17 subscriptions, none selected"))
+    }
+}

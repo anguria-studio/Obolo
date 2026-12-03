@@ -1,0 +1,195 @@
+# Generate with xcodegen generate --spec project-iphone.yml.
+name: OboloiPhone
+
+options:
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+
+packages:
+  OboloCore:
+    path: Core
+
+targetTemplates:
+  Phone:
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+      - sdk: CloudKit.framework
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_PHONE"
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_PHONE OBOLO_PHONE_DEV"
+
+targets:
+  OboloiPhone:
+    templates:
+      - Phone
+    type: application
+    platform: iOS
+    sources:
+      - path: iPhone
+      - path: Shared/HomeBuildLog.swift
+      - path: Shared/EmptySlabDrawing.swift
+      - path: Shared/MonthSlide.swift
+      - path: Shared/IsoScene.swift
+      - path: Shared/SubscriptionReminderSwitch.swift
+      - path: Shared/LogoFetcher.swift
+      - path: Shared/LogoRaster.swift
+      - path: Shared/RateService.swift
+      - path: Shared/AttentionIssue.swift
+      - path: Shared/CategoryRules.swift
+      - path: Shared/ImportSelection.swift
+      - path: Shared/BackupLibrary.swift
+      - path: Shared/ReminderWords.swift
+      - path: Shared/AppPaths.swift
+      - path: Shared/CloudSyncService.swift
+      - path: Shared/CloudKitSyncService.swift
+      - path: Shared/CloudKitRecordCodec.swift
+      - path: Shared/CloudSyncStateStore.swift
+      - path: Shared/CloudSyncTrace.swift
+      - path: App/Resources/AppIcon.icon
+        buildPhase: resources
+      - path: App/Resources/Fonts
+        buildPhase: resources
+    info:
+      path: build/iPhoneInfo.plist
+      properties:
+        CFBundleDisplayName: Obolo
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIAppFonts:
+          - Geist-Regular.ttf
+          - Geist-Medium.ttf
+          - GeistMono-Regular.ttf
+          - GeistMono-Medium.ttf
+        BGTaskSchedulerPermittedIdentifiers:
+          - studio.anguria.obolo.iphone.reminders
+        UIBackgroundModes:
+          - fetch
+          - remote-notification
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone
+        PRODUCT_NAME: Obolo
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: L2P2KC4C69
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Configuration/Phone.entitlements
+
+  OboloiPhoneTests:
+    templates:
+      - Phone
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: iPhone/PhoneLibrary.swift
+      - path: iPhone/Logos
+      - path: iPhone/Home/HomeGeometry.swift
+      - path: iPhone/Home/CubeHit.swift
+      - path: iPhone/Home/RingHit.swift
+      - path: iPhone/Home/HomeFigures.swift
+      - path: iPhone/Home/HomePlaces.swift
+      - path: iPhone/Home/HomeBuild.swift
+      - path: iPhone/Home/Onboarding.swift
+      - path: iPhone/All/AllModel.swift
+      - path: iPhone/All/AllHeaderSlide.swift
+      - path: iPhone/Calendar/CalendarModel.swift
+      - path: iPhone/Detail/DetailFigures.swift
+      - path: iPhone/Form/FormRules.swift
+      - path: iPhone/Settings/RatesModel.swift
+      - path: iPhone/Reminders/ReminderRoute.swift
+      - path: iPhone/Reminders/ReminderPlan.swift
+      - path: iPhone/Reminders/PhoneReminders.swift
+      - path: Shared/IsoScene.swift
+      - path: Shared/LogoFetcher.swift
+      - path: Shared/LogoRaster.swift
+      - path: Shared/RateService.swift
+      - path: Shared/AttentionIssue.swift
+      - path: Shared/CategoryRules.swift
+      - path: Shared/ImportSelection.swift
+      - path: Shared/BackupLibrary.swift
+      - path: Shared/ReminderWords.swift
+      - path: Shared/AppPaths.swift
+      - path: Shared/CloudSyncService.swift
+      - path: Shared/CloudKitSyncService.swift
+      - path: Shared/CloudKitRecordCodec.swift
+      - path: Shared/CloudSyncStateStore.swift
+      - path: Shared/CloudSyncTrace.swift
+      - path: iPhone/Sync
+      - path: iPhone/Home/MonthPickerModel.swift
+      - path: iPhone/PhoneClock.swift
+      - path: iPhone/PhoneTokens.swift
+      - path: iPhone/PhoneMoney.swift
+      - path: iPhone/PhoneTheme.swift
+      - path: Shared/HomeBuildLog.swift
+      - path: iPhoneTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+
+  OboloiPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: iPhoneUITests
+    dependencies:
+      - target: OboloiPhone
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: OboloiPhone
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: L2P2KC4C69
+
+schemes:
+  OboloiPhone:
+    build:
+      targets:
+        OboloiPhone: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  OboloiPhoneTests:
+    build:
+      targets:
+        OboloiPhoneTests: [test]
+    test:
+      config: Debug
+      targets:
+        - OboloiPhoneTests
+
+  OboloiPhoneUITests:
+    build:
+      targets:
+        OboloiPhone: all
+        OboloiPhoneUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - OboloiPhoneUITests

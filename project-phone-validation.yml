@@ -14,8 +14,11 @@ packages:
 targetTemplates:
   Validation:
     sources:
-      - App/Services/CloudSyncService.swift
-      - App/Services/CloudKitSyncService.swift
+      - Shared/CloudSyncService.swift
+      - Shared/CloudKitSyncService.swift
+      - Shared/CloudKitRecordCodec.swift
+      - Shared/CloudSyncStateStore.swift
+      - Shared/CloudSyncTrace.swift
     dependencies:
       - package: OboloCore
         product: OboloCore
@@ -24,7 +27,9 @@ targetTemplates:
       base:
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_SYNC_VALIDATION"
+        # The zone: OboloValidation5b. For OboloValidation38, build with OBOLO_VALIDATION_ZONE= (empty).
+        OBOLO_VALIDATION_ZONE: OBOLO_VALIDATION_5B
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_SYNC_VALIDATION $(OBOLO_VALIDATION_ZONE)"
 
 targets:
   OboloPhoneValidation:
@@ -68,8 +73,12 @@ targets:
       # Run model tests on the Mac without launching the app or using CloudKit.
       - path: PhoneValidation/PhoneSyncModel.swift
       - path: PhoneValidationTests
+      - path: Shared/SyncTestGuard.swift
       - path: App/Services/LogoStore.swift
       - path: App/Services/CalendarLogo.swift
+      - path: Shared/LogoRaster.swift
+      - path: Shared/LogoFetcher.swift
+      - path: App/Services/LogoJudge.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.syncvalidation.tests
