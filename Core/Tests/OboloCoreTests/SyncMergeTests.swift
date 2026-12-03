@@ -202,9 +202,9 @@ struct SyncMergeTests {
     @Test func changesToDifferentManualRatesBothSurvive() throws {
         let base = Self.document()
         var local = base
-        local.manualRates["USD"] = SyncedManualRate(value: 0.9, updatedAt: Fixed.today)
+        local.manualRates["USD"] = SyncedManualRate(value: 0.9, updatedAt: Fixed.today, base: "EUR")
         var remote = base
-        remote.manualRates["GBP"] = SyncedManualRate(value: 1.1, updatedAt: Fixed.today)
+        remote.manualRates["GBP"] = SyncedManualRate(value: 1.1, updatedAt: Fixed.today, base: "EUR")
 
         let result = try Self.merge(base: base, local: local, remote: remote)
 
@@ -273,11 +273,50 @@ struct SyncMergeTests {
 
     @Test("A rate from Obolo 1.0 has no currency, and is read in its own document's base")
     func rateWithoutBase() throws {
-        let ancestor = Self.document()
+        // Both written by Obolo 1.0, before version 2.
+        var ancestor = Self.document()
+        ancestor.schemaVersion = 1
         var remote = ancestor
         remote.manualRates["CHF"] = SyncedManualRate(value: 1, updatedAt: Fixed.today)
         let result = try Self.merge(base: ancestor, local: ancestor, remote: remote)
         #expect(result.document.manualRates["CHF"]?.base == "EUR")
+    }
+
+    @Test("A rate with no currency that changes after the move to version 2 came from an Obolo 1.0 queue: the user decides")
+    func offlineEditFromOldObolo() throws {
+        // The cloud library moved to USD, and to version 2.
+        var ancestor = Self.document()
+        ancestor.preferences.baseCurrency = "USD"
+        ancestor.schemaVersion = 2
+        ancestor.manualRates["CHF"] = SyncedManualRate(value: Fixed.money("1.25"), updatedAt: Fixed.today, base: "USD")
+        let local = ancestor
+        // An Obolo 1.0 sends the 1 CHF = 1 EUR it had queued, with no currency.
+        var remote = ancestor
+        let edited = SyncedManualRate(value: 1, updatedAt: Fixed.today.addingTimeInterval(60))
+        remote.manualRates["CHF"] = edited
+
+        let result = try Self.merge(base: ancestor, local: local, remote: remote)
+
+        #expect(result.conflicts.map(\.recordID) == [.manualRate("CHF")])
+        #expect(result.conflicts.first?.remote == .manualRate(currency: "CHF", rate: edited.atStoredPrecision))
+        #expect(result.document.manualRates["CHF"]?.value == Fixed.money("1.25"))
+        #expect(edited.quote(locale: Locale(identifier: "en_GB")) == "1, currency unknown")
+        // Before the move, such a rate is in its document's base, as it always was.
+        var old = Self.document()
+        old.schemaVersion = 1
+        var oldRemote = old
+        oldRemote.manualRates["CHF"] = edited
+        let first = try Self.merge(base: old, local: old, remote: oldRemote)
+        #expect(first.conflicts.isEmpty && first.document.manualRates["CHF"]?.base == "EUR")
+    }
+
+    @Test("Rates that differ only far after the point stay apart in a conflict")
+    func smallRatesReadApart() {
+        let locale = Locale(identifier: "en_GB")
+        let one = SyncedManualRate(value: Fixed.money("0.00000012"), updatedAt: Fixed.today, base: "USD")
+        let two = SyncedManualRate(value: Fixed.money("0.00000024"), updatedAt: Fixed.today, base: "USD")
+        #expect(one.quote(locale: locale) == "0.00000012 USD" && two.quote(locale: locale) == "0.00000024 USD")
+        #expect(SyncedManualRate(value: Fixed.money("1.25"), updatedAt: Fixed.today, base: "EUR").quote(locale: locale) == "1.25 EUR")
     }
 
     @Test("Merged data is this build's version, so Obolo 1.0 stops at it instead of misreading a rate")

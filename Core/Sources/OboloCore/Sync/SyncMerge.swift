@@ -102,6 +102,7 @@ public enum SyncMerge {
 
         var mergedRecords: [SyncRecordID: SyncRecord] = [:]
         var conflicts: [SyncConflict] = []
+        let unknownCurrency = ratesOfUnknownCurrency(base: base, remote: remote)
 
         for id in ids {
             let baseValue = baseRecords[id]
@@ -110,6 +111,10 @@ public enum SyncMerge {
 
             if localValue == remoteValue {
                 mergedRecords[id] = localValue
+            } else if let unknown = unknownCurrency[id] {
+                // Kept as it is here until the user says which to keep.
+                mergedRecords[id] = localValue
+                conflicts.append(SyncConflict(recordID: id, base: baseValue, local: localValue, remote: unknown))
             } else if localValue == baseValue {
                 mergedRecords[id] = remoteValue
             } else if remoteValue == baseValue {
@@ -148,6 +153,27 @@ public enum SyncMerge {
                 excluding: conflictIDs
             ))
         )
+    }
+
+    /// Rates with no currency that changed in data already at version 2, as they came.
+    ///
+    /// This build says which currency a rate is in, and moves the data to version 2, which
+    /// Obolo 1.0 refuses. A rate without one that changes after that is an edit an Obolo
+    /// 1.0 sent before it saw the move, an offline change from its queue, typed against a
+    /// base that can't be known now: reading it in today's base could be a wrong total
+    /// without a word, so the user decides. Before the move, a rate without a currency is
+    /// in its document's base, and merges as before.
+    private static func ratesOfUnknownCurrency(base: SyncedDocument, remote: SyncedDocument) -> [SyncRecordID: SyncRecord] {
+        guard max(base.schemaVersion, remote.schemaVersion) >= 2 else { return [:] }
+        var result: [SyncRecordID: SyncRecord] = [:]
+        for (currency, rate) in remote.manualRates where rate.base == nil && rate.value > 0 {
+            let code = Subscription.normalizedCurrency(currency)
+            let before = base.manualRates[code] ?? base.manualRates[currency]
+            if let before, before.value == rate.value,
+               DocumentStore.storedDate(before.updatedAt) == DocumentStore.storedDate(rate.updatedAt) { continue }
+            result[.manualRate(code)] = .manualRate(currency: code, rate: rate.atStoredPrecision)
+        }
+        return result
     }
 
     private static func validateSchema(_ version: Int) throws {

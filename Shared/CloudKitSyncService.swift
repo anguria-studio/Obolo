@@ -1909,8 +1909,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         try stateStore.save(state)
     }
 
+    /// Nothing synced yet: version 1, so that a first merge with data an Obolo 1.0 wrote
+    /// reads its rates as it always has (`SyncMerge`).
     private func emptyDocument(using document: SyncedDocument) -> SyncedDocument {
         SyncedDocument(
+            schemaVersion: 1,
             subscriptions: [],
             categories: [],
             preferences: document.preferences,

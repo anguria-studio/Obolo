@@ -233,10 +233,12 @@ public struct SyncedManualRate: Codable, Hashable, Sendable {
     var atStoredPrecision: SyncedManualRate {
         SyncedManualRate(value: value, updatedAt: DocumentStore.storedDate(updatedAt), base: base)
     }
-    /// "1.25 USD": the value and the currency it is in, as a choice between two shows it.
+    /// "1.25 USD", or "1.25, currency unknown" for one from Obolo 1.0 that couldn't be
+    /// placed: the value and the currency it is in, as a choice between two shows it. To
+    /// twelve significant digits, so two small rates never read alike.
     public func quote(locale: Locale) -> String {
-        let number = value.formatted(.number.precision(.fractionLength(0...6)).grouping(.never).locale(locale))
-        return base.map { "\(number) \($0)" } ?? number
+        let number = value.formatted(.number.precision(.significantDigits(1...12)).grouping(.never).locale(locale))
+        return base.map { "\(number) \($0)" } ?? "\(number), currency unknown"
     }
 
     /// "1 CHF = 1.25 USD".
