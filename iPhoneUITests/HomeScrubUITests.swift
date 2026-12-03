@@ -195,9 +195,10 @@ final class HomeScrubUITests: XCTestCase {
         expectReadout(alone, startsWith: "Music")
         XCTAssertTrue(readout(alone).contains("100% of total"), readout(alone))
 
-        let empty = launch("category", fixture: "empty")
+        // An empty library opens on the onboarding, which has no readout to wait for.
+        let empty = TestDay.launch(["-homeChart", "category", "-fixture", "empty"])
+        XCTAssertTrue(empty.staticTexts["Nothing stacked up yet"].waitForExistence(timeout: 10))
         XCTAssertFalse(empty.descendants(matching: .any)["home-rail"].exists)
-        XCTAssertTrue(empty.staticTexts["Nothing stacked up yet"].exists)
     }
 
     /// The sample's slabs, bottom to top, with the middle of each one's left face at
