@@ -426,10 +426,14 @@ struct CloudKitSyncServiceTests {
 
     enum StartupChoiceLogoCase: Equatable, Sendable {
         case failedWrite, pausedAccount, laterLocalLogo, installedCloudLogo
+        case stagedCloudLogo, legacyStagedCloudLogo
     }
 
     @Test("Startup recovers a choice without replacing a newer logo at the same filename",
-          arguments: [StartupChoiceLogoCase.failedWrite, .pausedAccount, .laterLocalLogo, .installedCloudLogo])
+          arguments: [
+              StartupChoiceLogoCase.failedWrite, .pausedAccount, .laterLocalLogo, .installedCloudLogo,
+              .stagedCloudLogo, .legacyStagedCloudLogo
+          ])
     @MainActor
     func recoversChoiceLogo(scenario: StartupChoiceLogoCase) async throws {
         let directory = temporaryDirectory()
@@ -454,6 +458,7 @@ struct CloudKitSyncServiceTests {
         let id = UUID()
         let logoData = Data([1, 2, 3])
         let localLogo = Data([7, 8, 9])
+        let newerCloudLogo = Data([10, 11, 12])
         let logoURL = directory.appending(path: filename)
         let prior = CloudKitRecordCodec.iconFingerprint(filename: filename, in: directory)
         let receipt = CloudConflictChoiceReceipt(id: id, recordID: conflict.recordID, merge: SyncMergeResult(
@@ -482,6 +487,14 @@ struct CloudKitSyncServiceTests {
         }
         if scenario == .failedWrite {
             state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(fetched))]))
+        }
+        if scenario == .stagedCloudLogo || scenario == .legacyStagedCloudLogo {
+            // A newer fetch has the same payload and filename, with different asset bytes.
+            state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(chosen))]))
+            let name = CloudKitRecordCodec.recordID(for: chosen.idRecord).recordName
+            state.pendingRemoteAssets[name] = newerCloudLogo
+            if scenario == .legacyStagedCloudLogo { state.pendingRemoteRecordIDs = nil }
+            logos.failWrites = false
         }
         try stateStore.save(state)
         let service = CloudKitSyncService(
@@ -537,6 +550,15 @@ struct CloudKitSyncServiceTests {
                 ? [.save(.subscription(other)), .save(.subscription(chosen))]
                 : [.save(.subscription(other))]
             #expect(Set(recovered.changesToSend) == expected)
+        case .stagedCloudLogo, .legacyStagedCloudLogo:
+            let recovered = try #require(try stateStore.load())
+            #expect(logos.attempts == 2)
+            #expect(recovered.pendingChoice == nil)
+            #expect(recovered.pendingRemoteDocument == nil)
+            #expect(recovered.conflicts.isEmpty)
+            #expect(try await libraryStore.loadCloudConflictChoice(id) == nil)
+            #expect(try Data(contentsOf: logoURL) == newerCloudLogo)
+            #expect(recovered.changesToSend == [.save(.subscription(other))])
         }
         await service.stop()
     }

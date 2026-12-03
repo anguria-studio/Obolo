@@ -90,8 +90,10 @@ struct CloudSyncStateFile: Codable, Sendable {
     @discardableResult
     mutating func finishPendingChoice(in library: SyncedDocument, receipt: CloudConflictChoiceReceipt? = nil) -> PendingChoice? {
         guard !accountNeedsApproval, let choice = pendingChoice else { return nil }
-        pendingChoice = nil
-        guard choice.isApplied(in: library, receipt: receipt) else { return nil }
+        guard choice.isApplied(in: library, receipt: receipt) else {
+            pendingChoice = nil
+            return nil
+        }
         settle(choice.conflict, receipt: receipt, library: library, cloudChanges: choice.cloudChanges)
         return choice
     }
@@ -122,6 +124,7 @@ struct CloudSyncStateFile: Codable, Sendable {
     mutating func settle(
         _ resolved: SyncConflict, receipt: CloudConflictChoiceReceipt?, library: SyncedDocument, cloudChanges: [SyncChange]
     ) {
+        inferLegacyStagedRecordIDs()
         pendingChoice = nil
         let recordID = resolved.recordID
         conflicts.removeAll { conflict in
@@ -131,7 +134,7 @@ struct CloudSyncStateFile: Codable, Sendable {
                 && receipt.map { $0.chosenRecord == conflict.local } == true
         }
         let newerEdit = conflicts.contains { $0.recordID == recordID }
-        if !newerEdit {
+        if !newerEdit, pendingRemoteRecordIDs?.contains(recordID) != true {
             pendingRemoteAssets.removeValue(forKey: CloudKitRecordCodec.recordID(for: recordID).recordName)
         }
         let records = library.recordMap
@@ -162,6 +165,20 @@ struct CloudSyncStateFile: Codable, Sendable {
         enqueue(SyncChangeSet(changes: (mergeChanges + conversionChanges).filter {
             !newerEdit || $0.recordID != recordID
         }))
+    }
+
+    private mutating func inferLegacyStagedRecordIDs() {
+        guard pendingRemoteRecordIDs == nil, let remote = pendingRemoteDocument else { return }
+        let payloadIDs = SyncChangeSet(from: baseDocument, to: remote).changes.map(\.recordID)
+        let conflictIDs = Set(conflicts.map(\.recordID))
+        let assetIDs = pendingRemoteAssets.compactMap { name, data -> SyncRecordID? in
+            let record = CKRecord.ID(recordName: name, zoneID: CloudKitRecordCodec.zoneID)
+            guard let id = CloudKitRecordCodec.syncRecordID(for: record) else { return nil }
+            // A changed asset on the chosen record can arrive without a payload change.
+            if pendingChoice?.conflict.recordID == id, pendingChoice?.remoteAsset != data { return id }
+            return conflictIDs.contains(id) ? nil : id
+        }
+        pendingRemoteRecordIDs = Set(payloadIDs + assetIDs)
     }
 
     mutating func removePendingChange(
