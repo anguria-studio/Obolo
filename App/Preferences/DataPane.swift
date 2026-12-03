@@ -59,16 +59,28 @@ struct DataPane: View {
                 presentedReview = model.firstSyncReview
             }
         }
+        // A newer edit of what is under review: the review starts again, with it.
+        .onChange(of: model.cloudSyncStatus.conflicts) { _, conflicts in
+            func current(_ shown: SyncConflict) -> SyncConflict? { conflicts.first { $0.recordID == shown.recordID } }
+            if let shown = pendingCloudConflict, current(shown) != shown {
+                pendingCloudConflict = current(shown)
+            }
+            if let shown = quotingConflict, current(shown) != shown {
+                quotingConflict = nil
+                pendingCloudConflict = current(shown)
+            }
+        }
         .sheet(item: $quotingConflict) { conflict in
             QuoteCurrencySheet(
                 conflict: conflict,
                 familiar: model.document.familiarCurrencies,
-                all: model.document.currencyChoices
+                all: model.document.currencyChoices,
+                document: SyncedDocument(document: model.document)
             ) {
                 quotingConflict = nil
             } use: { code in
                 quotingConflict = nil
-                Task { await model.resolveCloudSyncConflict(conflict.recordID, choice: .remote, quotedIn: code) }
+                Task { await model.resolveCloudSyncConflict(conflict, choice: .remote, quotedIn: code) }
             }
         }
         .sheet(item: $presentedReview) { review in
@@ -387,7 +399,7 @@ struct DataPane: View {
         guard let conflict = pendingCloudConflict else { return }
         pendingCloudConflict = nil
         Task {
-            await model.resolveCloudSyncConflict(conflict.recordID, choice: choice, quotedIn: quotedIn)
+            await model.resolveCloudSyncConflict(conflict, choice: choice, quotedIn: quotedIn)
         }
     }
 

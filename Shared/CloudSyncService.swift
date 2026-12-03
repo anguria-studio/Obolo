@@ -93,8 +93,11 @@ protocol CloudSyncService: Sendable {
     /// Applies one version of a conflict that the user reviewed. `quotedIn` is the
     /// currency the user says iCloud's rate was typed in, when it came without one
     /// (`SyncConflict.needsQuoteCurrency`); without it, such a rate stays in review.
+    ///
+    /// `reviewed` is the conflict as the user saw it: once a newer edit has replaced it,
+    /// the choice was about something else, and nothing happens.
     func resolveConflict(
-        _ recordID: SyncRecordID,
+        _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
         quotedIn: String?
     ) async
@@ -122,8 +125,8 @@ protocol CloudSyncService: Sendable {
 extension CloudSyncService {
     func fetchLatest() async {}
 
-    func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice) async {
-        await resolveConflict(recordID, choice: choice, quotedIn: nil)
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice) async {
+        await resolveConflict(reviewed, choice: choice, quotedIn: nil)
     }
 }
 
@@ -140,7 +143,7 @@ struct DisabledCloudSyncService: CloudSyncService {
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) async {}
 
     func resolveConflict(
-        _ recordID: SyncRecordID,
+        _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
         quotedIn: String?
     ) async {}

@@ -30,7 +30,7 @@ private actor FakeSync: CloudSyncService {
 
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) { saved.append(snapshot) }
     func fetchLatest() { latest += 1 }
-    func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice, quotedIn: String?) { resolved.append(recordID) }
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, quotedIn: String?) { resolved.append(reviewed.recordID) }
     func approveCurrentAccount(localDocument: SyncedDocument) { approvals.append(localDocument) }
 
     /// `id` is the first sync's batch.
@@ -475,9 +475,12 @@ struct PhoneSyncTests {
         #expect(setup.library.keptBackups.count == 2)
         #expect(await setup.service.approvals == [SyncedDocument(document: setup.library.document)])
         let id = SyncRecordID.subscription(UUID())
-        await report(CloudSyncSnapshot(phase: .current, conflicts: [SyncConflict(recordID: id, base: nil, local: nil, remote: nil)]))
-        await setup.sync.resolve(.preferences, .local)
-        await setup.sync.resolve(id, .remote)
+        let conflict = SyncConflict(recordID: id, base: nil, local: nil, remote: nil)
+        await report(CloudSyncSnapshot(phase: .current, conflicts: [conflict]))
+        await setup.sync.resolve(SyncConflict(recordID: .preferences, base: nil, local: nil, remote: nil), .local)
+        // One no longer as it was on screen.
+        await setup.sync.resolve(SyncConflict(recordID: id, base: nil, local: nil, remote: .manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: .distantPast))), .remote)
+        await setup.sync.resolve(conflict, .remote)
         #expect(await setup.service.resolved == [id])
     }
 

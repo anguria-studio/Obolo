@@ -255,7 +255,7 @@ struct AppModelTests {
         _ = await cloudSync.nextEvent()
         let recordID = SyncRecordID.subscription(UUID())
 
-        await model.resolveCloudSyncConflict(recordID, choice: .remote)
+        await model.resolveCloudSyncConflict(SyncConflict(recordID: recordID, base: nil, local: nil, remote: nil), choice: .remote)
 
         #expect(await cloudSync.nextEvent() == .resolved(recordID, .remote))
     }
@@ -2726,11 +2726,11 @@ private actor FakeCloudSyncService: CloudSyncService {
     }
 
     func resolveConflict(
-        _ recordID: SyncRecordID,
+        _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
         quotedIn: String?
     ) async {
-        record(.resolved(recordID, choice))
+        record(.resolved(reviewed.recordID, choice))
     }
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {

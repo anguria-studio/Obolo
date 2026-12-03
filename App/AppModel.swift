@@ -1390,12 +1390,12 @@ final class AppModel {
     }
 
     func resolveCloudSyncConflict(
-        _ recordID: SyncRecordID,
+        _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
         quotedIn: String? = nil
     ) async {
         guard deviceState.cloudSyncEnabled else { return }
-        await cloudSyncService.resolveConflict(recordID, choice: choice, quotedIn: quotedIn)
+        await cloudSyncService.resolveConflict(reviewed, choice: choice, quotedIn: quotedIn)
     }
 
     /// Starts a new session from the document on disk. If the store cannot write it, the

@@ -43,6 +43,12 @@ struct CloudConflictPage: View {
         }
         // Decided here or elsewhere.
         .onChange(of: conflict == nil) { _, isGone in if isGone { leave() } }
+        // A newer edit came: what was picked was for the one before.
+        .onChange(of: conflict) { old, new in
+            guard old != nil, new != nil else { return }
+            quotedIn = nil
+            choice = .local
+        }
     }
 
     private var buttons: some View {
@@ -51,9 +57,10 @@ struct CloudConflictPage: View {
                 .buttonStyle(PhoneButtonStyle(isPrimary: false))
                 .accessibilityIdentifier("conflict-later")
             Button(choice == .local ? "Keep this iPhone" : "Use iCloud") {
+                guard let conflict else { return }
                 isDeciding = true
                 Task {
-                    await sync.resolve(id, choice, quotedIn: quotedIn)
+                    await sync.resolve(conflict, choice, quotedIn: quotedIn)
                     isDeciding = false
                     leave()
                 }
@@ -74,12 +81,22 @@ struct CloudConflictPage: View {
     }
 
     private var quotePicker: some View {
-        SettingsSection(note: "The iCloud rate came from an older Obolo without its currency. To use it, pick the currency it was typed in.") {
+        SettingsSection(note: quoteNote) {
             SettingsLinkRow(label: "Typed in", value: quotedIn ?? "Pick", isPanel: true, isOpen: currencies != nil, onFrame: { pickFrame = $0 }) {
                 PhonePanels.withoutAnimation { currencies = CurrencyRoute(anchor: pickFrame) }
             }
             .accessibilityIdentifier("conflict-typed-in")
         }
+    }
+
+    /// What keeping iCloud's rate does besides, once its currency is picked.
+    private var quoteNote: LocalizedStringKey {
+        let intro = "The iCloud rate came from an older Obolo without its currency. To use it, pick the currency it was typed in."
+        guard let conflict, let quotedIn,
+              let kept = conflict.keepingRemoteRate(quotedIn: quotedIn, in: SyncedDocument(document: model.document)),
+              !kept.effects.isEmpty
+        else { return LocalizedStringKey(intro) }
+        return LocalizedStringKey(([intro] + kept.effects.map { $0.text(locale: locale) }).joined(separator: " "))
     }
 
     private struct CurrencyRoute: Identifiable {

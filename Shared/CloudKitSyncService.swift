@@ -1033,16 +1033,19 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     }
 
     func resolveConflict(
-        _ recordID: SyncRecordID,
+        _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
         quotedIn: String?
     ) async {
         await waitForRemoteReplay()
+        let recordID = reviewed.recordID
         guard isRunning,
               var state,
               state.initialMergeCompleted,
               !state.accountNeedsApproval,
-              let conflict = state.conflicts.first(where: { $0.recordID == recordID })
+              let conflict = state.conflicts.first(where: { $0.recordID == recordID }),
+              // A newer edit since makes the choice about something the user didn't see.
+              conflict == reviewed
         else { return }
         // iCloud's rate of unknown currency, in the one the user picked. Without one, it
         // would only come back as the same conflict.

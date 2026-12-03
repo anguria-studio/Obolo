@@ -159,12 +159,12 @@ final class PhoneSyncModel {
         await approval?.value
     }
 
-    func resolveConflict(_ id: SyncRecordID, choice: SyncConflictChoice, quotedIn: String? = nil) async {
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, quotedIn: String? = nil) async {
         let resolution = await storeQueue.enqueue { [self] in
-            guard let sessionID, status.conflicts.contains(where: { $0.recordID == id }) else {
+            guard let sessionID, status.conflicts.contains(reviewed) else {
                 return nil as Task<Void, Never>?
             }
-            return send(in: sessionID) { await $0.resolveConflict(id, choice: choice, quotedIn: quotedIn) }
+            return send(in: sessionID) { await $0.resolveConflict(reviewed, choice: choice, quotedIn: quotedIn) }
         }.value
         await resolution?.value
     }

@@ -126,6 +126,10 @@ struct PhoneValidationView: View {
                             ForEach(conflict.quoteChoices(from: model.document.currencyChoices), id: \.self) { Text($0).tag($0) }
                         }
                     }
+                    if let quote = quotes[conflict.recordID],
+                       let kept = conflict.keepingRemoteRate(quotedIn: quote, in: SyncedDocument(document: model.document)) {
+                        ForEach(kept.effects, id: \.self) { Text($0.text(locale: .current)).font(.footnote).foregroundStyle(.secondary) }
+                    }
                     Button("Keep iCloud Version") { resolve(conflict, choice: .remote) }
                         .disabled(conflict.needsQuoteCurrency && quotes[conflict.recordID] == nil)
                 }
@@ -213,7 +217,7 @@ struct PhoneValidationView: View {
         guard !isResolvingConflict, model.status.conflicts.contains(conflict) else { return }
         isResolvingConflict = true
         Task {
-            await model.resolveConflict(conflict.id, choice: choice, quotedIn: quotes[conflict.recordID])
+            await model.resolveConflict(conflict, choice: choice, quotedIn: quotes[conflict.recordID])
             isResolvingConflict = false
         }
     }

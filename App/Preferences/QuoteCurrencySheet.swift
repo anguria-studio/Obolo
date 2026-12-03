@@ -9,6 +9,8 @@ struct QuoteCurrencySheet: View {
     let familiar: [String]
     /// Every currency, the likely ones first.
     let all: [String]
+    /// The library here, to say what keeping the rate does to it.
+    let document: SyncedDocument
     let cancel: () -> Void
     let use: (String) -> Void
 
@@ -31,6 +33,12 @@ struct QuoteCurrencySheet: View {
                 }
             }
             .frame(minHeight: 220)
+            if let picked, let kept = conflict.keepingRemoteRate(quotedIn: picked, in: document) {
+                ForEach(kept.effects, id: \.self) { effect in
+                    Text(effect.text(locale: .current)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel, action: cancel)
@@ -43,7 +51,7 @@ struct QuoteCurrencySheet: View {
             }
         }
         .padding(20)
-        .frame(width: 420, height: 440)
+        .frame(width: 420, height: 480)
     }
 
     private var matches: [String] {

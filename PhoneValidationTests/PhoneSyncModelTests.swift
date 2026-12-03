@@ -165,8 +165,8 @@ struct PhoneSyncModelTests {
         let recordID = SyncRecordID.subscription(UUID())
         let conflict = SyncConflict(recordID: recordID, base: nil, local: nil, remote: nil)
         await report(CloudSyncSnapshot(phase: .current, conflicts: [conflict]))
-        await model.resolveConflict(.preferences, choice: .local)
-        await model.resolveConflict(recordID, choice: .remote, quotedIn: "EUR")
+        await model.resolveConflict(SyncConflict(recordID: .preferences, base: nil, local: nil, remote: nil), choice: .local)
+        await model.resolveConflict(conflict, choice: .remote, quotedIn: "EUR")
         #expect(await service.resolvedIDs == [recordID])
         #expect(await service.resolvedChoices == [.remote])
         #expect(await service.resolvedQuotes == ["EUR"])
@@ -220,8 +220,8 @@ private actor RecordingSyncService: CloudSyncService {
         saved.append(snapshot)
     }
 
-    func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice, quotedIn: String?) {
-        resolvedIDs.append(recordID)
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, quotedIn: String?) {
+        resolvedIDs.append(reviewed.recordID)
         resolvedChoices.append(choice)
         resolvedQuotes.append(quotedIn)
     }
