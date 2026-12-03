@@ -452,4 +452,40 @@ struct RateRefreshPolicyTests {
         // 3,000,000 LBP is 1 KWD.
         #expect(Normalizer.rounded(3_000_000 * rate) == 1)
     }
+
+    @Test("A typed rate survives one change of base after another, and comes back as typed")
+    func rebaseRoundTrip() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let eur = RateTable(base: "EUR", rates: ["CHF": Rate(value: Fixed.money("0.90"), updatedAt: day, source: .manual)])
+        let usd = eur.rebased(to: "USD")
+        #expect(usd.rates["CHF"]?.quotedIn == "EUR")
+        // CHF as the base: the rate turns round against the euro it was typed in.
+        let chf = usd.rebased(to: "CHF")
+        #expect(chf.rates["EUR"]?.source == .manual && chf.rate(for: "EUR").map { Normalizer.rounded(1 / $0, scale: 12) } == Fixed.money("0.90"))
+        let back = chf.rebased(to: "EUR")
+        #expect(back.rate(for: "CHF").map { Normalizer.rounded($0, scale: 12) } == Fixed.money("0.90"))
+    }
+
+    @Test("A rate counts through a chain of quotes, and a loop of them gives none")
+    func quoteChains() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        // CHF in EUR, EUR in USD, USD in GBP, the base.
+        let chain = RateTable(base: "GBP", rates: [
+            "CHF": Rate(value: Fixed.money("0.90"), updatedAt: day, source: .manual, quotedIn: "EUR"),
+            "EUR": Rate(value: Fixed.money("1.10"), updatedAt: day, source: .manual, quotedIn: "USD"),
+            "USD": Rate(value: Fixed.money("0.75"), updatedAt: day, source: .manual),
+        ])
+        #expect(chain.rate(for: "CHF") == Fixed.money("0.90") * Fixed.money("1.10") * Fixed.money("0.75"))
+        #expect(chain.waitingQuote(for: "CHF") == nil)
+        // Without the last link, it waits for the dollar.
+        var broken = chain
+        broken.removeRate(for: "USD")
+        #expect(broken.rate(for: "CHF") == nil && broken.waitingQuote(for: "CHF") == "USD")
+        // A loop.
+        let loop = RateTable(base: "GBP", rates: [
+            "CHF": Rate(value: 1, updatedAt: day, source: .manual, quotedIn: "EUR"),
+            "EUR": Rate(value: 1, updatedAt: day, source: .manual, quotedIn: "CHF"),
+        ])
+        #expect(loop.rate(for: "CHF") == nil && loop.rate(for: "EUR") == nil)
+    }
 }

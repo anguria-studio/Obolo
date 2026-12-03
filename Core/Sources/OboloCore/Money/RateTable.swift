@@ -98,21 +98,31 @@ public struct RateTable: Codable, Hashable, Sendable {
     /// rate, and is `nil` while there is none: a rate read in the wrong currency would be
     /// a wrong total.
     public func rate(for currency: String) -> Decimal? {
-        let code = Subscription.normalizedCurrency(currency)
+        rate(for: Subscription.normalizedCurrency(currency), visited: [])
+    }
+
+    /// Through as many quotes as it takes, each currency once: CHF in EUR, EUR in USD, USD
+    /// in the base.
+    private func rate(for code: String, visited: Set<String>) -> Decimal? {
         if code == base { return 1 }
         guard let stored = rates[code] else { return nil }
         guard let quote = stored.quotedIn, quote != base else { return stored.value }
-        // One step only: the rate it goes through is in the base.
-        guard quote != code, let through = rates[quote], through.quotedIn == nil || through.quotedIn == base else { return nil }
-        return stored.value * through.value
+        guard !visited.contains(quote), quote != code,
+              let through = rate(for: quote, visited: visited.union([code])) else { return nil }
+        return stored.value * through
     }
 
-    /// The currency a typed rate waits for: the one it is quoted in, while the table has no
-    /// rate for that.
+    /// The currency a typed rate waits for, while nothing converts it: the last one along
+    /// its quotes that the table has no rate for.
     public func waitingQuote(for currency: String) -> String? {
-        let code = Subscription.normalizedCurrency(currency)
-        guard let quote = rates[code]?.quotedIn, quote != base, rate(for: code) == nil else { return nil }
-        return quote
+        var code = Subscription.normalizedCurrency(currency)
+        guard rates[code]?.quotedIn != nil, rate(for: code) == nil else { return nil }
+        var seen: Set<String> = [code]
+        while let quote = rates[code]?.quotedIn, quote != base {
+            guard rates[quote] != nil, seen.insert(quote).inserted else { return quote }
+            code = quote
+        }
+        return nil
     }
 
     public func hasRate(for currency: String) -> Bool {
@@ -159,9 +169,11 @@ public struct RateTable: Codable, Hashable, Sendable {
         var typed: [String: Rate] = [:]
         for (currency, rate) in rates where rate.source == .manual {
             if currency == code {
-                // Not rounded: a small rate rounded to a few places can become zero.
-                guard rate.quotedIn == nil, rate.value > 0, rates[base] == nil else { continue }
-                typed[base] = Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual)
+                // Turned round against the currency it was typed in. Not rounded: a small
+                // rate rounded to a few places can become zero.
+                let quote = rate.quotedIn ?? base
+                guard quote != code, rate.value > 0, rates[quote]?.source != .manual else { continue }
+                typed[quote] = Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual)
             } else {
                 let quote = rate.quotedIn ?? base
                 guard quote != currency else { continue }
