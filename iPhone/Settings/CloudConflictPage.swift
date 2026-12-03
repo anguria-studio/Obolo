@@ -22,18 +22,20 @@ struct CloudConflictPage: View {
     private var conflict: SyncConflict? { sync.status.conflicts.first { $0.recordID == id } }
 
     var body: some View {
-        SettingsPage(title: "\(conflict.map { SyncWords.title($0.local ?? $0.remote ?? $0.base) } ?? "Conflict")", onClose: nil, trailing: { EmptyView() }) {
+        // One preview, for both what the page says and what the button sends.
+        let kept = kept
+        return SettingsPage(title: "\(conflict.map { SyncWords.title($0.local ?? $0.remote ?? $0.base) } ?? "Conflict")", onClose: nil, trailing: { EmptyView() }) {
             if let conflict {
                 version("This iPhone", .local, conflict.local, in: conflict)
                 version("iCloud", .remote, conflict.remote, in: conflict)
-                if conflict.needsQuoteCurrency { quotePicker }
+                if conflict.needsQuoteCurrency { quotePicker(kept) }
                 Text("Tap the one to keep. What differs is in yellow.")
                     .font(PhoneDS.font(.sans, 13))
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                     .padding(.horizontal, 16)
             }
         }
-        .safeAreaInset(edge: .bottom) { buttons }
+        .safeAreaInset(edge: .bottom) { buttons(kept) }
         .phonePanel($currencies, anchor: \.anchor, edge: .trailing) { _, close in
             FormCurrencyPanel(
                 choices: conflict?.quoteChoices(from: model.currencyChoices) ?? [], current: quotedIn ?? "", note: "The currency it was typed in."
@@ -54,7 +56,7 @@ struct CloudConflictPage: View {
         }
     }
 
-    private var buttons: some View {
+    private func buttons(_ kept: SyncRateChoice?) -> some View {
         HStack(spacing: 10) {
             Button("Later", action: leave)
                 .buttonStyle(PhoneButtonStyle(isPrimary: false))
@@ -73,7 +75,7 @@ struct CloudConflictPage: View {
                 }
             }
             .buttonStyle(PhoneButtonStyle(isPrimary: true))
-            .disabled(isDeciding || conflict == nil || needsQuote)
+            .disabled(isDeciding || conflict == nil || (choice == .remote && conflict?.needsQuoteCurrency == true && kept == nil))
             .accessibilityIdentifier("conflict-keep")
         }
         .padding(.horizontal, 16)
@@ -82,13 +84,8 @@ struct CloudConflictPage: View {
         .background(PhoneDS.Palette.bg100)
     }
 
-    /// iCloud's rate is picked, and has no currency yet.
-    private var needsQuote: Bool {
-        choice == .remote && conflict?.needsQuoteCurrency == true && kept == nil
-    }
-
-    private var quotePicker: some View {
-        SettingsSection(note: quoteNote) {
+    private func quotePicker(_ kept: SyncRateChoice?) -> some View {
+        SettingsSection(note: quoteNote(kept)) {
             SettingsLinkRow(label: "Typed in", value: quotedIn ?? "Pick", isPanel: true, isOpen: currencies != nil, onFrame: { pickFrame = $0 }) {
                 PhonePanels.withoutAnimation { currencies = CurrencyRoute(anchor: pickFrame) }
             }
@@ -97,7 +94,7 @@ struct CloudConflictPage: View {
     }
 
     /// What keeping iCloud's rate does besides, once its currency is picked.
-    private var quoteNote: LocalizedStringKey {
+    private func quoteNote(_ kept: SyncRateChoice?) -> LocalizedStringKey {
         let intro = "The iCloud rate came from an older Obolo without its currency. To use it, pick the currency it was typed in."
         let again = askedAgain ? ["The rates here changed meanwhile. Check what it does now."] : []
         let effects = kept?.effects.map { $0.text(locale: locale) } ?? []

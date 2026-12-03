@@ -112,6 +112,7 @@ struct CloudSyncStateFile: Codable, Sendable {
                 changesForLocalStore: SyncChangeSet(changes: []),
                 changesForRemoteStore: SyncChangeSet(changes: [])
             ),
+            library: library,
             cloudChanges: choice.cloudChanges
         )
         return choice
@@ -137,9 +138,12 @@ struct CloudSyncStateFile: Codable, Sendable {
     ///
     /// A newer edit of the same record that came in meanwhile is another question: it stays
     /// for review, and this choice doesn't go to iCloud over it. This device's side of each
-    /// conflict left is read again from the library, since keeping one can change another's:
-    /// a turned-round rate, for one.
-    mutating func settle(_ resolved: SyncConflict, merged result: SyncMergeResult, cloudChanges: [SyncChange]) {
+    /// conflict left is read again from `library`, the newest saved document, since keeping
+    /// one can change another's (a turned-round rate, for one), and the user may have
+    /// edited one while this choice applied.
+    mutating func settle(
+        _ resolved: SyncConflict, merged result: SyncMergeResult, library: SyncedDocument, cloudChanges: [SyncChange]
+    ) {
         pendingChoice = nil
         let recordID = resolved.recordID
         let newerEdit = conflicts.contains { $0.recordID == recordID && $0 != resolved }
@@ -147,7 +151,7 @@ struct CloudSyncStateFile: Codable, Sendable {
         if !newerEdit {
             pendingRemoteAssets.removeValue(forKey: CloudKitRecordCodec.recordID(for: recordID).recordName)
         }
-        let records = result.document.recordMap
+        let records = library.recordMap
         conflicts = Array(Set((conflicts + result.conflicts).map { conflict in
             var conflict = conflict
             conflict.local = records[conflict.recordID]
@@ -1249,7 +1253,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
             guard var currentState = self.state,
                   !currentState.accountNeedsApproval else { return false }
-            currentState.settle(conflict, merged: result, cloudChanges: pending.cloudChanges)
+            currentState.settle(
+                conflict, merged: result,
+                library: latestLocalSnapshot?.document ?? result.document,
+                cloudChanges: pending.cloudChanges
+            )
             currentState.localIconFingerprints = iconFingerprints(in: result.document)
             do {
                 try persist(currentState)

@@ -201,7 +201,7 @@ struct CloudKitSyncServiceTests {
             changesForRemoteStore: SyncChangeSet(changes: [.save(rate(Decimal(string: "1.10")!))])
         )
 
-        state.settle(chosen, merged: result, cloudChanges: [.save(rate(Decimal(string: "1.10")!))])
+        state.settle(chosen, merged: result, library: applied, cloudChanges: [.save(rate(Decimal(string: "1.10")!))])
 
         // Still to decide, against what this device has now.
         #expect(state.conflicts.map(\.remote) == [rate(Decimal(string: "1.30")!)])
@@ -228,7 +228,7 @@ struct CloudKitSyncServiceTests {
         applied.manualRates["GBP"] = pound
         let result = SyncMergeResult(document: applied, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: []))
 
-        state.settle(usd, merged: result, cloudChanges: [.delete(.manualRate("USD")), .save(.manualRate(currency: "GBP", rate: pound))])
+        state.settle(usd, merged: result, library: applied, cloudChanges: [.delete(.manualRate("USD")), .save(.manualRate(currency: "GBP", rate: pound))])
 
         // Not "Deleted" any more: keeping this device's side keeps the rate.
         #expect(state.conflicts.map(\.recordID) == [.manualRate("GBP")])
@@ -275,6 +275,7 @@ struct CloudKitSyncServiceTests {
                 document: library, conflicts: [],
                 changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: [])
             ),
+            library: library,
             cloudChanges: kept.changes
         )
         let folder = directory.path(percentEncoded: false)
@@ -322,6 +323,28 @@ struct CloudKitSyncServiceTests {
         #expect(state.pendingChoice == nil)
         #expect(state.conflicts == [conflict])
         #expect(state.pendingChanges.isEmpty)
+    }
+
+    @Test("An edit saved while a choice applies is this device's side of its own conflict")
+    func settleKeepsLaterLocalEdit() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        func rate(_ code: String, _ value: Decimal) -> SyncRecord { .manualRate(currency: code, rate: SyncedManualRate(value: value, updatedAt: day, base: "EUR")) }
+        let first = SyncConflict(recordID: .manualRate("USD"), base: nil, local: rate("USD", 1), remote: rate("USD", 2))
+        let second = SyncConflict(recordID: .manualRate("GBP"), base: nil, local: rate("GBP", 20), remote: rate("GBP", 30))
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.conflicts = [first, second]
+        // The merge for the first choice, then the user's edit of the pound rate to 25.
+        var merged = emptyDocument()
+        merged.manualRates["USD"] = SyncedManualRate(value: 2, updatedAt: day, base: "EUR")
+        merged.manualRates["GBP"] = SyncedManualRate(value: 20, updatedAt: day, base: "EUR")
+        var saved = merged
+        saved.manualRates["GBP"] = SyncedManualRate(value: 25, updatedAt: day, base: "EUR")
+        let result = SyncMergeResult(document: merged, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: []))
+
+        state.settle(first, merged: result, library: saved, cloudChanges: [])
+
+        #expect(state.conflicts.map(\.local) == [rate("GBP", 25)])
+        #expect(state.conflicts.first?.resolution(.local) == .save(rate("GBP", 25)))
     }
 
     @Test("The durable queue repairs duplicate record entries")
