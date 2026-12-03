@@ -329,16 +329,44 @@ struct SyncMergeTests {
         let conflict = try #require(result.conflicts.first)
         #expect(conflict.needsQuoteCurrency && conflict.local == nil)
         // Kept in euros, it turns round: 1 EUR = 1.25 USD.
-        let kept = conflict.resolution(.remote, quotedIn: "EUR", baseCurrency: "USD")
+        let kept = conflict.resolution(.remote, quotedIn: "EUR", in: ancestor)
         #expect(kept == [
             .delete(.manualRate("USD")),
             .save(.manualRate(currency: "EUR", rate: SyncedManualRate(value: Fixed.money("1.25"), updatedAt: queued.updatedAt, base: "USD"))),
         ])
         // Nothing is kept without a currency, nor in its own.
-        #expect(conflict.resolution(.remote, quotedIn: nil, baseCurrency: "USD").isEmpty)
-        #expect(conflict.resolution(.remote, quotedIn: "USD", baseCurrency: "USD").isEmpty)
+        #expect(conflict.resolution(.remote, quotedIn: nil, in: ancestor).isEmpty)
+        #expect(conflict.resolution(.remote, quotedIn: "USD", in: ancestor).isEmpty)
         // This device's side deletes it.
-        #expect(conflict.resolution(.local, quotedIn: nil, baseCurrency: "USD") == [.delete(.manualRate("USD"))])
+        #expect(conflict.resolution(.local, quotedIn: nil, in: ancestor) == [.delete(.manualRate("USD"))])
+    }
+
+    @Test("A queued rate kept turned round keeps the typed rate it lands on, turned round too")
+    func turnedRoundRateKeepsTheOther() throws {
+        var ancestor = Self.document()
+        ancestor.preferences.baseCurrency = "USD"
+        ancestor.schemaVersion = 2
+        // 1 EUR = 0.85 GBP, typed before the move to USD.
+        ancestor.manualRates["EUR"] = SyncedManualRate(value: Fixed.money("0.85"), updatedAt: Fixed.today, base: "GBP")
+        var remote = ancestor
+        let queued = SyncedManualRate(value: Fixed.money("0.80"), updatedAt: Fixed.today.addingTimeInterval(60))
+        remote.manualRates["USD"] = queued
+        let conflict = try #require(try Self.merge(base: ancestor, local: ancestor, remote: remote).conflicts.first)
+
+        let kept = conflict.resolution(.remote, quotedIn: "EUR", in: ancestor)
+
+        #expect(kept == [
+            .delete(.manualRate("USD")),
+            .save(.manualRate(currency: "EUR", rate: SyncedManualRate(value: Fixed.money("1.25"), updatedAt: queued.updatedAt, base: "USD"))),
+            .save(.manualRate(currency: "GBP", rate: SyncedManualRate(value: 1 / Fixed.money("0.85"), updatedAt: Fixed.today, base: "EUR"))),
+        ])
+        // Together they still count pounds: £100 is $147.06.
+        let picked = ancestor.applying(SyncChangeSet(changes: kept))
+        var store = StoreDocument.initial()
+        store.settings.baseCurrency = "USD"
+        store.rates = RateTable(base: "USD")
+        let rates = picked.applying(to: store).rates
+        #expect(rates.rate(for: "GBP").map { Normalizer.rounded(100 * $0, scale: 2) } == Fixed.money("147.06"))
     }
 
     @Test("Using iCloud's rate of unknown currency keeps it in the currency the user picks")
@@ -349,7 +377,7 @@ struct SyncMergeTests {
         var remote = ancestor
         remote.manualRates["CHF"] = SyncedManualRate(value: 1, updatedAt: Fixed.today)
         let conflict = try #require(try Self.merge(base: ancestor, local: ancestor, remote: remote).conflicts.first)
-        let kept = conflict.resolution(.remote, quotedIn: "eur", baseCurrency: "USD")
+        let kept = conflict.resolution(.remote, quotedIn: "eur", in: ancestor)
         #expect(kept == [.save(.manualRate(currency: "CHF", rate: SyncedManualRate(value: 1, updatedAt: Fixed.today, base: "EUR")))])
         // Merged again, as the app does with the side picked, it is no conflict.
         let picked = ancestor.applying(SyncChangeSet(changes: kept))

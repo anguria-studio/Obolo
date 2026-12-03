@@ -50,22 +50,33 @@ public struct SyncConflict: Codable, Hashable, Sendable, Identifiable {
     /// rate was typed in when it came without one (`needsQuoteCurrency`). Empty when that
     /// currency is missing or can't be the rate's.
     ///
-    /// A rate for what is now the base turns round: 1 USD = 0.80 EUR, with USD as the base,
-    /// is kept as 1 EUR = 1.25 USD.
-    public func resolution(_ choice: SyncConflictChoice, quotedIn: String?, baseCurrency: String) -> [SyncChange] {
+    /// A rate for what is now `document`'s base turns round: 1 USD = 0.80 EUR, with USD as
+    /// the base, is kept as 1 EUR = 1.25 USD. A typed euro rate there already turns round
+    /// too, as a change of base does, so it isn't lost: 1 EUR = 0.85 GBP becomes 1 GBP =
+    /// 1/0.85 EUR.
+    public func resolution(_ choice: SyncConflictChoice, quotedIn: String?, in document: SyncedDocument) -> [SyncChange] {
         guard choice == .remote, needsQuoteCurrency, case .manualRate(let currency, var rate)? = remote else {
             return [resolution(choice)]
         }
         guard let quotedIn else { return [] }
+        let base = Subscription.normalizedCurrency(document.preferences.baseCurrency)
         let code = Subscription.normalizedCurrency(currency)
         let quote = Subscription.normalizedCurrency(quotedIn)
         guard quote.count == 3, quote != code, rate.value > 0 else { return [] }
-        guard code == Subscription.normalizedCurrency(baseCurrency) else {
+        guard code == base else {
             rate.base = quote
             return [.save(.manualRate(currency: code, rate: rate))]
         }
-        let turned = SyncedManualRate(value: 1 / rate.value, updatedAt: rate.updatedAt, base: code)
-        return [.delete(recordID), .save(.manualRate(currency: quote, rate: turned))]
+        let before = Dictionary(document.manualRates.map { currency, rate in
+            (Subscription.normalizedCurrency(currency), Rate(value: rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: rate.base ?? base))
+        }, uniquingKeysWith: { _, last in last })
+        var typed = before
+        RateTable.insertTyped(Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: base), for: quote, base: base, into: &typed)
+        var changes: [SyncChange] = [.delete(recordID)]
+        for (currency, rate) in typed.sorted(by: { $0.key < $1.key }) where before[currency] != rate {
+            changes.append(.save(.manualRate(currency: currency, rate: SyncedManualRate(value: rate.value, updatedAt: rate.updatedAt, base: rate.quotedIn))))
+        }
+        return changes
     }
 }
 

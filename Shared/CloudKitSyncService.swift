@@ -1046,8 +1046,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         else { return }
         // iCloud's rate of unknown currency, in the one the user picked. Without one, it
         // would only come back as the same conflict.
-        let baseCurrency = latestLocalSnapshot?.document.preferences.baseCurrency ?? ""
-        let changes = conflict.resolution(choice, quotedIn: quotedIn, baseCurrency: baseCurrency)
+        guard let localDocument = latestLocalSnapshot?.document else { return }
+        let changes = conflict.resolution(choice, quotedIn: quotedIn, in: localDocument)
         guard !changes.isEmpty else { return }
 
         switch choice {
