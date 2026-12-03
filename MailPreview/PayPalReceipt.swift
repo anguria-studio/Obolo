@@ -6,7 +6,10 @@ struct PayPalReceipt {
         case payment, authorization, cancelled
     }
 
-    static let senderDomains: Set<String> = ["paypal.com", "intl.paypal.com", "paypal.it", "paypal.fr", "paypal.co.uk"]
+    static let senderDomains: Set<String> = [
+        "paypal.com", "intl.paypal.com", "paypal.it", "paypal.fr", "paypal.co.uk",
+        "paypal.de", "paypal.es", "paypal.nl", "paypal.pt", "paypal.com.br",
+    ]
 
     let merchant: String
     let amount: Decimal?
@@ -41,19 +44,19 @@ struct PayPalReceipt {
         return domain.map { senderDomains.contains($0.lowercased()) } == true
     }
 
-    private static let sent = #"(?i)\b(?:you (?:sent|paid|made)|you['’]ve (?:sent|paid|made)|hai (?:inviato|effettuato|pagato)|vous avez (?:envoyé|effectué|payé))\s+"#
-    private static let paymentOf = #"(?i)^(?:(?:an? )?(?:automatic )?payment(?: of)?|un pagamento(?: automatico)?(?: di)?|un paiement(?: automatique)?(?: de)?)\b\s*"#
-    private static let outgoingSeparator = #"(?i)\s+(?:to|a|ad|à)\s+"#
-    private static let authorization = #"(?i)\b(?:(?:you (?:have )?|you['’]ve )(?:set up|authorized|authorised|approved) (?:an? |your )?(?:automatic payments?|payments?|billing agreement)(?: [^!?]{1,55}?)? (?:with|to)|hai (?:autorizzato|attivato|configurato) (?:un |il |i )?(?:pagament[oi](?: automatic[oi])?|addebiti automatici|un accordo di addebito) (?:a|ad|con|per)|vous avez (?:autorisé|configuré|activé) (?:un |les )?paiements?(?: automatiques?)? (?:à|avec|pour))\s+"#
-    private static let authorizationAmount = #"(?i)\b(?:(?:you (?:have )?|you['’]ve )(?:authorized|authorised) (?:an? )?(?:automatic )?payment of|hai autorizzato (?:un |il )?pagamento(?: automatico)? di|vous avez autorisé (?:un |le )?paiement(?: automatique)? de)\s+(\#(money))\#(outgoingSeparator)(.+)$"#
-    private static let cancellation = #"(?i)\b(?:(?:you (?:have )?|you['’]ve )cancell?ed (?:your |an? )?(?:automatic payments?|billing agreement) (?:to|with|for)|hai annullato (?:il |i |un )?(?:pagament[oi] automatic[oi]|addebito automatico|accordo di addebito) (?:a|ad|con|per)|vous avez annulé (?:le |les |un )?paiements? automatiques? (?:à|avec|pour))\s+"#
-    private static let passiveCancellation = #"(?i)\b(?:your (?:automatic payment|billing agreement) (?:to|with|for)|(?:il tuo )?pagamento automatico (?:a|ad|con|per)|(?:votre )?paiement automatique (?:à|avec|pour))\s+([^\n!?]{1,120}?)\s+(?:(?:has been|was|is) cancell?ed|(?:è stato|è) annullato|(?:a été|est) annulé)\b"#
-    private static let negative = #"(?i)\b(?:refund(?:ed| issued)?|rimborso|rimborsat[oa]|remboursement|remboursé|reversal|chargeback|payment (?:request|failed|declined|pending|received)|money (?:received|request)|received (?:a |an? )?payment|hai ricevuto (?:un pagamento|denaro)|pagamento (?:ricevuto|rifiutato|non riuscito|in sospeso|non riscosso)|richiesta di (?:denaro|pagamento)|vous avez reçu (?:un paiement|de l['’]argent)|paiement (?:reçu|refusé|en attente)|demande de paiement|(?:account |monthly )?statement|estratto conto|relevé de compte|newsletter|no payment (?:was |has been )?(?:made|sent|taken))\b"#
-    private static let eventStatus = #"(?i)\b(?:status|stato|statut)\s*:\s*(?:pending|unclaimed|failed|declined|cancell?ed|refunded|in sospeso|non riscosso|rifiutato|annullato|rimborsato|en attente|refusé|annulé|remboursé)\b"#
-    private static let paymentAmount = #"(?i)\b(?:transaction amount|amount paid|payment amount|importo (?:della transazione|pagato|del pagamento)|montant (?:de la transaction|payé|du paiement))\s*[:\-]?\s*(\#(money))(?=$|[\s.;,)])"#
-    private static let merchantField = #"(?im)(?:^|\n)(?:merchant(?: name)?|paid to|recipient|venditore|commerciante|destinatario|marchand|bénéficiaire)(?:[ \t]*[:\-][ \t]*|[ \t]*\n[ \t]*)([^\n]{2,130})"#
-    private static let transactionField = #"(?i)\b(?:transaction id|transaction number|(?:id|codice) (?:della )?transazione|(?:nº|numéro|identifiant|id) (?:de (?:la )?)?transaction)\s*[:#]?\s*([a-z0-9]{10,25})\b"#
-    private static let agreementField = #"(?i)\b(?:billing agreement id|automatic payment id|(?:id|codice) (?:dell['’]accordo di addebito|del pagamento automatico)|(?:numéro|identifiant) (?:de l['’]accord|du paiement automatique))\s*[:#]?\s*([a-z0-9][a-z0-9-]{5,39})\b"#
+    private static let sent = #"(?i)\b(?:you (?:sent|paid|made)|you['’]ve (?:sent|paid|made)|hai (?:inviato|effettuato|pagato)|vous avez (?:envoyé|effectué|payé)|sie haben|du hast|has (?:enviado|pagado|realizado)|usted ha (?:enviado|pagado)|je hebt|u heeft|você (?:enviou|pagou|fez))\s+"#
+    private static let paymentOf = #"(?i)^(?:(?:an? )?(?:automatic )?payment(?: of)?|un pagamento(?: automatico)?(?: di)?|un paiement(?: automatique)?(?: de)?|eine (?:automatische )?zahlung(?: (?:über|von|in höhe von))?|un pago(?: automático)?(?: de)?|een (?:automatische )?betaling(?: van)?|um pagamento(?: automático)?(?: de)?)\b\s*"#
+    private static let outgoingSeparator = #"(?i)\s+(?:to|a|ad|à|an|aan|para)\s+"#
+    private static let authorization = #"(?i)\b(?:(?:you (?:have )?|you['’]ve )(?:set up|authorized|authorised|approved) (?:an? |your )?(?:automatic payments?|payments?|billing agreement)(?: [^!?]{1,55}?)? (?:with|to)|hai (?:autorizzato|attivato|configurato) (?:un |il |i )?(?:pagament[oi](?: automatic[oi])?|addebiti automatici|un accordo di addebito) (?:a|ad|con|per)|vous avez (?:autorisé|configuré|activé) (?:un |les )?paiements?(?: automatiques?)? (?:à|avec|pour)|sie haben (?:automatische zahlungen|eine abbuchungsvereinbarung) (?:für|mit|an)|has (?:autorizado|configurado) (?:pagos automáticos|un acuerdo de facturación) (?:con|a|para)|(?:je hebt|u heeft) (?:automatische betalingen|een factureringsovereenkomst) (?:ingesteld|goedgekeurd) (?:voor|met)|você (?:autorizou|configurou) (?:pagamentos automáticos|um acordo de cobrança) (?:com|para))\s+"#
+    private static let authorizationAmount = #"(?i)\b(?:(?:you (?:have )?|you['’]ve )(?:authorized|authorised) (?:an? )?(?:automatic )?payment of|hai autorizzato (?:un |il )?pagamento(?: automatico)? di|vous avez autorisé (?:un |le )?paiement(?: automatique)? de|sie haben eine (?:automatische )?zahlung (?:über|von)(?=.{1,160}\b(?:autorisiert|genehmigt)\b)|has autorizado un pago(?: automático)? de|(?:je hebt|u heeft) een betaling geautoriseerd van|você autorizou um pagamento(?: automático)? de)\s+(\#(money))\#(outgoingSeparator)(.+)$"#
+    private static let cancellation = #"(?i)\b(?:(?:you (?:have )?|you['’]ve )cancell?ed (?:your |an? )?(?:automatic payments?|billing agreement) (?:to|with|for)|hai annullato (?:il |i |un )?(?:pagament[oi] automatic[oi]|addebito automatico|accordo di addebito) (?:a|ad|con|per)|vous avez annulé (?:le |les |un )?paiements? automatiques? (?:à|avec|pour)|has cancelado (?:tus |los )?(?:pagos automáticos|acuerdo de facturación) (?:con|a|para)|você cancelou (?:seus |os )?pagamentos automáticos (?:para|com))\s+"#
+    private static let passiveCancellation = #"(?i)\b(?:your (?:automatic payment|billing agreement) (?:to|with|for)|(?:il tuo )?pagamento automatico (?:a|ad|con|per)|(?:votre )?paiement automatique (?:à|avec|pour)|(?:(?:sie haben|du hast) (?:die |ihre |deine )?|(?:ihre |deine )?)(?:automatische zahlung|zahlung im einzugsverfahren|abbuchungsvereinbarung) (?:an|für|mit)|(?:tu )?pago automático (?:a|con|para)|(?:(?:je hebt|u heeft) (?:je |uw )?|(?:je |uw )?)automatische betaling(?:en)? (?:aan|voor|met)|(?:seu )?pagamento automático (?:para|com))\s+([^\n!?]{1,120}?)\s+(?:(?:has been|was|is) cancell?ed|(?:è stato|è) annullato|(?:a été|est) annulé|(?:wurde )?(?:storniert|gekündigt|abgebrochen)|(?:ha sido|fue|está) cancelad[oa]|(?:is )?geannuleerd|foi cancelad[oa])\b"#
+    private static let negative = #"(?i)\b(?:refund(?:ed| issued)?|rimborso|rimborsat[oa]|remboursement|remboursé|rückzahlung|erstattung|erstattet|reembolso|reembolsad[oa]|terugbetaling|terugbetaald|estorno|reversal|chargeback|payment (?:request|failed|declined|pending|received)|money (?:received|request)|received (?:a |an? )?payment|hai ricevuto (?:un pagamento|denaro)|pagamento (?:ricevuto|rifiutato|non riuscito|in sospeso|non riscosso)|richiesta di (?:denaro|pagamento)|vous avez reçu (?:un paiement|de l['’]argent)|paiement (?:reçu|refusé|en attente)|demande de paiement|sie haben (?:eine zahlung|geld) erhalten|zahlungsanforderung|zahlung (?:abgelehnt|fehlgeschlagen|offen)|has recibido (?:un pago|dinero)|solicitud de (?:dinero|pago)|pago (?:recibido|rechazado|pendiente)|(?:je hebt|u heeft) (?:een betaling|geld) ontvangen|betaalverzoek|betaling (?:ontvangen|geweigerd|in behandeling)|você recebeu (?:um pagamento|dinheiro)|solicitação de pagamento|pagamento (?:recebido|recusado|pendente)|(?:account |monthly )?statement|estratto conto|relevé de compte|kontoauszug|estado de cuenta|rekeningoverzicht|extrato da conta|newsletter|no payment (?:was |has been )?(?:made|sent|taken))\b"#
+    private static let eventStatus = #"(?i)\b(?:status|stato|statut|estado)\s*:\s*(?:pending|unclaimed|failed|declined|cancell?ed|refunded|in sospeso|non riscosso|rifiutato|annullato|rimborsato|en attente|refusé|annulé|remboursé|offen|abgelehnt|storniert|erstattet|pendiente|rechazado|cancelado|reembolsado|in behandeling|geweigerd|geannuleerd|terugbetaald|pendente|recusado|cancelado)\b"#
+    private static let paymentAmount = #"(?i)\b(?:transaction amount|amount paid|payment amount|importo (?:della transazione|pagato|del pagamento)|montant (?:de la transaction|payé|du paiement)|transaktionsbetrag|gezahlter betrag|zahlungsbetrag|importe (?:de la transacción|pagado|del pago)|transactiebedrag|betaald bedrag|valor (?:da transação|pago|do pagamento))\s*[:\-]?\s*(\#(money))(?=$|[\s.;,)])"#
+    private static let merchantField = #"(?im)(?:^|\n)(?:merchant(?: name)?|paid to|recipient|venditore|commerciante|destinatario|marchand|bénéficiaire|händler|empfänger|vendedor|comercio|verkoper|ontvanger|comerciante)(?:[ \t]*[:\-][ \t]*|[ \t]*\n[ \t]*)([^\n]{2,130})"#
+    private static let transactionField = #"(?i)\b(?:transaction id|transaction number|(?:id|codice) (?:della )?transazione|(?:nº|numéro|identifiant|id) (?:de (?:la )?)?transaction|transaktionscode|id\.? de transacción|transactiereferentie|id da transação)\s*[:#]?\s*([a-z0-9]{10,25})\b"#
+    private static let agreementField = #"(?i)\b(?:billing agreement id|automatic payment id|(?:id|codice) (?:dell['’]accordo di addebito|del pagamento automatico)|(?:numéro|identifiant) (?:de l['’]accord|du paiement automatique)|id der abbuchungsvereinbarung|id del acuerdo de facturación|factureringsovereenkomst-id|id do acordo de cobrança)\s*[:#]?\s*([a-z0-9][a-z0-9-]{5,39})\b"#
 
     static func parse(_ message: BillingMessage, date: Date) -> PayPalReceipt? {
         guard isPayPalSender(message.sender) else { return nil }
@@ -108,11 +111,11 @@ struct PayPalReceipt {
 
     private static func paymentEvidence(in line: String) -> Evidence? {
         guard line.count < 1500, first(negative, in: line) == nil,
-              let verb = line.range(of: sent, options: .regularExpression) else { return nil }
+              let verb = line.regexRange(sent) else { return nil }
         let rest = String(line[verb.upperBound...])
-        let content = rest.replacingOccurrences(of: paymentOf, with: "", options: .regularExpression)
+        let content = rest.replacingRegex(paymentOf, with: "")
         let match = first(#"(?i)^(\#(money))\#(outgoingSeparator)(.+)$"#, in: content)
-        let withoutAmount = first(#"(?i)^(?:to|a|ad|à)\s+(.+)$"#, in: content)
+        let withoutAmount = first(#"(?i)^(?:to|a|ad|à|an|aan|para)\s+(.+)$"#, in: content)
         guard let merchantText = match?[2] ?? withoutAmount?[1],
               let merchant = displayMerchant(merchantText) else { return nil }
         let amount = match.flatMap { parseAmount($0[1]) }
@@ -138,20 +141,27 @@ struct PayPalReceipt {
     }
 
     private static func statusEvidence(_ pattern: String, in line: String) -> Evidence? {
-        guard let verb = line.range(of: pattern, options: .regularExpression),
+        guard let verb = line.regexRange(pattern),
               let merchant = displayMerchant(String(line[verb.upperBound...])) else { return nil }
         return Evidence(merchant: merchant.name, identifier: merchant.identifier, amount: nil,
                         excerpt: String(line[verb.lowerBound...].prefix(250)))
     }
 
+    /// "… a Rideco il giorno 2 dicembre 2026 10:49:18 CET", "… to Rideco on Dec 2, 2026",
+    /// "… à Rideco le 2 déc. 2026", "… an Rideco am 02.12.2026": the date phrase in every
+    /// supported language, or a bare date or clock time.
+    private static let datePhrase = #"(?i),?\s+(?:(?:il giorno|in data|on|le|am|el(?: d[ií]a)?|op|em|no dia)\s+(?:\d{1,2}(?:\.?\s+(?:de\s+)?\p{L}{3}|[./-]\d)|\d{4}-\d|(?:\#(dateWords))\p{L}*\.?,?\s+\d)|\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b|\d{1,2}:\d{2}\b)"#
+    private static let dateWords = "gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic|jan|may|jun|jul|aug|sep|oct|dec|janv|f[eé]v|avr|mai|juin|juil|ao[uû]|d[eé]c|m[aä]r|okt|dez|ene|abr|mei|out|lun|mer|gio|ven|sab|dom|mon|tue|wed|thu|fri|sat|sun|mitt|don|frei|sam|son|dien|mié|jue|vie|s[aá]b|seg|ter|qua|qui|sex|maan|woe|vrij|zat|zon"
+
     private static func displayMerchant(_ raw: String) -> (name: String, identifier: String?)? {
-        let end = #"(?i)\s+(?:view (?:your )?(?:transaction|payment)|transaction (?:id|date|details|amount)|date (?:of transaction|paid)|\bid transazione|data (?:della )?transazione|dettagli (?:del pagamento|della transazione)|visualizza|vedi (?:i dettagli|la transazione)|afficher|date de la transaction|détails de la transaction|(?:thank you|grazie|merci)\b|(?:this|your|il|per|ce) (?:payment|pagamento|paiement|transaction)\b|\d[\d.,]*\s*(?:€|EUR|USD|GBP))|[!?…]"#
-        let value = raw.components(separatedBy: .newlines).first ?? raw
-        let range = value.range(of: end, options: .regularExpression)
-        let text = range.map { String(value[..<$0.lowerBound]) } ?? value
-        let mailbox = first(#"(?i)\s*(?:\(|<)\s*([a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,})\s*(?:\)|>)\s*\.?$"#, in: text)
-        let name = (mailbox.map { String(text.dropLast($0[0].count)) } ?? text)
-            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".:,;–—")))
+        let end = #"(?i)\s+(?:view (?:your )?(?:transaction|payment)|transaction (?:id|date|details|amount)|date (?:of transaction|paid)|\bid transazione|data (?:della )?transazione|dettagli (?:del pagamento|della transazione)|visualizza|vedi (?:i dettagli|la transazione)|afficher|date de la transaction|détails de la transaction|transaktionsdetails|transaktionscode|gesendet|bezahlt|detalles de la transacción|transactiedetails|detalhes da transação|(?:thank you|grazie|merci|danke|gracias|bedankt|obrigado)\b|(?:this|your|il|per|ce|diese|este|deze) (?:payment|pagamento|paiement|zahlung|pago|betaling|transaction)\b|\d[\d.,]*\s*(?:€|EUR|USD|GBP))|[!?…]"#
+        var text = raw.components(separatedBy: .newlines).first ?? raw
+        // The name ends at the first of: a closing phrase, a bracketed address, or the date phrase.
+        let mailbox = first(#"(?i)\s*(?:\(|<)\s*([a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,})\s*(?:\)|>)"#, in: text)
+        for pattern in [end, #"(?i)\s*(?:\(|<)\s*[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}\s*(?:\)|>)"#, datePhrase] {
+            if let range = text.regexRange(pattern) { text = String(text[..<range.lowerBound]) }
+        }
+        let name = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".:,;–—-(<[")))
         guard (2...100).contains(name.count), name.contains(where: \.isLetter),
               first(#"(?i)^(?:paypal|your (?:PayPal )?(?:account|balance)|il tuo conto|votre compte|someone|a merchant)$"#, in: name) == nil,
               first(#"(?i)\b(?:click here|clicca qui|cliquez ici|learn more|terms and conditions)\b"#, in: name) == nil
@@ -201,10 +211,10 @@ struct PayPalReceipt {
 
     private static func explicitCycle(in text: String) -> BillingCycle? {
         let signals: [(BillingCycle, String)] = [
-            (.weekly, #"weekly|every week|settimanale|ogni settimana|hebdomadaire|chaque semaine"#),
-            (.monthly, #"monthly|every month|mensile|ogni mese|mensuel(?:le)?|chaque mois"#),
-            (.quarterly, #"quarterly|every quarter|trimestrale|ogni trimestre|trimestriel(?:le)?"#),
-            (.yearly, #"yearly|annually|every year|annuale|ogni anno|annuel(?:le)?|chaque année"#)
+            (.weekly, #"weekly|every week|settimanale|ogni settimana|hebdomadaire|chaque semaine|wöchentlich|semanal|wekelijks"#),
+            (.monthly, #"monthly|every month|mensile|ogni mese|mensuel(?:le)?|chaque mois|monatlich|mensual|maandelijks|mensal"#),
+            (.quarterly, #"quarterly|every quarter|trimestrale|ogni trimestre|trimestriel(?:le)?|vierteljährlich|trimestral|per kwartaal"#),
+            (.yearly, #"yearly|annually|every year|annuale|ogni anno|annuel(?:le)?|chaque année|jährlich|anual|jaarlijks"#)
         ]
         let cycles = signals.compactMap { cycle, pattern in first("(?i)\\b(?:" + pattern + ")\\b", in: text) == nil ? nil : cycle }
         return cycles.count == 1 ? cycles.first : nil
@@ -239,22 +249,16 @@ struct PayPalReceipt {
     }
 
     private static func readable(_ text: String) -> String {
-        text.replacingOccurrences(of: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)</?(?:br|div|p|tr|li|h[1-6])\b[^>]*>"#, with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)</?[a-z][a-z0-9:-]*(?:\s+[^>]*|\s*/)?\s*>"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)\(?https?://[^\s<>)]*\)?"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&#160;", with: " ")
-            .replacingOccurrences(of: "&euro;", with: "€")
-            .replacingOccurrences(of: "&#8364;", with: "€")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&apos;", with: "'")
+        let stripped = MailRegex.replacing(#"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#, in: text, with: "")
+        let blocks = MailRegex.replacing(#"(?i)</?(?:br|div|p|tr|li|h[1-6])\b[^>]*>"#, in: stripped, with: "\n")
+        let tags = MailRegex.replacing(#"(?i)</?[a-z][a-z0-9:-]*(?:\s+[^>]*|\s*/)?\s*>"#, in: blocks, with: " ")
+        let noLinks = MailRegex.replacing(#"(?i)\(?https?://[^\s<>)]*\)?"#, in: tags, with: "")
+        return MailHTML.decodeEntities(noLinks)
     }
 
     private static func normalizedLines(_ text: String) -> [String] {
         Array(text.components(separatedBy: .newlines).map {
-            $0.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+            MailRegex.replacing(#"\s+"#, in: $0, with: " ").trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty }.prefix(100))
     }
 
@@ -277,15 +281,10 @@ struct PayPalReceipt {
     }
 
     private static func first(_ pattern: String, in text: String) -> [String]? {
-        matches(pattern, in: text).first
+        MailRegex.firstMatch(pattern, in: text)
     }
 
     private static func matches(_ pattern: String, in text: String) -> [[String]] {
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
-        return expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
-            (0..<match.numberOfRanges).map { range in
-                Range(match.range(at: range), in: text).map { String(text[$0]) } ?? ""
-            }
-        }
+        MailRegex.matches(pattern, in: text)
     }
 }

@@ -1,11 +1,174 @@
 import Foundation
 import OSAKit
 import PDFKit
+import Synchronization
+
+/// Process-wide cache of compiled `NSRegularExpression` instances so multi-language patterns
+/// compile once instead of on every line of every message.
+enum MailRegex {
+    private struct Key: Hashable {
+        let pattern: String
+        let options: UInt
+    }
+
+    private static let cache = Mutex<[Key: NSRegularExpression]>([:])
+
+    static func compiled(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
+        let key = Key(pattern: pattern, options: options.rawValue)
+        if let existing = cache.withLock({ $0[key] }) { return existing }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        cache.withLock { store in
+            // Bound growth from occasional dynamic patterns while keeping all static patterns hot.
+            if store.count < 512 { store[key] = regex }
+        }
+        return regex
+    }
+
+    static func contains(_ pattern: String, in text: String, options: NSRegularExpression.Options = []) -> Bool {
+        range(of: pattern, in: text, options: options) != nil
+    }
+
+    static func range(of pattern: String, in text: String, options: NSRegularExpression.Options = [],
+                      in subrange: Range<String.Index>? = nil) -> Range<String.Index>? {
+        guard let regex = compiled(pattern, options: options) else { return nil }
+        let searchRange = subrange ?? text.startIndex..<text.endIndex
+        let nsRange = NSRange(searchRange, in: text)
+        guard let match = regex.firstMatch(in: text, range: nsRange) else { return nil }
+        return Range(match.range, in: text)
+    }
+
+    static func replacing(_ pattern: String, in text: String, with template: String,
+                          options: NSRegularExpression.Options = []) -> String {
+        guard let regex = compiled(pattern, options: options) else { return text }
+        return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    }
+
+    static func firstMatch(_ pattern: String, in text: String, options: NSRegularExpression.Options = []) -> [String]? {
+        guard let regex = compiled(pattern, options: options),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        return (0..<match.numberOfRanges).map { index in
+            Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
+        }
+    }
+
+    static func matches(_ pattern: String, in text: String, options: NSRegularExpression.Options = []) -> [[String]] {
+        guard let regex = compiled(pattern, options: options) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+            (0..<match.numberOfRanges).map { index in
+                Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
+            }
+        }
+    }
+
+    static func rangedMatches(_ pattern: String, in text: String,
+                              options: NSRegularExpression.Options = []) -> [(range: Range<String.Index>, groups: [String])] {
+        guard let regex = compiled(pattern, options: options) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            guard let range = Range(match.range, in: text) else { return nil }
+            return (range, (0..<match.numberOfRanges).map { index in
+                Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
+            })
+        }
+    }
+}
+
+extension String {
+    func regexRange(_ pattern: String, options: NSRegularExpression.Options = [],
+                    range subrange: Range<String.Index>? = nil) -> Range<String.Index>? {
+        MailRegex.range(of: pattern, in: self, options: options, in: subrange)
+    }
+
+    func matchesRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> Bool {
+        MailRegex.contains(pattern, in: self, options: options)
+    }
+
+    func replacingRegex(_ pattern: String, with template: String, options: NSRegularExpression.Options = []) -> String {
+        MailRegex.replacing(pattern, in: self, with: template, options: options)
+    }
+}
+
+extension Substring {
+    func regexRange(_ pattern: String, options: NSRegularExpression.Options = []) -> Range<String.Index>? {
+        MailRegex.range(of: pattern, in: base, options: options, in: startIndex..<endIndex)
+    }
+
+    func matchesRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> Bool {
+        regexRange(pattern, options: options) != nil
+    }
+}
+
+/// Decodes common HTML named and numeric character entities so European accented words,
+/// punctuation and currency symbols match regexes and render cleanly in excerpts.
+enum MailHTML {
+    private static let namedEntities: [String: String] = [
+        "nbsp": " ", "ensp": " ", "emsp": " ", "thinsp": " ",
+        "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
+        "euro": "€", "pound": "£", "yen": "¥", "cent": "¢", "curren": "¤",
+        "copy": "©", "reg": "®", "trade": "™", "sect": "§", "deg": "°", "ordm": "º", "ordf": "ª",
+        "ndash": "–", "mdash": "—", "minus": "−", "times": "×", "divide": "÷", "plusmn": "±",
+        "lsquo": "‘", "rsquo": "’", "sbquo": "‚", "ldquo": "“", "rdquo": "”", "bdquo": "„",
+        "laquo": "«", "raquo": "»", "lsaquo": "‹", "rsaquo": "›",
+        "bull": "•", "middot": "·", "hellip": "…", "lowast": "*", "iexcl": "¡", "iquest": "¿",
+        "agrave": "à", "aacute": "á", "acirc": "â", "atilde": "ã", "auml": "ä", "aring": "å", "aelig": "æ",
+        "Agrave": "À", "Aacute": "Á", "Acirc": "Â", "Atilde": "Ã", "Auml": "Ä", "Aring": "Å", "AElig": "Æ",
+        "ccedil": "ç", "Ccedil": "Ç",
+        "egrave": "è", "eacute": "é", "ecirc": "ê", "euml": "ë",
+        "Egrave": "È", "Eacute": "É", "Ecirc": "Ê", "Euml": "Ë",
+        "igrave": "ì", "iacute": "í", "icirc": "î", "iuml": "ï",
+        "Igrave": "Ì", "Iacute": "Í", "Icirc": "Î", "Iuml": "Ï",
+        "ntilde": "ñ", "Ntilde": "Ñ",
+        "ograve": "ò", "oacute": "ó", "ocirc": "ô", "otilde": "õ", "ouml": "ö", "oslash": "ø", "oelig": "œ",
+        "Ograve": "Ò", "Oacute": "Ó", "Ocirc": "Ô", "Otilde": "Õ", "Ouml": "Ö", "Oslash": "Ø", "OElig": "Œ",
+        "ugrave": "ù", "uacute": "ú", "ucirc": "û", "uuml": "ü",
+        "Ugrave": "Ù", "Uacute": "Ú", "Ucirc": "Û", "Uuml": "Ü",
+        "yacute": "ý", "yuml": "ÿ", "Yacute": "Ý", "Yuml": "Ÿ",
+        "szlig": "ß",
+    ]
+
+    static func decodeEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        guard let regex = MailRegex.compiled(#"&(?:#x([0-9A-Fa-f]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,15}));"#) else { return text }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var out = ""
+        out.reserveCapacity(text.utf8.count)
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                out += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            }
+            var replacement: String?
+            if match.range(at: 1).location != NSNotFound {
+                let hex = ns.substring(with: match.range(at: 1))
+                if let code = UInt32(hex, radix: 16), let scalar = UnicodeScalar(code) {
+                    replacement = code == 160 ? " " : String(scalar)
+                }
+            } else if match.range(at: 2).location != NSNotFound {
+                let dec = ns.substring(with: match.range(at: 2))
+                if let code = UInt32(dec, radix: 10), let scalar = UnicodeScalar(code) {
+                    replacement = code == 160 ? " " : String(scalar)
+                }
+            } else if match.range(at: 3).location != NSNotFound {
+                let name = ns.substring(with: match.range(at: 3))
+                replacement = namedEntities[name] ?? namedEntities[name.lowercased()]
+            }
+            out += replacement ?? ns.substring(with: match.range)
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < ns.length {
+            out += ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
+        }
+        return out
+    }
+}
 
 struct MailAccount: Decodable, Hashable, Identifiable {
     let id: String
     let name: String
     let address: String
+    /// The account holder's name as set in Mail. Optional so an older reader script still decodes.
+    var fullName: String? = nil
 }
 
 struct MailHeader: Decodable, Identifiable {
@@ -13,12 +176,15 @@ struct MailHeader: Decodable, Identifiable {
     let subject: String
     let identity: String
     let age: Double
+    /// From header. Optional so an older reader script still decodes.
+    var sender: String? = nil
 
-    var isBilling: Bool {
+    var isBilling: Bool { Self.isBillingSubject(subject) }
+
+    static func isBillingSubject(_ subject: String) -> Bool {
         let terms = #"(?i)\b(subscription|renew|receipt|invoice|billing|membership|trial|payment|abbonament|rinnov|ricevut|fattur|pagament|abonnement|renouvel|factur|reçu|prélèvement|zahlung|rechnung|abo\b)\w*"#
-        let membershipOrPayment = #"(?i)\b(?:basic[- ]fit|contratto di abbonamento|contrat d['’]adhésion|lidmaatschap|automatic payments?|pagamento automatico|paiement automatique)\b"#
-        return subject.range(of: terms, options: .regularExpression) != nil ||
-            subject.range(of: membershipOrPayment, options: .regularExpression) != nil
+        let membershipOrPayment = #"(?i)\b(?:contratto di abbonamento|contrat d['’]adhésion|lidmaatschap|automatic payments?|pagamento automatico|paiement automatique)\b"#
+        return MailRegex.contains(terms, in: subject) || MailRegex.contains(membershipOrPayment, in: subject)
     }
 }
 
@@ -31,6 +197,9 @@ struct BillingMessage: Decodable, Sendable {
     var receiptSections: [String]? = nil
     var internetMessageID: String? = nil
     var playSKU: String? = nil
+    /// PDFs whose text was read, and the characters it gave. Nil when the reader does not count them.
+    var pdfCount: Int? = nil
+    var pdfCharacters: Int? = nil
 }
 
 enum MailSourceLink {
@@ -137,10 +306,13 @@ actor MailReader {
         for piece in pieces where texts.count < 3 {
             guard let gap = piece.range(of: "\n\n") else { continue }
             let headers = String(piece[..<gap.lowerBound]).lowercased()
-            guard headers.contains("application/pdf"),
+            // A declared PDF type, or a .pdf name under a generic type such as application/octet-stream.
+            let declaredPDF = pdfTypes.contains { headers.contains($0) }
+            guard declaredPDF || headers.range(of: #"name\*?\s*=\s*"?[^"\n;]*\.pdf\b"#, options: .regularExpression) != nil,
                   headers.contains("base64"),
                   isBillingDocument(headers),
                   let bytes = Data(base64Encoded: String(piece[gap.upperBound...]), options: .ignoreUnknownCharacters),
+                  declaredPDF || looksLikePDF(bytes),
                   let text = pdfText(bytes) else { continue }
             texts.append(text)
         }
@@ -148,14 +320,20 @@ actor MailReader {
     }
 
     static func isBillingDocument(_ name: String) -> Bool {
-        name.range(of: "invoice|receipt|fattur|ricevut|factur|reçu|bill|rechnung|contrac?t|contratt|vereinbarung|overeenkomst|lidmaatschap|membership|abbonament|abonnement",
-                   options: [.caseInsensitive, .regularExpression]) != nil
+        MailRegex.contains("invoice|receipt|fattur|ricevut|factur|reçu|bill|rechnung|contrac?t|contratt|vereinbarung|overeenkomst|lidmaatschap|membership|abbonament|abonnement|fatura|factuur|recibo|quittung|vertrag|mitgliedschaft|mandat",
+                           in: name, options: .caseInsensitive)
     }
 
-    static func isBasicFitSender(_ sender: String) -> Bool {
-        let address = sender.trimmingCharacters(in: .whitespacesAndNewlines)
-        return address.range(of: #"(?i)^(?:[^<>]*<)?[^@<>\s]+@(?:[a-z0-9-]+\.)*basic-fit\.(?:com|nl|be|fr|lu|es|de)(?:>)?$"#,
-                             options: .regularExpression) != nil
+    static let pdfTypes = ["application/pdf", "application/x-pdf"]
+
+    /// A file name ending in .pdf, in any case.
+    static func hasPDFName(_ filename: String) -> Bool {
+        filename.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix(".pdf")
+    }
+
+    /// The `%PDF` signature within the first kilobyte, where readers accept it.
+    static func looksLikePDF(_ bytes: Data) -> Bool {
+        bytes.prefix(1024).range(of: Data("%PDF".utf8)) != nil
     }
 
     static func pdfText(_ bytes: Data) -> String? {

@@ -51,9 +51,10 @@ on scanHeaders(boxRef, startDate, endDate)
             set subjects to subject of (messages of boxRef whose date received ≥ startDate and date received < endDate)
             set receivedDates to date received of (messages of boxRef whose date received ≥ startDate and date received < endDate)
             set identities to message id of (messages of boxRef whose date received ≥ startDate and date received < endDate)
+            set senders to sender of (messages of boxRef whose date received ≥ startDate and date received < endDate)
             set finalIDs to id of (messages of boxRef whose date received ≥ startDate and date received < endDate)
             set n to count msgIDs
-            if msgIDs = finalIDs and (count subjects) = n and (count receivedDates) = n and (count identities) = n then
+            if msgIDs = finalIDs and (count subjects) = n and (count receivedDates) = n and (count identities) = n and (count senders) = n then
                 set rows to {}
                 set nowDate to current date
                 repeat with i from 1 to n
@@ -61,7 +62,9 @@ on scanHeaders(boxRef, startDate, endDate)
                     if identity is missing value then set identity to ""
                     set title to item i of subjects
                     if title is missing value then set title to ""
-                    set end of rows to {|id|:(item i of msgIDs as text), |identity|:(identity as text), |subject|:(title as text), |age|:(nowDate - (item i of receivedDates))}
+                    set fromHeader to item i of senders
+                    if fromHeader is missing value then set fromHeader to ""
+                    set end of rows to {|id|:(item i of msgIDs as text), |identity|:(identity as text), |subject|:(title as text), |sender|:(fromHeader as text), |age|:(nowDate - (item i of receivedDates))}
                 end repeat
                 return rows
             end if
@@ -81,7 +84,12 @@ on readmail(argv)
                         set addresses to email addresses of ac
                         set displayAddress to ""
                         if (count addresses) > 0 then set displayAddress to (item 1 of addresses) as text
-                        set end of resultRows to {|id|:(id of ac as text), |name|:(name of ac as text), |address|:displayAddress}
+                        set ownerName to ""
+                        try
+                            set fullName to full name of ac
+                            if fullName is not missing value then set ownerName to fullName as text
+                        end try
+                        set end of resultRows to {|id|:(id of ac as text), |name|:(name of ac as text), |address|:displayAddress, |fullName|:ownerName}
                     end repeat
                 end tell
             else
@@ -120,7 +128,7 @@ on readmail(argv)
                         repeat with att in mail attachments of m
                             set fileName to name of att as text
                             ignoring case and diacriticals
-                                if fileName ends with ".pdf" and (fileName contains "invoice" or fileName contains "receipt" or fileName contains "fattur" or fileName contains "ricevut" or fileName contains "factur" or fileName contains "reçu" or fileName contains "bill" or fileName contains "rechnung" or fileName contains "contract" or fileName contains "contrat" or fileName contains "vereinbarung" or fileName contains "overeenkomst" or fileName contains "lidmaatschap" or fileName contains "membership" or fileName contains "abbonament" or fileName contains "abonnement") then set hasInvoice to true
+                                if fileName ends with ".pdf" and (fileName contains "invoice" or fileName contains "receipt" or fileName contains "fattur" or fileName contains "ricevut" or fileName contains "factur" or fileName contains "reçu" or fileName contains "bill" or fileName contains "rechnung" or fileName contains "contract" or fileName contains "contrat" or fileName contains "vereinbarung" or fileName contains "overeenkomst" or fileName contains "lidmaatschap" or fileName contains "membership" or fileName contains "abbonament" or fileName contains "abonnement" or fileName contains "fatura" or fileName contains "factuur" or fileName contains "recibo" or fileName contains "quittung" or fileName contains "vertrag" or fileName contains "mitgliedschaft" or fileName contains "mandat") then set hasInvoice to true
                             end ignoring
                         end repeat
                         set rawSource to ""

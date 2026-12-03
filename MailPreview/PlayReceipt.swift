@@ -34,6 +34,9 @@ struct PlayReceipt {
     private static let recurring = #"(?i)\b(?:auto[- ]renewing subscription|subscription renews automatically|abbonamento con rinnovo automatico|abbonamento a rinnovo automatico|si rinnova automaticamente)\b"#
     private static let renewal = #"(?i)\b(?:subscription .{0,120}?(?:will (?:automatically )?renew|renews (?:soon|on)|is (?:about|scheduled) to renew)|(?:renewal|renewing) reminder|abbonamento .{0,120}?(?:si rinnover[aà]|sta per rinnovarsi|verr[aà] rinnovat[oa]|si rinnova il)|promemoria (?:del|di) rinnovo)\b"#
     private static let cancelled = #"(?i)\b(?:you(?:['’]ve| have)? cancell?ed (?:your |the )?subscription|(?:your|the)(?: [^.!?]{1,70}?)? subscription.{0,105}?(?:(?:has been|was|is now|is) cancell?ed|will not renew|won['’]t renew)|hai annullato (?:l['’]|il tuo |un )?abbonamento|(?:l['’]|il tuo )?abbonamento.{0,105}?(?:(?:è stato|è) annullat[oa]|non si rinnover[aà]))\b"#
+    // A notice that a cancelled plan stops at the end of the period. Conditional threats
+    // ("will be cancelled unless you update your payment") are billing problems, not cancellations.
+    private static let scheduledCancellation = #"(?i)^(?!.*\b(?:unless|if|until you|se|a meno che|qualora|finché non)\b).*?\b(?:(?:your|the)(?: [^.!?]{1,70}?)? subscription.{0,105}?will be cancell?ed|(?:l['’]|il tuo )?abbonamento.{0,105}?(?:verr[aà]|sar[aà]) (?:annullat[oa]|cancellat[oa]|disdett[oa]))\b"#
     private static let billingProblem = #"(?i)\b(?:payment (?:for .{1,80}? )?(?:has failed|failed|was declined|was unsuccessful)|couldn['’]t (?:process|charge)|unable to (?:process (?:your )?payment|charge)|(?:pagamento|addebito).{0,70}?(?:non [eè] (?:riuscito|andato a buon fine)|[eè] stato rifiutato)|non (?:è stato possibile|siamo riusciti a) (?:elaborare|effettuare|addebitare))\b"#
     private static let suspended = #"(?i)\b(?:subscription.{0,90}?(?:(?:is|was|has been) (?:suspended|on hold)|is paused)|abbonamento.{0,90}?(?:(?:è|è stato) sospeso|in sospeso))\b"#
     private static let reactivated = #"(?i)\b(?:you(?:['’]ve| have)? resubscribed|subscription.{0,90}?(?:has been|was|is now) reactivated|hai riattivato (?:l['’]|il tuo )?abbonamento|abbonamento.{0,90}?è stato riattivato)\b"#
@@ -46,8 +49,40 @@ struct PlayReceipt {
                      in: sender.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
     }
 
+    static func isExcludedSubject(_ subject: String) -> Bool {
+        first(terms, in: subject) != nil
+    }
+
+    /// Each alternative of the mail (plain text, rendered HTML) is read on its own; the receipt stands when every
+    /// alternative that yields one agrees on kind, order, amount and item. Without alternatives, the body alone.
     static func parse(_ message: BillingMessage, date: Date) -> PlayReceipt? {
         guard isPlaySender(message.sender), first(terms, in: message.subject) == nil else { return nil }
+        let sections = (message.receiptSections ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !sections.isEmpty else { return parseSingle(message, date: date) }
+        var seen = Set<String>()
+        let readings = sections.filter { seen.insert($0.trimmingCharacters(in: .whitespacesAndNewlines)).inserted }.compactMap { text -> PlayReceipt? in
+            var single = BillingMessage(subject: message.subject, sender: message.sender, body: text, source: message.source)
+            single.playSKU = message.playSKU
+            return parseSingle(single, date: date)
+        }
+        guard let reading = readings.first else { return parseSingle(message, date: date) }
+        func key(_ receipt: PlayReceipt) -> String {
+            let plan = receipt.plan.lowercased().replacingRegex(#"\s*\((?:by|di) [^()]{1,100}\)\s*$"#, with: "")
+                .replacingRegex(#"\s+"#, with: " ").trimmingCharacters(in: .whitespaces)
+            return [String(describing: receipt.kind), receipt.orderID ?? "", receipt.amount.map { "\($0)" } ?? "", receipt.currency ?? "", plan]
+                .joined(separator: "|")
+        }
+        guard readings.allSatisfy({ key($0) == key(reading) }) else { return nil }
+        // What one alternative states and another leaves out (a renewal date, the payment method) is kept.
+        func merged<T>(_ value: (PlayReceipt) -> T?) -> T? { readings.lazy.compactMap(value).first }
+        return PlayReceipt(plan: reading.plan, amount: reading.amount, currency: reading.currency, date: reading.date,
+                           renewalDate: merged(\.renewalDate), accessEndDate: merged(\.accessEndDate), orderID: reading.orderID,
+                           orderBase: merged(\.orderBase), cycle: merged(\.cycle), paymentMethod: merged(\.paymentMethod), kind: reading.kind,
+                           excerpt: reading.excerpt, accountIdentifier: merged(\.accountIdentifier),
+                           sku: merged(\.sku) ?? message.playSKU ?? productSKU(in: message.source), introEndDate: merged(\.introEndDate))
+    }
+
+    private static func parseSingle(_ message: BillingMessage, date: Date) -> PlayReceipt? {
         let rawSections = ([message.body] + (message.receiptSections ?? [])).prefix(10)
         let subject = readable(message.subject)
         let sections = [subject] + rawSections.map(readable)
@@ -59,11 +94,13 @@ struct PlayReceipt {
             let base = match[1].uppercased().replacingOccurrences(of: " ", with: ".")
             return (base, base + match[2])
         }
-        let orderIDs = Set(orders.map { $0.1 })
-        guard orderIDs.count <= 1 else { return nil }
+        // The same order printed with and without its renewal suffix ("SOP.…" in a link, "SOP.…..3" in the body) is one order.
+        let suffixed = Set(orders.map { $0.1 }.filter { $0.contains("..") })
+        let orderIDs = suffixed.isEmpty ? Set(orders.map { $0.1 }) : suffixed
+        guard orderIDs.count <= 1, Set(orders.map { $0.0 }).count <= 1 else { return nil }
 
         let statuses: [(Kind, String)] = [
-            (.cancelled, cancelled), (.expired, expired), (.suspended, suspended),
+            (.cancelled, cancelled), (.cancelled, scheduledCancellation), (.expired, expired), (.suspended, suspended),
             (.reactivated, reactivated), (.billingProblem, billingProblem)
         ]
         let conditional = #"(?i)^(?:if|when|once|to cancel|learn how|how to|se|quando|per annullare|scopri come)\b|\b(?:unless|until|if|finché|a meno che) .{0,55}?(?:cancell?ed|annullat[oa])\b"#
@@ -96,7 +133,7 @@ struct PlayReceipt {
         guard let plan = inferred ?? (explicitStatus && orderBase != nil ? "" : nil) else { return nil }
 
         let renewalSignals = #"(?i)\b(?:next (?:billing|renewal|payment) date|renewal date|renews (?:on|from)|renew (?:on|from)|(?:renew|charged|rinnova|rinnover[aà]|addebitat[oa]).{0,55}?(?:on|il|dal)|starting|effective (?:on|from)|prossima data di rinnovo|data di rinnovo|(?:si rinnover[aà]|rinnovo) (?:il|dal)|a partire dal|decorrere dal)\s*:?[ ]*"#
-        let endSignals = #"(?i)\b(?:access (?:until|through|ends on)|(?:have|retain) access.{0,75}?(?:until|through)|continue (?:to (?:use|access)|using).{0,75}?(?:until|through)|(?:(?:access|subscription) end date|end date|will (?:end|expire)|ends|expires|expire|ended)\s*(?:on )?|(?:continuerai|potrai continuare).{0,85}?fino (?:al|alla)|(?:scadr[aà]|scade|terminer[aà]|termina) il|accesso fino (?:al|alla)|data (?:di (?:fine|scadenza)|del termine)(?: (?:dell['’]abbonamento|dell['’]accesso))?)\s*:?[ ]*"#
+        let endSignals = #"(?i)\b(?:access (?:until|through|ends on)|(?:have|retain) access.{0,75}?(?:until|through)|continue (?:to (?:use|access)|using).{0,75}?(?:until|through)|(?:(?:access|subscription) end date|end date|will (?:end|expire)|will be cancell?ed|ends|expires|expire|ended)\s*(?:on )?|(?:verr[aà]|sar[aà]) (?:annullat[oa]|cancellat[oa]|disdett[oa]) (?:il|dal)|(?:continuerai|potrai continuare).{0,85}?fino (?:al|alla)|(?:scadr[aà]|scade|terminer[aà]|termina) il|accesso fino (?:al|alla)|data (?:di (?:fine|scadenza)|del termine)(?: (?:dell['’]abbonamento|dell['’]accesso))?)\s*:?[ ]*"#
         let orderDate = #"(?i)\b(?:order date|date of order|data (?:dell['’])?ordine|payment date|data (?:del )?pagamento)\s*:?\s*"#
         let dates = rows + Array(beforeFooter)
         let introEnd = #"(?i)\b(?:introductory (?:offer|price|pricing) end date|(?:data di (?:fine|scadenza)) (?:dell['’]offerta|del prezzo) introduttiv[oa]|(?:introductory (?:offer|price|pricing)|intro offer|offerta introduttiva|prezzo introduttivo|prezzo promozionale).{0,110}?(?:will end|ends|terminer[aà]|scadr[aà]|termina))\s*:?[ ]*(?:(?:on|il) )?"#
@@ -110,7 +147,7 @@ struct PlayReceipt {
             guard let match = first(reminderPrice, in: row) else { return nil }
             let tail = String(row.dropFirst(match[0].count))
             if !tail.isEmpty { return row }
-            guard rows.indices.contains(index + 1), let range = rows[index + 1].range(of: moneyToken, options: .regularExpression),
+            guard rows.indices.contains(index + 1), let range = rows[index + 1].regexRange(moneyToken),
                   range.lowerBound == rows[index + 1].startIndex else { return nil }
             return row + " " + rows[index + 1]
         } : []
@@ -127,7 +164,7 @@ struct PlayReceipt {
                 let current = rows[index]
                 let found = money(in: current)
                 if !found.isEmpty { return unambiguous(found) }
-                guard rows.indices.contains(index + 1), let range = rows[index + 1].range(of: moneyToken, options: .regularExpression),
+                guard rows.indices.contains(index + 1), let range = rows[index + 1].regexRange(moneyToken),
                       range.lowerBound == rows[index + 1].startIndex else { return nil }
                 return unambiguous(money(in: rows[index + 1]))
             }
@@ -148,8 +185,8 @@ struct PlayReceipt {
         let evidencePieces = [proof, items.first?.proof, charges.first ?? priceRows.first].compactMap { $0 }
         var seen = Set<String>()
         let evidence = evidencePieces.filter { seen.insert($0).inserted }.joined(separator: " … ")
-            .replacingOccurrences(of: #"(?i)[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}"#, with: "[account]", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)(?:[•*x]{2,}|ending in|finale)\s*\d{4}\b"#, with: "[card]", options: .regularExpression)
+            .replacingRegex(#"(?i)[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}"#, with: "[account]")
+            .replacingRegex(#"(?i)(?:[•*x]{2,}|ending in|finale)\s*\d{4}\b"#, with: "[card]")
         return PlayReceipt(plan: plan, amount: actual?.amount, currency: actual?.currency,
                            date: occurrence, renewalDate: renewalDate, accessEndDate: accessEndDate,
                            orderID: orderIDs.first, orderBase: orderBase, cycle: cycle,
@@ -162,9 +199,11 @@ struct PlayReceipt {
 
     private static let nextCharge = #"(?i)^.*?\b(?:will be (?:automatically )?charged|will (?:automatically )?renew (?:at|for)|renews (?:at|for)|price (?:will be|of)|subsequent (?:price|charge)|next (?:price|charge)|ti (?:verr[aà]|sar[aà]) addebitat[oa]|si rinnover[aà] (?:a|al costo di)|(?:nuovo |successivo )prezzo(?: di| sarà)?|pagherai|(?:verr[aà]|sar[aà]) addebitat[oa])\s*[: ]*"#
 
+    private static let itemEnd = #"(?i)^(?:tax|iva|total|totale|amount paid|payment method|metodo di pagamento|order|ordine|your account|il tuo account|questions|domande|by subscribing|abbonandoti)\b"#
+
     private static func hasOtherItems(in rows: [String]) -> Bool {
         let header = #"(?i)^(?:item|articolo|prodotto)(?: (?:price|prezzo))?(?:\s*:\s*|\s+|$)"#
-        let end = #"(?i)^(?:tax|iva|total|totale|amount paid|payment method|metodo di pagamento|order|ordine|your account|il tuo account|questions|domande|by subscribing|abbonandoti)\b"#
+        let end = itemEnd
         for index in rows.indices {
             let row = rows[index]
             guard let match = first(header, in: row) else { continue }
@@ -172,8 +211,17 @@ struct PlayReceipt {
             let trail = rows.dropFirst(index + 1).prefix(while: {
                 first(end, in: $0) == nil && first(recurring, in: $0) == nil && first(header, in: $0) == nil
             })
-            let positions = ([tail] + trail).filter { !$0.isEmpty }.filter {
+            let cells = ([tail] + trail).filter { !$0.isEmpty }.filter {
                 first(#"(?i)^(?:price|prezzo)$"#, in: $0) == nil
+            }
+            // A name split over adjacent cells ("100 GB (App)" / "(by Developer)") is one item.
+            var positions = [String]()
+            for cell in cells {
+                if let last = positions.last, money(in: last).isEmpty, money(in: cell).isEmpty {
+                    positions[positions.count - 1] = last + " " + cell
+                } else {
+                    positions.append(cell)
+                }
             }
             let chargeRows = positions.filter { !money(in: $0).isEmpty }
             if chargeRows.count > 1 || chargeRows.contains(where: { unambiguous(money(in: $0)) == nil }) { return true }
@@ -191,17 +239,31 @@ struct PlayReceipt {
             let following = rows.dropFirst(index + 1).prefix(3).drop(while: {
                 first(#"(?i)^(?:price|prezzo)$"#, in: $0) != nil
             })
-            let content = tail.isEmpty ? following.first ?? "" : tail
+            var content = tail.isEmpty ? following.first ?? "" : tail
+            var priceCell: String? = nil
+            if tail.isEmpty {
+                // Rendered tables put every cell on its own line: the name (perhaps over several cells), then its price.
+                var parts = [String]()
+                for line in rows.dropFirst(index + 1).drop(while: { first(#"(?i)^(?:price|prezzo)$"#, in: $0) != nil }).prefix(4) {
+                    if first(itemEnd, in: line) != nil || first(recurring, in: line) != nil { break }
+                    if !money(in: line).isEmpty {
+                        if parts.isEmpty { parts.append(line) } else { priceCell = line }
+                        break
+                    }
+                    parts.append(line)
+                }
+                if !parts.isEmpty { content = parts.joined(separator: " ") }
+            }
             let pieces = money(in: content)
             let rawPlan: String
-            if let range = content.range(of: moneyToken, options: .regularExpression),
+            if let range = content.regexRange(moneyToken),
                let currency = unambiguous(pieces), currency.amount >= 0 {
                 rawPlan = String(content[..<range.lowerBound])
             } else {
                 rawPlan = content
             }
             guard let name = cleanPlan(rawPlan), !content.isEmpty else { return nil }
-            let extraPrice = following.dropFirst().first.flatMap { line in
+            let extraPrice = (priceCell ?? following.dropFirst().first).flatMap { line in
                 first(#"(?i)^\s*(?:[$€£]|[A-Z]{3}\s*\d|\d)"#, in: line) == nil ? nil : unambiguous(money(in: line))
             }
             return (name, unambiguous(pieces) ?? extraPrice, content)
@@ -228,7 +290,7 @@ struct PlayReceipt {
     }
 
     private static func cleanPlan(_ raw: String) -> String? {
-        let withoutVendor = raw.replacingOccurrences(of: #"(?i)\s*\((?:by|di) [^()]{1,100}\)\s*$"#, with: "", options: .regularExpression)
+        let withoutVendor = raw.replacingRegex(#"(?i)\s*\((?:by|di) [^()]{1,100}\)\s*$"#, with: "")
         let trimmed = withoutVendor.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”'.:,;–—")))
         guard (2...100).contains(trimmed.count), trimmed.contains(where: \.isLetter),
               first(#"(?i)^(?:google play|your|your google play|the|price|prezzo|item|articolo|subscription|abbonamento|due to\b|on Google Play\b|auto[- ]renewing\b|thank you\b|total\b|totale\b|order\b|ordine\b|tax\b)"#, in: trimmed) == nil,
@@ -290,13 +352,14 @@ struct PlayReceipt {
 
     private static func explicitCycle(in lines: [String]) -> BillingCycle? {
         let patterns: [(BillingCycle, String)] = [
-            (.weekly, #"weekly|per week|every week|settimanale|alla settimana|ogni settimana|/\s*(?:week|settimana)"#),
-            (.monthly, #"monthly|per month|every month|mensile|al mese|ogni mese|/\s*(?:month|mese)"#),
+            (.weekly, #"weekly|per week|every week|settimanale|alla settimana|ogni settimana|/\s*(?:week|wk|settimana|semaine|woche|semana|week)"#),
+            (.monthly, #"monthly|per month|every month|mensile|al mese|ogni mese|/\s*(?:month|mo|mese|mois|monat|mes|maand|m[eê]s)"#),
             (.quarterly, #"quarterly|every three months|every 3 months|trimestrale|ogni 3 mesi"#),
-            (.yearly, #"annually|annual|yearly|per year|every year|annuale|ogni anno|all['’]anno|/\s*(?:year|anno)"#)
+            (.yearly, #"annually|annual|yearly|per year|every year|annuale|ogni anno|all['’]anno|/\s*(?:year|yr|anno|an|jahr|a[ñn]o|jaar)"#)
         ]
+        // "5,49 €/month": the slash form follows the currency sign directly.
         let cycles = patterns.compactMap { cycle, pattern in
-            lines.contains { first("(?i)(?:^|\\b|\\s)(?:" + pattern + ")\\b", in: $0) != nil } ? cycle : nil
+            lines.contains { first("(?i)(?:^|\\b|\\s|(?=/))(?:" + pattern + ")\\b", in: $0) != nil } ? cycle : nil
         }
         return cycles.count == 1 ? cycles.first : nil
     }
@@ -321,7 +384,7 @@ struct PlayReceipt {
         formatter.timeZone = utc.timeZone
         formatter.isLenient = false
         let hasYear = first(#"\b\d{4}\b"#, in: text) != nil
-        let normalized = text.replacingOccurrences(of: #"(\p{L})\."#, with: "$1", options: .regularExpression)
+        let normalized = text.replacingRegex(#"(\p{L})\."#, with: "$1")
         let numeric = italian ? ["d/M/yyyy", "d-M-yyyy", "d.M.yyyy"] : ["M/d/yyyy", "M-d-yyyy", "M.d.yyyy"]
         let formats = ["yyyy-MM-dd", "MMM d, yyyy", "MMMM d, yyyy", "MMM d yyyy", "MMMM d yyyy", "d MMM yyyy", "d MMMM yyyy"] + numeric
         for year in hasYear ? [0] : [utc.component(.year, from: messageDate), utc.component(.year, from: messageDate) + 1] {
@@ -350,23 +413,17 @@ struct PlayReceipt {
     }
 
     private static func readable(_ text: String) -> String {
-        text.replacingOccurrences(of: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)</?(?:br|div|p|tr|li|h[1-6])\b[^>]*>"#, with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)</?[a-z][a-z0-9:-]*(?:\s+[^>]*|\s*/)?\s*>"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)\(?https?://[^\s<>)]*\)?"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&#160;", with: " ")
-            .replacingOccurrences(of: "&euro;", with: "€")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&rsquo;", with: "’")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&apos;", with: "'")
-            .replacingOccurrences(of: #"[^\S\n\r]+"#, with: " ", options: .regularExpression)
+        let stripped = MailRegex.replacing(#"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#, in: text, with: "")
+        let blocks = MailRegex.replacing(#"(?i)</?(?:br|div|p|tr|li|h[1-6])\b[^>]*>"#, in: stripped, with: "\n")
+        let tags = MailRegex.replacing(#"(?i)</?[a-z][a-z0-9:-]*(?:\s+[^>]*|\s*/)?\s*>"#, in: blocks, with: " ")
+        let noLinks = MailRegex.replacing(#"(?i)\(?https?://[^\s<>)]*\)?"#, in: tags, with: "")
+        let decoded = MailHTML.decodeEntities(noLinks)
+        return MailRegex.replacing(#"[^\S\n\r]+"#, in: decoded, with: " ")
     }
 
     private static func receiptRows(_ text: String) -> [String] {
         let fields = #"(?:order (?:number|id|date)|(?:numero|data|id) (?:dell['’])?ordine|your account|il tuo account|item price|articolo prezzo|auto[- ]renewing subscription|abbonamento (?:con|a) rinnovo automatico|(?:tax|total|totale|iva|amount paid|importo pagato|price|prezzo|renewal price|prezzo del rinnovo)\s*:|(?:payment method|metodo di pagamento)\s*:|(?:by subscribing|abbonandoti|questions\?|domande\?))"#
-        return text.replacingOccurrences(of: #"(?i)[ \t]+(?=\#(fields))"#, with: "\n", options: .regularExpression)
+        return MailRegex.replacing(#"(?i)[ \t]+(?=\#(fields))"#, in: text, with: "\n")
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -374,7 +431,7 @@ struct PlayReceipt {
 
     private static func sentences(_ text: String) -> [String] {
         let boundary = #"(?<=[.!?])\s+(?=\p{Lu})|[\r\n]+"#
-        return text.replacingOccurrences(of: boundary, with: "\n", options: .regularExpression)
+        return MailRegex.replacing(boundary, in: text, with: "\n")
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -386,15 +443,10 @@ struct PlayReceipt {
     }
 
     private static func first(_ pattern: String, in text: String) -> [String]? {
-        matches(pattern, in: text).first
+        MailRegex.firstMatch(pattern, in: text)
     }
 
     private static func matches(_ pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
-            (0..<match.numberOfRanges).map { index in
-                Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
-            }
-        }
+        MailRegex.matches(pattern, in: text)
     }
 }

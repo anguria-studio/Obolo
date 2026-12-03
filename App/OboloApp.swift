@@ -112,8 +112,10 @@ struct OboloApp: App {
         Window("Find subscriptions", id: "mail-finder") {
             MailFinderView(model: model)
         }
-        .defaultSize(width: 560, height: 515)
-        .defaultLaunchBehavior(.suppressed)
+        .defaultSize(width: 640, height: 720)
+        .windowResizability(.contentMinSize)
+        // `-finderDemo <state>` opens the window on synthetic data at launch.
+        .defaultLaunchBehavior(MailFinderDemo.requested == nil ? .suppressed : .presented)
         #endif
 
         Settings {

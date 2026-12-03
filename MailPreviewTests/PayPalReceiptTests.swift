@@ -102,4 +102,54 @@ struct PayPalReceiptTests {
         #expect(receipt.kind == .payment)
         #expect(receipt.amount == nil && receipt.currency == nil)
     }
+
+    @Test func theMerchantEndsBeforeTheAddressAndTheDatePhrase() throws {
+        let clean = try #require(parse("Hai inviato un pagamento di 18,40 € EUR a Rideco Mobilità.\nID transazione: 1AB23456CD7890123"))
+        let key = MerchantResolver.identity(named: clean.merchant, sender: "service@paypal.it").key
+        let templates = [
+            "Hai inviato un pagamento di 18,40 € EUR a Rideco Mobilità (support@rideco.example) il giorno 2 dicembre 2026 10:49:18 CET",
+            "Hai inviato un pagamento di 18,40 € EUR a Rideco Mobilità il giorno 7 luglio 2026 01:40:43 CEST",
+            "Hai inviato un pagamento a Rideco Mobilità il giorno 7 novembre 2026 19:05:44 CET.",
+            "You sent a payment of €18.40 EUR to Rideco Mobilità (support@rideco.example) on December 2, 2026 10:49:18 CET",
+            "You sent a payment of €18.40 EUR to Rideco Mobilità on 2 Dec 2026 at 10:49",
+            "Vous avez envoyé un paiement de 18,40 € EUR à Rideco Mobilità le 2 déc. 2026 10:49:18 CET",
+            "Hai inviato un pagamento di 18,40 € EUR a Rideco Mobilità, 02/12/2026 10:49",
+            "Hai inviato un pagamento di 18,40 € EUR a Rideco Mobilità <support@rideco.example>; il giorno 2026-12-02",
+        ]
+        for line in templates {
+            let receipt = try #require(parse(line), "\(line)")
+            #expect(receipt.merchant == "Rideco Mobilità", "\(line)")
+            #expect(MerchantResolver.identity(named: receipt.merchant, sender: "service@paypal.it").key == key)
+        }
+        #expect(try #require(parse(templates[0])).merchantIdentifier == "support@rideco.example")
+        // Names that merely contain a date word stay whole.
+        for name in ["Caffè on Fifth", "Le Marais Studio", "Bottega 24 Ore"] {
+            #expect(parse("You sent a payment of €4.00 EUR to \(name) on 3 March 2026", sender: "service@paypal.com")?.merchant == name)
+        }
+    }
+
+    @Test func parsesGermanAndSpanishPayPalReceipts() throws {
+        let de = try #require(parse(
+            "Sie haben eine Zahlung über 14,99 € EUR an Klangwelt GmbH am 2. Dezember 2026 gesendet.\nTransaktionscode: 9DE12345XY6789012",
+            subject: "Beleg für Ihre Zahlung an Klangwelt GmbH",
+            sender: "PayPal <service@paypal.de>"
+        ))
+        #expect(de.kind == .payment && de.amount == Decimal(string: "14.99") && de.currency == "EUR")
+        #expect(de.merchant == "Klangwelt GmbH" && de.transactionID == "9DE12345XY6789012")
+
+        let es = try #require(parse(
+            "Has enviado un pago de 9,99 € EUR a Nube Studio el 2 de diciembre de 2026.\nId. de transacción: 4ES98765AB4321098",
+            subject: "Recibo de tu pago a Nube Studio",
+            sender: "PayPal <service@paypal.es>"
+        ))
+        #expect(es.kind == .payment && es.amount == Decimal(string: "9.99") && es.currency == "EUR")
+        #expect(es.merchant == "Nube Studio" && es.transactionID == "4ES98765AB4321098")
+
+        let deCancel = try #require(parse(
+            "Sie haben die Zahlung im Einzugsverfahren mit Klangwelt GmbH gekündigt.",
+            subject: "Kündigung einer Zahlung im Einzugsverfahren",
+            sender: "PayPal <service@paypal.de>"
+        ))
+        #expect(deCancel.kind == .cancelled && deCancel.merchant == "Klangwelt GmbH")
+    }
 }

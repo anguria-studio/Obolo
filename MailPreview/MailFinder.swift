@@ -17,67 +17,83 @@ final class MailFinder {
     private(set) var gmailAddress: String?
     var detail = ""
     var error: String?
+    /// Apple Mail: messages whose subject was checked.
     var subjectCount = 0
     var dateRange = ""
     var mailboxes: [ScanMailbox] = []
-    var checked = 0
+    /// Messages the searches found, deduplicated.
     var total = 0
+    /// Messages read in full and analyzed on this Mac.
+    var checked = 0
+    /// Messages not opened whose evidence was inferred from similar messages of the same sender.
+    var inferred = 0
     var skipped = 0
+    /// Series of similar messages not yet checked when the scan stopped.
+    private(set) var remainingSeries = 0
     private(set) var gmailCooldown: Int?
     private(set) var gmailNeedsReconnect = false
     private(set) var gmailCanResume = false
     private(set) var skipReasons: [String: Int] = [:]
-    @ObservationIgnored private var findings: [MailFinding] = []
-    @ObservationIgnored private var providerFindings: [MailFinding] = []
-    @ObservationIgnored private var providerSuggestions: [MailProductHistory] = []
-    @ObservationIgnored private var providerChanged = false
-    @ObservationIgnored private var playDiscoveryComplete = false
-    @ObservationIgnored private var scanDate = Date()
-    var generalSearchStart: Date?
+    private(set) var candidates: [SubscriptionCandidate] = []
+    private(set) var dismissed: [DismissedMerchant] = []
+    /// Full reads the sampling plan expects while messages are read; 0 before that is known.
+    private(set) var readsPlanned = 0
+    /// Scan time of the runs that have ended, a resumed scan's included.
+    private(set) var elapsedBeforeRun: TimeInterval = 0
+    /// When the running scan started or resumed. Nil while no scan runs.
+    private(set) var runStartedAt: Date?
+    /// Synthetic state for looking at the window without mail (`-finderDemo`). While set,
+    /// nothing reads mail, signs in to Google or touches the report folder.
+    private(set) var isDemo = false
+    /// What Find subscriptions does in the demo: loads the demo's scanning state.
+    @ObservationIgnored var onDemoScan: (() -> Void)?
     var modelAvailable: Bool {
         if case .available = SystemLanguageModel.default.availability { return true }
         return false
     }
-    private(set) var suggestions: [MailProductHistory] = []
-    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
+    nonisolated private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var scanActivity: NSObjectProtocol?
     @ObservationIgnored private var gmailProgress: GmailProgress?
+    /// The scan whose updates this finder shows. Updates from a replaced scan are ignored.
+    @ObservationIgnored private var currentScan: MailScan?
 
+    /// A Gmail scan that can resume: the account it reads, its window, and the scan state
+    /// (phase and cursors for listing, headers and clusters, and the evidence read so far).
     @MainActor private final class GmailProgress {
         let account: String?
         let window: MailScanWindow
-        let scopes: [(DateInterval, GmailReader.SearchScope)]
-        var scopeIndex = 0
-        var seen = Set<String>()
-        var pageToken: String?
-        var usedTokens = Set<String>()
-        var pending: [String]?
-        var nextPageToken: String?
-        var messageIndex = 0
+        let scan: MailScan
+        /// Quota the connection had spent when this scan started.
+        var unitsAtStart: Int?
 
         init(account: String?, window: MailScanWindow) {
             self.account = account
             self.window = window
-            scopes = [(window.playHistory, .googlePlay), (window.extendedHistory, .payPal),
-                      (window.extendedHistory, .membershipDocuments)] + window.months.map { ($0, .billing) }
+            scan = MailScan(scopes: window.gmailScopes.enumerated().map { MailFinder.scope($0.element.1, period: $0.element.0) },
+                            asOf: window.end)
         }
     }
 
     var scanSummary: String {
-        let subjects = subjectCount == 1 ? "subject" : "subjects"
-        let analyzed = checked - skipped
-        let messages = analyzed == 1 ? "message" : "messages"
+        let read = checked == 1 ? "1 message read" : "\(checked) messages read"
         if gmailAddress != nil {
-            return "\(total) billing \(total == 1 ? "match" : "matches") in Gmail · \(analyzed) \(messages) analyzed"
+            let matched = inferred > 0 ? " · \(inferred) matched to similar messages" : ""
+            return "\(total) billing \(total == 1 ? "match" : "matches") in Gmail · \(read) on this Mac\(matched)"
         }
-        return "\(subjectCount) \(subjects) checked · \(analyzed) billing \(messages) analyzed"
+        let subjects = subjectCount == 1 ? "subject" : "subjects"
+        return "\(subjectCount) \(subjects) checked · \(total) billing \(total == 1 ? "match" : "matches") · \(read) on this Mac"
     }
 
     var suggestionCount: String {
-        suggestions.count == 1 ? "1 suggestion" : "\(suggestions.count) suggestions"
+        candidates.count == 1 ? "1 suggestion" : "\(candidates.count) suggestions"
     }
 
     func connectGmail() {
+        if isDemo {
+            demoConnect()
+            return
+        }
         disconnect()
         phase = .authorizingGmail
         let gmail = GmailReader { [authorization] forceRefresh in
@@ -109,6 +125,7 @@ final class MailFinder {
     }
 
     func connect() {
+        guard !isDemo else { return }
         cancel()
         accounts = []
         selectedID = nil
@@ -133,6 +150,7 @@ final class MailFinder {
     }
 
     func chooseAccount(_ id: String?) {
+        guard !isDemo else { return }
         work?.cancel()
         reader = MailReader()
         let currentReader = reader
@@ -165,6 +183,10 @@ final class MailFinder {
     }
 
     func scan() {
+        if isDemo {
+            onDemoScan?()
+            return
+        }
         guard phase == .gmailReady || (phase == .choose && selectedID != nil && !checkingFolders && !mailboxes.isEmpty) else { return }
         cancel()
         clearGmailProgress()
@@ -173,19 +195,18 @@ final class MailFinder {
         calendar.timeZone = .current
         let window = MailScanWindow(now: Date(), calendar: calendar)
         clearResults()
-        scanDate = window.end
-        generalSearchStart = window.start
         dateRange = window.label
         if gmail != nil {
-            dateRange = "Google Play · 26 months   |   PayPal and Basic-Fit · 4 years   |   General mail · 13 months"
+            dateRange = "Google Play, app stores and PayPal · 26 months   |   Memberships · 4 years   |   General mail · 13 months"
             gmailProgress = GmailProgress(account: gmailAddress, window: window)
         }
-        detail = "Checking billing subjects…"
+        detail = "Listing…"
         Self.log.notice("Scan started. Range: \(Int(window.start.timeIntervalSince1970)) through \(Int(window.end.timeIntervalSince1970)).")
         startScan(window: window)
     }
 
     func resumeGmail() {
+        guard !isDemo else { return }
         guard gmailCanResume, let progress = gmailProgress, progress.account == gmailAddress, gmail != nil else { return }
         startScan(window: progress.window, resuming: true, after: work)
     }
@@ -196,8 +217,10 @@ final class MailFinder {
         gmailNeedsReconnect = false
         gmailCooldown = nil
         phase = .scanning
+        runStartedAt = Date()
+        beginScanActivity()
+        Task.detached(priority: .utility) { MailExtraction.prewarmSession() }
         if resuming { detail = "Resuming Gmail scan…" }
-        let started = ContinuousClock.now
         work = Task {
             do {
                 await previous?.value
@@ -209,11 +232,8 @@ final class MailFinder {
                 }
                 try Task.checkCancellation()
                 clearGmailProgress()
+                endRun()
                 phase = .finished
-                let elapsed = started.duration(to: .now).components.seconds
-                let priced = suggestions.filter { $0.prefill.price != nil }.count
-                Self.log.notice("Price prefill available for \(priced) of \(self.suggestions.count) suggestions.")
-                Self.log.notice("Scan complete. Matches: \(self.total). Analyzed: \(self.checked - self.skipped). Failed: \(self.skipped). Suggestions: \(self.suggestions.count). Elapsed seconds: \(elapsed).")
             } catch {
                 guard !Task.isCancelled else { return }
                 gmailCooldown = nil
@@ -224,11 +244,40 @@ final class MailFinder {
                 } else if error is URLError {
                     gmailCanResume = gmailProgress != nil
                 }
-                Self.log.error("Scan incomplete. Messages processed: \(self.checked).")
+                Self.log.error("Scan incomplete. Messages read: \(self.checked).")
                 self.error = error.localizedDescription
+                endRun()
                 phase = .incomplete
             }
         }
+    }
+
+    /// Prevents macOS App Nap and idle sleep from stalling an active scan.
+    private func beginScanActivity() {
+        endScanActivity()
+        scanActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled],
+            reason: "Scanning mailbox for subscriptions"
+        )
+    }
+
+    private func endScanActivity() {
+        if let token = scanActivity {
+            ProcessInfo.processInfo.endActivity(token)
+            scanActivity = nil
+        }
+    }
+
+    /// Adds the running scan's time to the elapsed total.
+    private func endRun() {
+        endScanActivity()
+        if let runStartedAt { elapsedBeforeRun += Date().timeIntervalSince(runStartedAt) }
+        runStartedAt = nil
+    }
+
+    /// Seconds the scan has run, a resumed scan's earlier runs included.
+    func elapsed(at now: Date) -> TimeInterval {
+        elapsedBeforeRun + (runStartedAt.map { max(0, now.timeIntervalSince($0)) } ?? 0)
     }
 
     private func clearGmailProgress() {
@@ -239,49 +288,169 @@ final class MailFinder {
     }
 
     private func clearResults() {
-        findings = []
-        providerFindings = []
-        providerSuggestions = []
-        providerChanged = false
-        playDiscoveryComplete = false
-        suggestions = []
-        generalSearchStart = nil
+        currentScan = nil
+        lastReport = nil
+        hasReport = false
+        candidates = []
+        dismissed = []
         dateRange = ""
         subjectCount = 0
         checked = 0
         total = 0
+        inferred = 0
         skipped = 0
+        remainingSeries = 0
         skipReasons = [:]
+        readsPlanned = 0
+        elapsedBeforeRun = 0
+        runStartedAt = nil
     }
 
-    private func scanMail(_ id: String, window: MailScanWindow) async throws {
-        var selector = BillingCandidate.Selector()
-        for period in window.months {
-            let month = period.start.formatted(.dateTime.month(.wide).year())
-            var batch = [BillingCandidate]()
-            for box in mailboxes {
-                try Task.checkCancellation()
-                detail = "Checking \(month) in \(box.label)…"
-                let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
-                let args = ["headers", id] + bounds + [String(box.handle)]
-                let headers = try await reader.fetch(args, as: [MailHeader].self)
-                try Task.checkCancellation()
-                subjectCount += headers.count
-                let fetched = Date()
-                batch += headers.filter(\.isBilling).map {
-                    BillingCandidate(header: $0, mailbox: box, date: fetched.addingTimeInterval(-$0.age))
-                }
-            }
-            let candidates = selector.select(batch)
-            total += candidates.count
-            Self.log.notice("Date slice from \(Int(period.start.timeIntervalSince1970)). Cumulative subjects: \(self.subjectCount). New billing matches: \(candidates.count).")
-            for candidate in candidates {
-                try Task.checkCancellation()
-                try await analyze(candidate, accountID: id, month: month)
-            }
-            publishProviderChanges()
+    /// Shows `scan`'s progress and results in this finder from now on.
+    private func attach(_ scan: MailScan) {
+        currentScan = scan
+        scan.onUpdate = { [weak self] scan, resultChanged in
+            guard let self, self.currentScan === scan else { return }
+            self.show(scan, resultChanged: resultChanged)
         }
-        finishPlayDiscovery()
+        scan.onSkip = { [weak self, weak scan] error in
+            guard let self, let scan, self.currentScan === scan else { return }
+            self.recordSkip(error)
+        }
+        show(scan, resultChanged: true)
+    }
+
+    private func show(_ scan: MailScan, resultChanged: Bool) {
+        if phase == .scanning { detail = scan.status }
+        subjectCount = scan.examined
+        total = scan.found
+        checked = scan.fullReads
+        inferred = scan.inferredMessages
+        skipped = scan.skipped
+        skipReasons = scan.skipReasons
+        remainingSeries = scan.phase == .messages ? scan.remainingClusters : 0
+        readsPlanned = scan.phase == .messages ? max(scan.plannedReads, scan.fullReads) : 0
+        if resultChanged {
+            candidates = scan.result.candidates
+            dismissed = scan.result.dismissed
+        }
+    }
+
+    // MARK: Apple Mail
+
+    private func scanMail(_ id: String, window: MailScanWindow) async throws {
+        let reader = reader
+        let account = accounts.first { $0.id == id }
+        let searches = window.months.flatMap { month in mailboxes.map { (month, $0) } }
+        let scopes = searches.map { month, box in
+            MailScan.Scope(label: "\(month.start.formatted(.dateTime.month(.wide).year())) in \(box.label)", logName: "appleMail")
+        }
+        let located = AppleMailIndex()
+        let source = MailScan.Source(
+            list: { index, _ in
+                let (period, box) = searches[index]
+                let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
+                let rows = try await reader.fetch(["headers", id] + bounds + [String(box.handle)], as: [MailHeader].self)
+                let entries = AppleMailListing.entries(rows, mailbox: box, fetched: Date())
+                for entry in entries where located.entries[entry.header.id] == nil { located.entries[entry.header.id] = entry }
+                return MailScan.Page(ids: entries.map(\.header.id), headers: entries.map(\.header), examined: rows.count)
+            },
+            header: { messageID in
+                guard let entry = located.entries[messageID] else { throw FinderError("Apple Mail could no longer locate this message.") }
+                return entry.header
+            },
+            message: { messageID, _ in
+                guard let entry = located.entries[messageID] else { throw FinderError("Apple Mail could no longer locate this message.") }
+                var message = try await reader.fetch(["message", id, entry.localID, String(entry.mailbox.handle)], as: BillingMessage.self)
+                // Extraction reads the PDFs from the source itself; this only counts them for the report.
+                if !message.source.isEmpty {
+                    let pdfs = MailReader.invoiceText(in: message.source)
+                    message.pdfCount = pdfs.count
+                    message.pdfCharacters = pdfs.reduce(0) { $0 + $1.count }
+                } else {
+                    message.pdfCount = 0
+                    message.pdfCharacters = 0
+                }
+                return (message, entry.header.date)
+            },
+            extract: { message, date, messageID in
+                try await MailExtraction.evidence(in: message, date: date, messageID: messageID)
+            },
+            extractCompletion: { message, date, messageID, template in
+                try await MailExtraction.evidenceForSeriesSibling(in: message, date: date, messageID: messageID, template: template)
+            },
+            sourceURL: { messageID in MailSourceLink.appleMail(messageID: messageID, discoveredID: messageID) },
+            // A message Mail cannot return is skipped, as before; listing failures stop the scan.
+            isMessageLevel: { _ in true },
+            ownerAddress: account?.address,
+            ownerName: account?.fullName,
+            extractionStats: { MailExtraction.stats }
+        )
+        let scan = MailScan(scopes: scopes, asOf: window.end)
+        attach(scan)
+        do {
+            try await scan.run(using: source)
+        } catch {
+            if currentScan === scan { scan.publishNow() }
+            finish(scan, source: "appleMail", outcome: Task.isCancelled ? "stopped" : "incomplete", quotaUnits: nil)
+            throw error
+        }
+        finish(scan, source: "appleMail", outcome: "complete", quotaUnits: nil)
+    }
+
+    // MARK: Gmail
+
+    /// The scan settings of one Gmail search.
+    static func scope(_ scope: GmailReader.SearchScope, period: DateInterval) -> MailScan.Scope {
+        let enrolment = "Membership and direct-debit documents"
+        let periodLabel = period.duration > 45 * 86_400
+            ? "Recent billing mail"
+            : period.start.formatted(.dateTime.month(.wide).year())
+        let pdfs = scope.readsAllPDFs
+        return switch scope {
+        case .googlePlay: MailScan.Scope(label: "Google Play", logName: "googlePlay", channels: [.googlePlay])
+        case .payPal: MailScan.Scope(label: "PayPal", logName: "payPal", channels: [.payPal])
+        case .merchantOfRecord:
+            MailScan.Scope(label: "App Store and payment processors", logName: "merchantOfRecord", channels: [.appStore, .processor])
+        case .enrolmentDocuments: MailScan.Scope(label: enrolment, logName: "enrolmentDocuments", readsAllPDFs: pdfs)
+        case .enrolmentWelcome(let part): MailScan.Scope(label: enrolment, logName: "enrolmentWelcome\(part)", readsAllPDFs: pdfs)
+        case .enrolmentMandates: MailScan.Scope(label: enrolment, logName: "enrolmentMandates", readsAllPDFs: pdfs)
+        case .billing: MailScan.Scope(label: periodLabel, logName: "billing")
+        case .subscriptions: MailScan.Scope(label: periodLabel, logName: "subscriptions")
+        case .lifecycle: MailScan.Scope(label: periodLabel, logName: "lifecycle")
+        case .billingAttachments: MailScan.Scope(label: periodLabel, logName: "billingAttachments")
+        case .receiptPhrases(let part): MailScan.Scope(label: periodLabel, logName: "receiptPhrases\(part)")
+        }
+    }
+
+    static func gmailSource(_ reader: GmailReader, window: MailScanWindow, account: String?) -> MailScan.Source {
+        let searches = window.gmailScopes
+        return MailScan.Source(
+            list: { index, token in
+                let (period, scope) = searches[index]
+                let page = try await reader.page(in: period, scope: scope, token: token)
+                return MailScan.Page(ids: (page.messages ?? []).map(\.id), nextToken: page.nextPageToken,
+                                     implausible: token == nil && GmailReader.isImplausible(page, scope: scope, in: period))
+            },
+            header: { id in try await reader.header(id) },
+            message: { id, readAllPDFs in try await reader.message(id, readAllPDFs: readAllPDFs) },
+            extract: { message, date, id in try await MailExtraction.evidence(in: message, date: date, messageID: id) },
+            extractCompletion: { message, date, id, template in
+                try await MailExtraction.evidenceForSeriesSibling(in: message, date: date, messageID: id, template: template)
+            },
+            sourceURL: { id in MailSourceLink.gmail(messageID: id, account: account) },
+            isMessageLevel: { ($0 as? GmailAPIError)?.status == 404 },
+            ownerAddress: account,
+            extractionStats: { MailExtraction.stats },
+            listOlder: { address, period, token in
+                let page = try await reader.page(from: address, in: period, token: token)
+                return MailScan.Page(ids: (page.messages ?? []).map(\.id), nextToken: page.nextPageToken)
+            },
+            listOlderWithSubjects: { address, period, subjectGroups, token in
+                let page = try await reader.page(from: address, in: period, subjectGroups: subjectGroups, token: token)
+                return MailScan.Page(ids: (page.messages ?? []).map(\.id), nextToken: page.nextPageToken)
+            }
+        )
     }
 
     func scanGmail(_ reader: GmailReader, window: MailScanWindow, resuming: Bool = false) async throws {
@@ -295,9 +464,6 @@ final class MailFinder {
             progress = GmailProgress(account: gmailAddress, window: window)
             gmailProgress = progress
         }
-        let window = progress.window
-        scanDate = window.end
-        generalSearchStart = window.start
         var reader = reader
         reader.onRetry = { [weak self, weak progress] seconds in
             await MainActor.run {
@@ -306,231 +472,141 @@ final class MailFinder {
                 self.gmailCooldown = seconds > 0 ? seconds : nil
             }
         }
-        defer {
-            if gmailProgress === progress {
-                gmailCooldown = nil
-                publishProviderChanges()
-            }
+        if progress.unitsAtStart == nil { progress.unitsAtStart = await reader.chargedUnits() }
+        let scan = progress.scan
+        attach(scan)
+        defer { if gmailProgress === progress { gmailCooldown = nil } }
+        do {
+            try await scan.run(using: Self.gmailSource(reader, window: progress.window, account: progress.account))
+        } catch {
+            if currentScan === scan { scan.publishNow() }
+            let units = await reader.chargedUnits() - (progress.unitsAtStart ?? 0)
+            finish(scan, source: "gmail", outcome: Task.isCancelled ? "stopped" : "paused", quotaUnits: units)
+            throw error
         }
-        while progress.scopeIndex < progress.scopes.count {
-            try Task.checkCancellation()
-            let (period, scope) = progress.scopes[progress.scopeIndex]
-            let month = switch scope {
-            case .googlePlay: "Google Play subscriptions"
-            case .payPal: "PayPal history"
-            case .membershipDocuments: "Basic-Fit membership documents"
-            case .billing: period.start.formatted(.dateTime.month(.wide).year())
-            }
+        let units = await reader.chargedUnits() - (progress.unitsAtStart ?? 0)
+        finish(scan, source: "gmail", outcome: "complete", quotaUnits: units)
+    }
 
-            if progress.pending == nil {
-                detail = "Searching Gmail · \(month)…"
-                let page = try await reader.page(in: period, scope: scope, token: progress.pageToken)
-                try Task.checkCancellation()
-                let ids = (page.messages ?? []).compactMap { progress.seen.insert($0.id).inserted ? $0.id : nil }
-                progress.pending = ids
-                progress.nextPageToken = page.nextPageToken
-                progress.messageIndex = 0
-                total += ids.count
-                Self.log.notice("Gmail search page. Cumulative billing matches: \(self.total).")
-            }
+    // MARK: Reports
 
-            if let ids = progress.pending {
-                while progress.messageIndex < ids.count {
-                    try Task.checkCancellation()
-                    let id = ids[progress.messageIndex]
-                    detail = "Reading Gmail message \(checked + 1) of \(total) found · \(month)…"
-                    let included = try await processGmailMessage(id, from: reader, period: period, scope: scope, month: month,
-                                                                progress: progress)
-                    // Commit the request once. A stop can occur as the actor returns from
-                    // collection. Resume waits for that task before reusing its cursor.
-                    guard gmailProgress === progress else { return }
-                    progress.messageIndex += 1
-                    if included { checked += 1 } else { total -= 1 }
-                }
-            }
+    /// The container folder for reports. Tests point it elsewhere; nil writes none there.
+    @ObservationIgnored var reportDirectory: URL? = try? MailScanReport.defaultDirectory()
+    /// The export folder the user chose, kept as a security-scoped bookmark.
+    @ObservationIgnored var reportBookmark = ReportFolderBookmark()
+    /// The export folder, for display. Nil when reports stay inside the app.
+    private(set) var reportFolder: URL?
+    /// A message about the export folder for the Diagnostics section.
+    private(set) var reportNotice: String?
+    /// True once a scan has a report that "Save this report" can write.
+    private(set) var hasReport = false
+    @ObservationIgnored private var lastReport: (scan: MailScan, source: String, outcome: String, quotaUnits: Int?)?
 
-            publishProviderChanges()
-            if let token = progress.nextPageToken {
-                guard progress.usedTokens.insert(token).inserted else {
-                    throw FinderError("Gmail repeated a page of results. Start a new scan to retry.")
-                }
-                progress.pageToken = token
-            } else {
-                if scope == .googlePlay { finishPlayDiscovery() }
-                progress.scopeIndex += 1
-                progress.pageToken = nil
-                progress.usedTokens.removeAll()
-            }
-            progress.pending = nil
-            progress.nextPageToken = nil
+    /// Reads the saved export folder. A bookmark that no longer resolves is cleared and said so.
+    func refreshReportFolder() {
+        guard !isDemo else { return }
+        switch reportBookmark.resolve() {
+        case .folder(let url): reportFolder = url
+        case .none: reportFolder = nil
+        case .stale:
+            reportFolder = nil
+            reportNotice = Self.staleFolderNotice
         }
     }
 
-    private func processGmailMessage(
-        _ id: String, from reader: GmailReader, period: DateInterval, scope: GmailReader.SearchScope,
-        month: String, progress: GmailProgress
-    ) async throws -> Bool {
-        let message: BillingMessage
-        let date: Date
+    /// Remembers `folder` for every later report. False when it cannot be remembered.
+    @discardableResult
+    func setReportFolder(_ folder: URL) -> Bool {
+        guard !isDemo else { return false }
         do {
-            (message, date) = try await reader.message(id)
-        } catch let failure as GmailAPIError where failure.status == 404 {
-            try Task.checkCancellation()
-            recordSkip(failure)
+            try reportBookmark.save(folder)
+            reportFolder = folder
+            reportNotice = nil
             return true
-        }
-        try Task.checkCancellation()
-        if (scope == .googlePlay && !PlayReceipt.isPlaySender(message.sender)) ||
-            (scope == .payPal && !PayPalReceipt.isPayPalSender(message.sender)) ||
-            (scope == .membershipDocuments && !MailReader.isBasicFitSender(message.sender)) {
-            progress.seen.remove(id)
+        } catch {
+            reportNotice = "Obolo couldn’t keep access to that folder. Choose it again."
+            Self.log.error("Report folder not saved. Error code: \((error as NSError).code, privacy: .public).")
             return false
         }
-        guard date >= period.start, date < period.end, date <= progress.window.end else { return false }
-        detail = "Analyzing message \(checked + 1) on this Mac · \(month)…"
-        do {
-            let sourceURL = MailSourceLink.gmail(messageID: id, account: progress.account)
-            try await collect(message, date: date, messageID: id, sourceURL: sourceURL)
-        } catch {
-            try Task.checkCancellation()
-            recordSkip(error)
+    }
+
+    func stopSavingReports() {
+        guard !isDemo else { return }
+        reportBookmark.clear()
+        reportFolder = nil
+        reportNotice = nil
+    }
+
+    /// Writes the current scan's report now, to the container and the chosen folder.
+    func saveCurrentReport() {
+        guard !isDemo, let last = lastReport else { return }
+        writeReport(MailScanReport(scan: last.scan, source: last.source, outcome: last.outcome, quotaUnits: last.quotaUnits,
+                                   modelAvailable: modelAvailable), announce: true)
+    }
+
+    private static let staleFolderNotice = "The report folder is no longer available. Reports are saved only inside the app until you choose a folder again."
+
+    /// Logs the scan's counts and writes its private report. Only file names are logged.
+    private func finish(_ scan: MailScan, source: String, outcome: String, quotaUnits: Int?) {
+        scan.logSummary(outcome: outcome, quotaUnits: quotaUnits)
+        lastReport = (scan, source, outcome, quotaUnits)
+        hasReport = true
+        writeReport(MailScanReport(scan: scan, source: source, outcome: outcome, quotaUnits: quotaUnits, modelAvailable: modelAvailable),
+                    announce: false)
+    }
+
+    private func writeReport(_ report: MailScanReport, announce: Bool) {
+        let container = reportDirectory
+        var export: URL?
+        switch reportBookmark.resolve() {
+        case .folder(let url): export = url
+        case .none: break
+        case .stale:
+            reportFolder = nil
+            reportNotice = Self.staleFolderNotice
         }
-        return true
+        guard container != nil || export != nil else { return }
+        Task.detached(priority: .utility) {
+            let outcome = ScanReportWriter.write(report, container: container, export: export) { folder, write in
+                try ReportFolderBookmark.withAccess(to: folder, write)
+            }
+            if let saved = outcome.container {
+                Self.log.notice("Report written: \(saved.lastPathComponent, privacy: .public).")
+            } else if container != nil {
+                Self.log.error("Report not written inside the app.")
+            }
+            if outcome.exported != nil {
+                Self.log.notice("Report copied to the chosen folder: \(report.fileName, privacy: .public).")
+            } else if outcome.exportFailed {
+                Self.log.error("Report not copied to the chosen folder.")
+            }
+            await MainActor.run { [weak self] in
+                guard let self, export != nil else { return }
+                if outcome.exportFailed {
+                    self.reportNotice = "The last report couldn’t be saved to the chosen folder. It was saved inside the app."
+                } else if announce {
+                    self.reportNotice = "Saved \(report.fileName)."
+                }
+            }
+        }
     }
 
     private func recordSkip(_ error: Error) {
-        let reason = Self.skipReason(error)
-        skipped += 1
-        skipReasons[reason, default: 0] += 1
+        let reason = MailScan.skipReason(error)
         let underlying = error as NSError
         Self.log.notice("Skipped message. Reason: \(reason, privacy: .public). Error domain: \(underlying.domain, privacy: .public). Code: \(underlying.code).")
     }
 
-    private static func skipReason(_ error: Error) -> String {
-        if #available(macOS 27.0, *), let failure = error as? LanguageModelError {
-            switch failure {
-            case .guardrailViolation, .refusal: return "Declined by the model"
-            case .contextSizeExceeded: return "Too long for the model"
-            case .unsupportedLanguageOrLocale: return "Language unsupported by the model"
-            case .rateLimited: return "Model temporarily busy"
-            case .timeout: return "Model timed out"
-            default: break
-            }
-        }
-        switch error {
-        case let api as GmailAPIError where api.status == 404: return "Message or attachment unavailable"
-        case LanguageModelSession.GenerationError.exceededContextWindowSize: return "Too long for the model"
-        case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: return "Language unsupported by the model"
-        case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal: return "Declined by the model"
-        case LanguageModelSession.GenerationError.rateLimited: return "Model temporarily busy"
-        case LanguageModelSession.GenerationError.decodingFailure: return "Model response could not be read"
-        case LanguageModelSession.GenerationError.assetsUnavailable: return "On-device model unavailable"
-        default: return "Processing error"
-        }
-    }
-
-    private func collect(_ message: BillingMessage, date: Date, messageID: String, sourceURL: URL?) async throws {
-        if PlayReceipt.isPlaySender(message.sender) {
-            try Task.checkCancellation()
-            if let receipt = PlayReceipt.parse(message, date: date) {
-                let event: MailEvent = switch receipt.kind {
-                case .cancelled, .expired: .cancelled
-                case .billingProblem, .suspended: .billingProblem
-                default: .ongoing
-                }
-                let item = MailSuggestion(name: receipt.plan, event: event, excerpt: receipt.excerpt,
-                                          subject: message.subject, date: receipt.date, canPrefillPrice: false)
-                var finding = MailFinding(messageID: messageID, suggestion: item, facts: nil, sender: message.sender)
-                finding.sourceURL = sourceURL
-                finding.playReceipt = receipt
-                providerFindings.append(finding)
-                providerChanged = true
-            }
-            return
-        }
-        if PayPalReceipt.isPayPalSender(message.sender) {
-            try Task.checkCancellation()
-            if let receipt = PayPalReceipt.parse(message, date: date) {
-                let item = MailSuggestion(name: receipt.merchant, event: receipt.kind == .cancelled ? .cancelled : .ongoing,
-                                          excerpt: receipt.excerpt, subject: message.subject, date: receipt.date, canPrefillPrice: false)
-                var finding = MailFinding(messageID: messageID, suggestion: item, facts: nil, sender: message.sender)
-                finding.sourceURL = sourceURL
-                finding.payPalReceipt = receipt
-                providerFindings.append(finding)
-                providerChanged = true
-            }
-            return
-        }
-        let observations = try await MailAnalysis.findings(in: message, date: date, messageID: messageID)
-        try Task.checkCancellation()
-        guard !observations.isEmpty else { return }
-        findings.append(contentsOf: observations.map { observation in
-            var linked = observation
-            linked.sourceURL = sourceURL
-            return linked
-        })
-        publishSuggestions()
-    }
-
-    private func publishProviderChanges() {
-        guard providerChanged else { return }
-        providerChanged = false
-        // A later page may contain a cancellation for a plan on an earlier page.
-        let play = playDiscoveryComplete ? PlayHistory.suggestions(from: providerFindings, asOf: scanDate) : []
-        providerSuggestions = play + PayPalHistory.suggestions(from: providerFindings, asOf: scanDate)
-        publishSuggestions()
-    }
-
-    private func finishPlayDiscovery() {
-        playDiscoveryComplete = true
-        providerChanged = true
-        publishProviderChanges()
-    }
-
-    private func publishSuggestions() {
-        var direct = MailProductHistory.group(findings)
-        if let generalSearchStart {
-            for index in direct.indices {
-                direct[index].currentTermsSince = generalSearchStart
-            }
-        }
-        suggestions = (direct + providerSuggestions).sorted {
-            let lhs = $0.latestEvent?.suggestion.date ?? .distantPast
-            let rhs = $1.latestEvent?.suggestion.date ?? .distantPast
-            return lhs == rhs ? $0.id < $1.id : lhs > rhs
-        }
-    }
-
-    private func analyze(_ candidate: BillingCandidate, accountID: String, month: String) async throws {
-        let ordinal = checked + 1
-        detail = "Reading billing message \(ordinal) · \(month)…"
-        Self.log.notice("Reading billing message \(ordinal).")
-        do {
-            let args = ["message", accountID, candidate.header.id, String(candidate.mailbox.handle)]
-            let message = try await reader.fetch(args, as: BillingMessage.self)
-            try Task.checkCancellation()
-            detail = "Analyzing billing message \(ordinal) · \(month)…"
-            Self.log.notice("Analyzing billing message \(ordinal).")
-            let key = candidate.header.identity.isEmpty ? "\(candidate.mailbox.handle)/\(candidate.header.id)" : candidate.header.identity
-            let sourceURL = MailSourceLink.appleMail(messageID: message.internetMessageID,
-                                                    discoveredID: candidate.header.identity)
-            try await collect(message, date: candidate.date, messageID: key, sourceURL: sourceURL)
-        } catch {
-            try Task.checkCancellation()
-            recordSkip(error)
-            Self.log.error("Billing message \(ordinal) could not be processed.")
-        }
-        checked += 1
-    }
-
     func cancel() {
         work?.cancel()
-        publishProviderChanges()
+        endScanActivity()
+        currentScan?.publishNow()
         if phase == .scanning {
             gmailCooldown = nil
             gmailCanResume = gmailProgress != nil
+            endRun()
             phase = .stopped
-            Self.log.notice("Scan stopped. Processed: \(self.checked) of \(self.total).")
+            Self.log.notice("Scan stopped. Messages read: \(self.checked). Found: \(self.total).")
             return
         }
         work = nil
@@ -544,7 +620,7 @@ final class MailFinder {
         work = nil
         clearGmailProgress()
         phase = .connect
-        authorization.disconnect()
+        if !isDemo { authorization.disconnect() }
         gmail = nil
         gmailAddress = nil
         reader = MailReader()
@@ -556,4 +632,70 @@ final class MailFinder {
         clearResults()
         error = nil
     }
+}
+
+// MARK: - Demo
+
+extension MailFinder {
+    /// The finder's visible state, for the demo. Only synthetic data goes in here.
+    struct DemoSnapshot {
+        var phase: Phase
+        var gmailAddress: String?
+        var detail = ""
+        var total = 0
+        var checked = 0
+        var inferred = 0
+        var readsPlanned = 0
+        var skipReasons: [String: Int] = [:]
+        var remainingSeries = 0
+        var gmailCooldown: Int?
+        var gmailCanResume = false
+        var gmailNeedsReconnect = false
+        var elapsed: TimeInterval = 0
+        /// True: the elapsed clock keeps running, as in a live scan.
+        var clockRuns = false
+        var candidates: [SubscriptionCandidate] = []
+        var dismissed: [DismissedMerchant] = []
+        var error: String?
+    }
+
+    /// Shows `snapshot` and turns the demo on: from now on nothing reads mail, signs in
+    /// to Google or touches the report folder.
+    func showDemo(_ snapshot: DemoSnapshot) {
+        isDemo = true
+        work?.cancel()
+        work = nil
+        reportDirectory = nil
+        phase = snapshot.phase
+        gmailAddress = snapshot.gmailAddress
+        detail = snapshot.detail
+        total = snapshot.total
+        checked = snapshot.checked
+        inferred = snapshot.inferred
+        readsPlanned = snapshot.readsPlanned
+        skipReasons = snapshot.skipReasons
+        skipped = snapshot.skipReasons.values.reduce(0, +)
+        remainingSeries = snapshot.remainingSeries
+        gmailCooldown = snapshot.gmailCooldown
+        gmailCanResume = snapshot.gmailCanResume
+        gmailNeedsReconnect = snapshot.gmailNeedsReconnect
+        candidates = snapshot.candidates
+        dismissed = snapshot.dismissed
+        error = snapshot.error
+        hasReport = false
+        elapsedBeforeRun = snapshot.clockRuns ? 0 : snapshot.elapsed
+        runStartedAt = snapshot.clockRuns ? Date().addingTimeInterval(-snapshot.elapsed) : nil
+    }
+
+    /// The demo's Gmail connection: an invented address, no sign-in.
+    fileprivate func demoConnect() {
+        gmailAddress = "someone@example.com"
+        error = nil
+        phase = .gmailReady
+    }
+}
+
+/// Where each Apple Mail message of a scan lives, by scan id. The first folder that listed it wins.
+@MainActor private final class AppleMailIndex {
+    var entries: [String: AppleMailListing.Entry] = [:]
 }

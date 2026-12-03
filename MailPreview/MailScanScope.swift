@@ -1,10 +1,17 @@
 import Foundation
 
 struct MailScanWindow {
+    /// General billing mail: 13 months, one renewal of a yearly plan plus a month.
     let start: Date
     let end: Date
+    /// Full 13-month general billing window for Gmail queries (avoids 14x monthly query overhead).
+    let recentHistory: DateInterval
     let months: [DateInterval]
+    /// Enrolment documents: 4 years. Gyms, insurance and utilities paid by direct debit
+    /// may have written only once, at sign-up.
     let extendedHistory: DateInterval
+    /// Google Play, the App Store, payment processors and PayPal: 26 months, two renewals
+    /// of a yearly plan.
     let playHistory: DateInterval
 
     init(now: Date, calendar: Calendar) {
@@ -14,6 +21,7 @@ struct MailScanWindow {
         // Mail's scripting dates have second precision. Use half-open ranges so a
         // message on a month boundary is included exactly once.
         var upper = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970) + 1)
+        recentHistory = DateInterval(start: start, end: upper)
         extendedHistory = DateInterval(start: calendar.date(byAdding: .year, value: -4, to: today)!, end: upper)
         playHistory = DateInterval(start: calendar.date(byAdding: .month, value: -26, to: today)!, end: upper)
         var intervals = [DateInterval]()
@@ -24,6 +32,13 @@ struct MailScanWindow {
             upper = lower
         }
         months = intervals
+    }
+
+    /// Every Gmail search of a scan, in order. Scopes overlap; dedupe message ids across them.
+    var gmailScopes: [(DateInterval, GmailReader.SearchScope)] {
+        [(playHistory, .googlePlay), (playHistory, .merchantOfRecord), (playHistory, .payPal)] +
+            GmailReader.SearchScope.enrolment.map { (extendedHistory, $0) } +
+            GmailReader.SearchScope.recentBilling.map { (recentHistory, $0) }
     }
 
     var label: String {
@@ -65,26 +80,27 @@ struct ScanMailbox: Decodable, Hashable, Sendable {
     }
 }
 
-struct BillingCandidate {
-    let header: MailHeader
-    let mailbox: ScanMailbox
-    let date: Date
-
-    private enum Key: Hashable {
-        case internet(String)
-        case local(ScanMailbox, String)
+/// Apple Mail messages from one header fetch, in the form triage reads.
+enum AppleMailListing {
+    struct Entry: Sendable {
+        let header: MailTriage.Header
+        /// Mail's own message id inside `mailbox`.
+        let localID: String
+        let mailbox: ScanMailbox
     }
 
-    // Gmail labels may expose multiple copies of the same received email.
-    struct Selector {
-        private var seen = Set<Key>()
-        mutating func select(_ candidates: [BillingCandidate]) -> [BillingCandidate] {
-            candidates.sorted { $0.date > $1.date }.filter { candidate in
-                guard candidate.header.isBilling else { return false }
-                let identity = candidate.header.identity.trimmingCharacters(in: .whitespacesAndNewlines)
-                let key: Key = identity.isEmpty ? .local(candidate.mailbox, candidate.header.id) : .internet(identity)
-                return seen.insert(key).inserted
-            }
+    /// Billing subjects and mail from payment intermediaries. The scan id is the RFC
+    /// Message-ID when Mail exposes one, so a message filed under several Gmail labels is
+    /// one message; otherwise it is local to its folder.
+    static func entries(_ rows: [MailHeader], mailbox: ScanMailbox, fetched: Date) -> [Entry] {
+        rows.compactMap { row in
+            let sender = row.sender ?? ""
+            guard row.isBilling || MerchantResolver.channel(forSender: sender) != .direct else { return nil }
+            let identity = row.identity.trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = identity.isEmpty ? "local-\(mailbox.handle)-\(row.id)" : identity
+            let header = MailTriage.Header(id: id, sender: sender, subject: row.subject,
+                                           date: fetched.addingTimeInterval(-row.age), snippet: "")
+            return Entry(header: header, localID: row.id, mailbox: mailbox)
         }
     }
 }
