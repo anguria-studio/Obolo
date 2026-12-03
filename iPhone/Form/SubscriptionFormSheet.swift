@@ -177,7 +177,7 @@ struct SubscriptionFormSheet: View {
                 // What goes in with the save, and the lookup still under way as it starts: one
                 // that ends while the library writes is no longer fetching after it.
                 let withSave = logo.logo(for: prepared)
-                let pending = withSave == nil && logo.isFetching(prepared) ? logo.lookup : nil
+                let pending = logo.lookupUnderWay(for: prepared)
                 let saved = try await model.save(
                     prepared, replacing: original, copying: copying, logo: withSave, rate: typedRate
                 )
@@ -186,7 +186,7 @@ struct SubscriptionFormSheet: View {
                 if let pending {
                     Task { [logo, model] in
                         await pending.value
-                        if let found = logo.logo(for: prepared) { await model.applyLogo(found, to: saved.id) }
+                        if let found = logo.foundLater(for: prepared, saved: withSave) { await model.applyLogo(found, to: saved.id) }
                     }
                 }
                 dismiss()

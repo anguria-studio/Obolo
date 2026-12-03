@@ -74,6 +74,18 @@ final class FormLogo {
         Self.domain(draft).map { state == .fetching($0) } ?? false
     }
 
+    /// The lookup still under way for `draft` as it is saved: after "Fetch again" too, while
+    /// the earlier logo is the one that goes in with the save.
+    func lookupUnderWay(for draft: SubscriptionDraft) -> Task<Void, Never>? {
+        isFetching(draft) ? lookup : nil
+    }
+
+    /// What that lookup brought, once it ended, unless it is what went in with the save.
+    func foundLater(for draft: SubscriptionDraft, saved: Found?) -> Found? {
+        guard let found = logo(for: draft), found != saved else { return nil }
+        return found
+    }
+
     /// The panel's button.
     func title(_ domain: String) -> String {
         switch state {

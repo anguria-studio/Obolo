@@ -105,6 +105,24 @@ struct PhoneLogoTests {
         #expect(fetcher.asked.count == 2)
     }
 
+    @Test("Fetch again, then Save: the save waits for the new logo, and doesn't apply the same one twice")
+    func fetchAgainThenSave() async {
+        let first = Self.png(128), second = Self.png(200)
+        let form = FormLogo(fetcher: StubFetcher(logo: first, later: second), original: nil)
+        form.fetch("spotify.com")
+        await form.lookup?.value
+        let saved = form.logo(for: typed("spotify.com"))
+        #expect(saved?.logo == first && form.lookupUnderWay(for: typed("spotify.com")) == nil)
+        #expect(form.foundLater(for: typed("spotify.com"), saved: saved) == nil)
+        // Fetch again: the earlier logo goes in with the save, and the lookup is still waited for.
+        form.fetch("spotify.com")
+        #expect(form.logo(for: typed("spotify.com")) == saved)
+        let pending = form.lookupUnderWay(for: typed("spotify.com"))
+        #expect(pending != nil)
+        await pending?.value
+        #expect(form.foundLater(for: typed("spotify.com"), saved: saved)?.logo == second)
+    }
+
     @Test("A failed lookup keeps the letter, and says so in the panel only")
     func failure() async {
         for answer in [nil, Self.png(16), Data("<html>".utf8)] {
@@ -228,11 +246,14 @@ struct PhoneLogoTests {
 /// Answers with what it was given, and notes what it was asked.
 private final class StubFetcher: LogoFetching {
     private let logo: Data?
+    private let later: Data?
     private let isSlow: Bool
     private let log = OSAllocatedUnfairLock(initialState: [(String, Bool)]())
 
-    init(logo: Data?, isSlow: Bool = false) {
+    /// `later` answers every lookup after the first.
+    init(logo: Data?, later: Data? = nil, isSlow: Bool = false) {
         self.logo = logo
+        self.later = later
         self.isSlow = isSlow
     }
 
@@ -240,9 +261,12 @@ private final class StubFetcher: LogoFetching {
     var usedGoogle: [Bool] { log.withLock { Array(Set($0.map(\.1))) } }
 
     func fetchWithDarkVariant(domain: String, allowGoogleFallback: Bool) async -> (logo: Data?, dark: Data?) {
-        log.withLock { $0.append((domain, allowGoogleFallback)) }
+        let isFirst = log.withLock {
+            $0.append((domain, allowGoogleFallback))
+            return $0.count == 1
+        }
         if isSlow { try? await Task.sleep(for: .seconds(5)) }
-        return (logo, nil)
+        return (isFirst ? logo : later ?? logo, nil)
     }
 
     func fetchDarkVersion(domain: String) async -> Data? { nil }
