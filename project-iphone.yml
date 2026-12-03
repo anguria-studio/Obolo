@@ -101,12 +101,14 @@ targets:
     platform: macOS
     sources:
       - path: iPhone/PhoneLibrary.swift
+      - path: iPhone/WriteTurns.swift
+      - path: iPhone/PanelDismissal.swift
       - path: iPhone/Logos
       - path: iPhone/Home/HomeGeometry.swift
       - path: iPhone/Home/CubeHit.swift
       - path: iPhone/Home/RingHit.swift
       - path: iPhone/Home/HomeFigures.swift
-      - path: iPhone/Home/HomePlaces.swift
+      - path: iPhone/Home/HomePick.swift
       - path: iPhone/Home/HomeBuild.swift
       - path: iPhone/Home/Onboarding.swift
       - path: iPhone/All/AllModel.swift

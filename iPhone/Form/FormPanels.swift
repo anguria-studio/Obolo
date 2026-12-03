@@ -16,25 +16,61 @@ struct FormPanel: Identifiable {
     let kind: Kind
     /// Its button or its row, in the screen's coordinates.
     let anchor: CGRect
+
+    fileprivate var panelAnchor: CGRect {
+        if case .icon = kind { return anchor.insetBy(dx: -4, dy: 0) }
+        return anchor
+    }
+
+    fileprivate var edge: HorizontalAlignment {
+        if case .repeats = kind { return .trailing }
+        return .leading
+    }
+
+    fileprivate var gap: CGFloat {
+        switch kind {
+        case .icon: 9
+        case .currency: 8
+        case .category, .repeats: 6
+        }
+    }
 }
 
 extension View {
     func formPanels(
         _ panel: Binding<FormPanel?>, draft: Binding<SubscriptionDraft>, cycle: Binding<FormCycle>,
-        logo: FormLogo, storedIcon: Icon, model: PhoneLibrary, onOther: @escaping () -> Void
+        logo: FormLogo, storedIcon: Icon, model: PhoneLibrary, onDismiss: @escaping () -> Void, onOther: @escaping () -> Void
     ) -> some View {
-        fullScreenCover(item: panel) { shown in
-            FormPanelLayer(
-                panel: shown, draft: draft, cycle: cycle, logo: logo, storedIcon: storedIcon, model: model, onOther: onOther
-            ) {
-                PhonePanels.withoutAnimation { panel.wrappedValue = nil }
-            }
-            .presentationBackground(.clear)
-        }
+        modifier(PhonePanelPresenter(
+            item: panel, anchor: \.panelAnchor, edge: \.edge, gap: \.gap, onDismiss: onDismiss,
+            spotlight: { FormPanelSpotlight(panel: $0, draft: draft, logo: logo) }
+        ) { shown, close in
+            FormPanelContent(
+                panel: shown, draft: draft, cycle: cycle, logo: logo, storedIcon: storedIcon, model: model, onOther: onOther, close: close
+            )
+        })
     }
 }
 
-private struct FormPanelLayer: View {
+private struct FormPanelSpotlight: View {
+    let panel: FormPanel
+    @Binding var draft: SubscriptionDraft
+    let logo: FormLogo
+
+    var body: some View {
+        if case .icon(let subscription) = panel.kind {
+            PhoneIcon(subscription: drawn(subscription), size: 56, unsaved: logo.logo(for: draft))
+        }
+    }
+
+    private func drawn(_ subscription: Subscription) -> Subscription {
+        var result = subscription
+        result.icon = draft.icon
+        return result
+    }
+}
+
+private struct FormPanelContent: View {
     let panel: FormPanel
     @Binding var draft: SubscriptionDraft
     @Binding var cycle: FormCycle
@@ -42,43 +78,31 @@ private struct FormPanelLayer: View {
     let storedIcon: Icon
     let model: PhoneLibrary
     let onOther: () -> Void
-    let onClosed: () -> Void
-
-    @Environment(\.locale) private var locale
+    let close: PanelClose
 
     var body: some View {
         switch panel.kind {
-        case .icon(let subscription):
-            PhonePanelLayer(
-                anchor: panel.anchor.insetBy(dx: -4, dy: 0), gap: 9, onClosed: onClosed,
-                spotlight: { PhoneIcon(subscription: drawn(subscription), size: 56, unsaved: logo.logo(for: draft)) }
-            ) { close in
-                FormIconPanel(draft: $draft, logo: logo, storedIcon: storedIcon, onClose: close)
-            }
+        case .icon:
+            FormIconPanel(draft: $draft, logo: logo, storedIcon: storedIcon, onClose: { close() })
         case .currency:
-            PhonePanelLayer(anchor: panel.anchor, onClosed: onClosed) { close in
-                FormCurrencyPanel(choices: choices, current: draft.currency) { code in
-                    draft.setCurrency(code)
-                    close()
-                } onClose: { close() }
-            }
+            FormCurrencyPanel(choices: choices, current: draft.currency) { code in
+                close { draft.setCurrency(code) }
+            } onClose: { close() }
         case .category:
-            PhonePanelLayer(anchor: panel.anchor, gap: 6, onClosed: onClosed) { close in
-                FormCategoryPanel(categories: model.document.categories.sorted { $0.sortOrder < $1.sortOrder }, current: draft.categoryID, width: panel.anchor.width) { id in
+            FormCategoryPanel(categories: model.document.categories.sorted { $0.sortOrder < $1.sortOrder }, current: draft.categoryID, width: panel.anchor.width) { id in
+                close(onAccept: { UISelectionFeedbackGenerator().selectionChanged() }) {
                     draft.categoryID = id
-                    close()
-                } onClose: { close() }
-            }
+                }
+            } onClose: { close() }
         case .repeats:
-            PhonePanelLayer(anchor: panel.anchor, edge: .trailing, gap: 6, onClosed: onClosed) { close in
-                FormListPanel(title: "Repeats", identifier: "repeats-panel", onClose: close) {
-                    ForEach(FormCycle.Choice.allCases, id: \.self) { choice in
-                        PanelRow(
-                            title: choice == .other ? "Other…" : choice.rawValue,
-                            isCurrent: choice == cycle.choice, hasLine: choice != .weekly, picks: true
-                        ) {
+            FormListPanel(title: "Repeats", identifier: "repeats-panel", onClose: { close() }) {
+                ForEach(FormCycle.Choice.allCases, id: \.self) { choice in
+                    PanelRow(
+                        title: choice == .other ? "Other…" : choice.rawValue,
+                        isCurrent: choice == cycle.choice, hasLine: choice != .weekly, picks: true
+                    ) {
+                        close {
                             cycle.pick(choice)
-                            close()
                             if choice == .other { onOther() }
                         }
                     }
@@ -90,12 +114,6 @@ private struct FormPanelLayer: View {
     private var choices: [String] {
         let choices = model.currencyChoices
         return choices.contains(draft.currency) ? choices : choices + [draft.currency]
-    }
-
-    private func drawn(_ subscription: Subscription) -> Subscription {
-        var result = subscription
-        result.icon = draft.icon
-        return result
     }
 }
 
@@ -236,7 +254,7 @@ private struct FormCategoryPanel: View {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible())], spacing: 4) {
                         ForEach(categories) { category in
                             let isCurrent = category.id == current
-                            Button { UISelectionFeedbackGenerator().selectionChanged(); onPick(category.id) } label: {
+                            Button { onPick(category.id) } label: {
                                 HStack(spacing: 10) {
                                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                                         .fill(PhoneDS.category(category.tint))

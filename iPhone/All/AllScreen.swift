@@ -4,6 +4,9 @@ import SwiftUI
 /// Every subscription as a card, filtered and sorted, with a search that a pull reveals.
 struct AllScreen: View {
     let model: PhoneLibrary
+    @Binding var sortPanel: MenuPanelRequest?
+    let onDetail: (Subscription.ID) -> Void
+    let onAdd: () -> Void
 
     @AppStorage("allSorting") private var sorting = AllSorting()
     @State private var filter = PhoneAllFilter.active
@@ -23,9 +26,6 @@ struct AllScreen: View {
     @State private var position = ScrollPosition(edge: .top)
     /// Read only by the header itself, so that following a finger redraws nothing else.
     @State private var headerState = AllHeaderState()
-    @State private var sortPanel: MenuPanelRequest?
-    @State private var detail: DetailRoute?
-    @State private var editor: EditorRoute?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
@@ -51,21 +51,16 @@ struct AllScreen: View {
             }
         }
         .background(PhoneDS.Palette.bg100)
-        .menuPanel($sortPanel)
         .onChange(of: contents.inactiveCount, initial: true) { _, count in
             if count == 0 { filter = .active }
         }
         #if DEBUG
         .onChange(of: model.isLoaded, initial: true) { _, isLoaded in
             guard isLoaded, let name = UserDefaults.standard.string(forKey: "detail") else { return }
-            detail = model.document.subscriptions.first { $0.name == name }.map { DetailRoute(id: $0.id) }
+            if let row = model.document.subscriptions.first(where: { $0.name == name }) { onDetail(row.id) }
         }
         .onAppear { if UserDefaults.standard.bool(forKey: "allCancelled") { filter = .inactive } }
         #endif
-        .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
-        .sheet(item: $editor) { route in
-            SubscriptionFormSheet(model: model, original: route.original, draft: route.draft)
-        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refreshLedger() }
         }
@@ -193,16 +188,12 @@ struct AllScreen: View {
                             row: row,
                             text: AllCardText(row, sort: sorting.sort, ledger: model.ledger),
                             showsCategory: group.category == nil,
-                            onOpen: { open(row) }
+                            onOpen: { onDetail(row.id) }
                         )
                     }
                 }
             }
         }
-    }
-
-    private func open(_ row: SubscriptionSummary) {
-        detail = DetailRoute(id: row.id)
     }
 
     // MARK: Header
@@ -433,7 +424,7 @@ struct AllScreen: View {
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 300)
-            Button("Add subscription") { editor = EditorRoute(original: nil, draft: model.newDraft()) }
+            Button("Add subscription", action: onAdd)
                 .font(PhoneDS.font(.sansMedium, 15))
                 .foregroundStyle(PhoneDS.Palette.ink)
                 .padding(.horizontal, 18)
@@ -447,14 +438,6 @@ struct AllScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
-    }
-
-    private struct DetailRoute: Identifiable { let id: Subscription.ID }
-
-    private struct EditorRoute: Identifiable {
-        let id = UUID()
-        let original: Subscription?
-        let draft: SubscriptionDraft
     }
 }
 

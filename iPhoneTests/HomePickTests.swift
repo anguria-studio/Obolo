@@ -4,7 +4,7 @@ import Testing
 
 /// A pick follows its subscription or category when the library changes under it.
 @Suite("Home picks follow the library")
-struct HomePlacesTests {
+struct HomePickTests {
     private static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
@@ -57,22 +57,20 @@ struct HomePlacesTests {
 
     /// The subscription picked on Subs, by name, before and after.
     private func tick(_ name: String, _ after: [Subscription]) -> String? {
-        let new = Self.ledger(after).homeBreakdown
-        let place = before.railItems.firstIndex { $0.name == name }
-        return HomePlaces(tick: place).followed(from: before, to: new).tick.map { new.railItems[$0].name }
+        let new = Self.ledger(after).homeBreakdown.railItems
+        let item = before.railItems.first { $0.name == name }!
+        return HomePick.subscription(item.id).tick(in: new).map { new[$0].name }
     }
 
-    /// The category picked by its arc and by its slab, and the lit piece's subscription.
+    /// The category picked by its arc and slab, and the lit piece's subscription.
     private func category(_ name: String, piece: String? = nil, _ after: [Subscription]) -> (arc: String?, slab: String?, piece: String?) {
         let new = Self.ledger(after).homeBreakdown
-        let place = before.slices.firstIndex { $0.category.name == name }!
-        let lit = piece.flatMap { piece in before.slices[place].items.firstIndex { $0.name == piece } }
-        let next = HomePlaces(arc: place, slab: place, piece: lit).followed(from: before, to: new)
-        return (
-            next.arc.map { new.slices[$0].category.name },
-            next.slab.map { new.slices[$0].category.name },
-            next.slab.flatMap { slab in next.piece.map { new.slices[slab].items[$0].name } }
-        )
+        let slice = before.slices.first { $0.category.name == name }!
+        let lit = piece.flatMap { name in slice.items.first { $0.name == name } }.map { HomePick.Piece.subscription($0.id) }
+        let arc = HomePick.arc(slice.id).arc(in: new).map { new.slices[$0].category.name }
+        guard let place = HomePick.category(slice.id, piece: lit).category(in: new) else { return (arc, nil, nil) }
+        let updated = new.slices[place.slab]
+        return (arc, updated.category.name, place.piece.map { updated.items[$0].name })
     }
 
     @Test("The sample's rail order")
@@ -145,16 +143,16 @@ struct HomePlacesTests {
         #expect(category("AI tools", piece: "B", after) == ("AI tools", "AI tools", "B"))
     }
 
-    @Test("Everything removed, nothing picked, and places already past the end")
+    @Test("A removed pick stays cleared if its old drawing place is reused")
     func nothing() {
-        #expect(tick("A", []) == nil)
-        #expect(category("AI tools", piece: "A", []) == (nil, nil, nil))
         let empty = Self.ledger([]).homeBreakdown
-        #expect(HomePlaces().followed(from: before, to: empty) == HomePlaces())
-        let past = HomePlaces(tick: 99, arc: 99, slab: 99, piece: 99)
-        #expect(past.followed(from: before, to: before) == HomePlaces())
-        #expect(past.followed(from: empty, to: before) == HomePlaces())
-        #expect(HomePlaces(slab: 0, piece: 99).followed(from: before, to: before) == HomePlaces(slab: 0))
+        let slice = before.slices.first!
+        let item = slice.items[0]
+        let picks: [HomePick] = [.none, .subscription(item.id), .arc(slice.id), .category(slice.id, piece: .subscription(item.id))]
+        for pick in picks {
+            #expect(pick.retained(in: empty) == .none)
+            #expect(pick.retained(in: empty).retained(in: before) == .none)
+        }
     }
 
     @Test("The rest of a crowded category stays the rest, while there is one")
@@ -162,22 +160,44 @@ struct HomePlacesTests {
         let many = (0..<8).map { Self.subscription("S\($0)", "\(20 - $0)", "Streaming") }
         let old = Self.ledger(many).homeBreakdown
         let last = CategoryPiece.most - 1
-        func follow(_ piece: Int, _ after: [Subscription]) -> HomePlaces {
-            HomePlaces(slab: 0, piece: piece).followed(from: old, to: Self.ledger(after).homeBreakdown)
+        let slice = old.slices[0]
+        let whole = HomePick.category(slice.id, piece: nil)
+        func follow(_ piece: Int, _ after: [Subscription]) -> HomePick {
+            HomePick.category(slice.id, piece: .init(piece, in: slice)).retained(in: Self.ledger(after).homeBreakdown)
         }
-        #expect(follow(last, Array(many.dropLast())) == HomePlaces(slab: 0, piece: last))
-        #expect(follow(last, Array(many.prefix(6))) == HomePlaces(slab: 0))
+        #expect(follow(last, Array(many.dropLast())) == .category(slice.id, piece: .remaining))
+        #expect(follow(last, Array(many.prefix(6))) == whole)
         // One that a dearer subscription pushes into the rest.
-        #expect(follow(last - 1, many + [Self.subscription("T", "99", "Streaming")]) == HomePlaces(slab: 0))
+        #expect(follow(last - 1, many + [Self.subscription("T", "99", "Streaming")]) == whole)
     }
 
-    @Test("The picked month is a date: it needs no following, even in an empty library")
+    @Test("The picked month stays selected even if the library is empty")
     func month() {
         let empty = Self.ledger([])
         let picked = Self.day(2025, 9, 1)
+        let month = SharedMonth(picked, calendar: Self.calendar)
+        #expect(HomePick.month(month).retained(in: empty.homeBreakdown) == .month(month))
         #expect(HomeFigures(ledger: empty, month: picked).month == picked)
         #expect(MonthsYear(ledger: empty, year: 2025).columns.count == MonthsGeometry.columns)
         #expect(MonthsYear(ledger: Self.ledger(Self.library), year: 2025).columns.count == MonthsGeometry.columns)
         _ = MonthPickerModel(ledger: empty, picked: picked)
+    }
+
+    @Test("A picked month keeps its column when the time zone crosses a month and year")
+    func monthTimeZone() throws {
+        let start = Self.day(2026, 1, 1)
+        let picked = SharedMonth(start, calendar: Self.calendar)
+        var west = Self.calendar
+        west.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        #expect(SharedMonth(start, calendar: west) == SharedMonth(year: 2025, index: 11))
+
+        let library = Ledger(document: Self.ledger(Self.library).document, today: start, calendar: west)
+        let figures = HomeFigures(ledger: library, month: picked.start(in: west))
+        let plot = MonthsYear(ledger: library, year: picked.year)
+        let index = try #require(plot.columnIndex(for: picked))
+        #expect(index == 0)
+        #expect(plot.columns[index].start == figures.month)
+        #expect(SharedMonth(figures.month, calendar: west) == picked)
+        #expect(MonthsYear(ledger: library, year: 2025).columnIndex(for: picked) == nil)
     }
 }

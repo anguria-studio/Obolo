@@ -337,8 +337,8 @@ struct FormAmount: View {
 
 extension View {
     /// Asks before a sheet that holds unsaved work is swiped away.
-    func sheetDismissal(isBlocked: Bool, onAttempt: @escaping () -> Void) -> some View {
-        background(SheetDismissal(isBlocked: isBlocked, onAttempt: onAttempt))
+    func sheetDismissal(isBlocked: Bool, onPresented: @escaping () -> Void, onAttempt: @escaping () -> Void) -> some View {
+        background(SheetDismissal(isBlocked: isBlocked, onPresented: onPresented, onAttempt: onAttempt))
             .interactiveDismissDisabled(isBlocked)
     }
 }
@@ -347,6 +347,7 @@ extension View {
 /// everything else.
 private struct SheetDismissal: UIViewControllerRepresentable {
     let isBlocked: Bool
+    let onPresented: () -> Void
     let onAttempt: () -> Void
 
     func makeCoordinator() -> Delegate { Delegate() }
@@ -355,6 +356,7 @@ private struct SheetDismissal: UIViewControllerRepresentable {
 
     func updateUIViewController(_ probe: Probe, context: Context) {
         context.coordinator.isBlocked = isBlocked
+        context.coordinator.onPresented = onPresented
         context.coordinator.onAttempt = onAttempt
     }
 
@@ -370,6 +372,7 @@ private struct SheetDismissal: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            delegate.onPresented()
             var top: UIViewController = self
             while let parent = top.parent { top = parent }
             guard let presentation = top.presentationController, presentation.delegate !== delegate else { return }
@@ -380,6 +383,7 @@ private struct SheetDismissal: UIViewControllerRepresentable {
 
     final class Delegate: NSObject, UIAdaptivePresentationControllerDelegate {
         var isBlocked = false
+        var onPresented: () -> Void = {}
         var onAttempt: () -> Void = {}
         weak var original: (any UIAdaptivePresentationControllerDelegate)?
 

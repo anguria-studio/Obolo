@@ -61,11 +61,8 @@ struct RatesPage: View {
         .onDisappear(perform: close)
         .phonePanel($currencies, anchor: \.anchor, edge: .trailing) { _, closePanel in
             FormCurrencyPanel(choices: choices, current: "") { code in
-                closePanel()
-                adding = code
-                // Once the panel has gone, the keyboard can come.
-                Task {
-                    try? await Task.sleep(for: .milliseconds(250))
+                closePanel {
+                    adding = code
                     open(code)
                 }
             } onClose: { closePanel() }

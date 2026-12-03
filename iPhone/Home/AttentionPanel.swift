@@ -30,33 +30,13 @@ struct AttentionRequest: Identifiable {
 
 extension View {
     /// Shows the panel over everything, as the month panel is. A pick runs once it has closed.
-    func attentionPanel(_ request: Binding<AttentionRequest?>) -> some View {
-        modifier(AttentionPanelPresenter(request: request))
-    }
-}
-
-private struct AttentionPanelPresenter: ViewModifier {
-    @Binding var request: AttentionRequest?
-    @State private var pending: (() -> Void)?
-
-    func body(content: Content) -> some View {
-        content.fullScreenCover(item: $request, onDismiss: {
-            let action = pending
-            pending = nil
-            action?()
-        }) { shown in
-            PhonePanelLayer(anchor: shown.anchor, edge: .trailing) {
-                PhonePanels.withoutAnimation { request = nil }
-            } spotlight: {
-                AttentionPill(count: shown.rows.count)
-            } panel: { close in
-                AttentionPanel(request: shown, onClose: close) { id in
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    pending = { shown.onPick(id) }
-                    close()
-                }
+    func attentionPanel(_ request: Binding<AttentionRequest?>, onDismiss: @escaping () -> Void = {}) -> some View {
+        phonePanelWithSpotlight(request, anchor: \.anchor, edge: .trailing, gap: 8, onDismiss: onDismiss) { shown in
+            AttentionPill(count: shown.rows.count)
+        } panel: { shown, close in
+            AttentionPanel(request: shown, onClose: { close() }) { id in
+                close(onAccept: { UISelectionFeedbackGenerator().selectionChanged() }) { shown.onPick(id) }
             }
-            .presentationBackground(.clear)
         }
     }
 }
