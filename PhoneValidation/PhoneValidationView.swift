@@ -14,6 +14,8 @@ struct PhoneValidationView: View {
     @State private var errorMessage: String?
     @State private var isChangingSync = false
     @State private var isResolvingConflict = false
+    /// For an iCloud rate that came without its currency: the one it was typed in.
+    @State private var quotes: [SyncRecordID: String] = [:]
 
     var body: some View {
         NavigationStack {
@@ -115,7 +117,17 @@ struct PhoneValidationView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ConflictValues(conflict: conflict)
                     Button("Keep iPhone Version") { resolve(conflict, choice: .local) }
+                    if conflict.needsQuoteCurrency {
+                        Picker("iCloud rate typed in", selection: Binding(
+                            get: { quotes[conflict.recordID] ?? "" },
+                            set: { quotes[conflict.recordID] = $0.isEmpty ? nil : $0 }
+                        )) {
+                            Text("Pick a currency").tag("")
+                            ForEach(conflict.quoteChoices(from: model.document.currencyChoices), id: \.self) { Text($0).tag($0) }
+                        }
+                    }
                     Button("Keep iCloud Version") { resolve(conflict, choice: .remote) }
+                        .disabled(conflict.needsQuoteCurrency && quotes[conflict.recordID] == nil)
                 }
                 .buttonStyle(.borderless)
                 .disabled(isResolvingConflict || !model.isSyncEnabled)
@@ -201,7 +213,7 @@ struct PhoneValidationView: View {
         guard !isResolvingConflict, model.status.conflicts.contains(conflict) else { return }
         isResolvingConflict = true
         Task {
-            await model.resolveConflict(conflict.id, choice: choice)
+            await model.resolveConflict(conflict.id, choice: choice, quotedIn: quotes[conflict.recordID])
             isResolvingConflict = false
         }
     }
