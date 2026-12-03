@@ -90,17 +90,19 @@ protocol CloudSyncService: Sendable {
     /// network upload.
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) async
 
-    /// Applies one version of a conflict that the user reviewed. `quotedIn` is the
-    /// currency the user says iCloud's rate was typed in, when it came without one
-    /// (`SyncConflict.needsQuoteCurrency`); without it, such a rate stays in review.
+    /// Applies one version of a conflict that the user reviewed, and says whether it did.
     ///
     /// `reviewed` is the conflict as the user saw it: once a newer edit has replaced it,
-    /// the choice was about something else, and nothing happens.
+    /// the choice was about something else, and nothing happens. `keeping` is what the
+    /// user saw keeping iCloud's rate would do, when it came without its currency
+    /// (`SyncConflict.needsQuoteCurrency`): without it, or once the rates here have
+    /// changed what it does, nothing happens either, and the user is asked again.
+    @discardableResult
     func resolveConflict(
         _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
-        quotedIn: String?
-    ) async
+        keeping: SyncRateChoice?
+    ) async -> Bool
 
     /// Starts a new sync session after the iCloud account or private zone changed.
     /// The caller must make a local backup before it calls this method.
@@ -125,8 +127,9 @@ protocol CloudSyncService: Sendable {
 extension CloudSyncService {
     func fetchLatest() async {}
 
-    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice) async {
-        await resolveConflict(reviewed, choice: choice, quotedIn: nil)
+    @discardableResult
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice) async -> Bool {
+        await resolveConflict(reviewed, choice: choice, keeping: nil)
     }
 }
 
@@ -145,8 +148,8 @@ struct DisabledCloudSyncService: CloudSyncService {
     func resolveConflict(
         _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
-        quotedIn: String?
-    ) async {}
+        keeping: SyncRateChoice?
+    ) async -> Bool { false }
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {}
 

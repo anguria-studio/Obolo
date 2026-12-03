@@ -12,7 +12,8 @@ struct QuoteCurrencySheet: View {
     /// The library here, to say what keeping the rate does to it.
     let document: SyncedDocument
     let cancel: () -> Void
-    let use: (String) -> Void
+    /// What keeping it does, as shown.
+    let use: (SyncRateChoice) -> Void
 
     @State private var search = ""
     @State private var picked: String?
@@ -33,7 +34,7 @@ struct QuoteCurrencySheet: View {
                 }
             }
             .frame(minHeight: 220)
-            if let picked, let kept = conflict.keepingRemoteRate(quotedIn: picked, in: document) {
+            if let kept {
                 ForEach(kept.effects, id: \.self) { effect in
                     Text(effect.text(locale: .current)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -44,14 +45,18 @@ struct QuoteCurrencySheet: View {
                 Button("Cancel", role: .cancel, action: cancel)
                     .keyboardShortcut(.cancelAction)
                 Button(picked.map { "Use iCloud, in \($0)" } ?? "Use iCloud") {
-                    if let picked { use(picked) }
+                    if let kept { use(kept) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(picked == nil)
+                .disabled(kept == nil)
             }
         }
         .padding(20)
         .frame(width: 420, height: 480)
+    }
+
+    private var kept: SyncRateChoice? {
+        picked.flatMap { conflict.keepingRemoteRate(quotedIn: $0, in: document) }
     }
 
     private var matches: [String] {

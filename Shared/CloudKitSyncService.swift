@@ -1035,8 +1035,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     func resolveConflict(
         _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
-        quotedIn: String?
-    ) async {
+        keeping: SyncRateChoice?
+    ) async -> Bool {
         await waitForRemoteReplay()
         let recordID = reviewed.recordID
         guard isRunning,
@@ -1045,13 +1045,21 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
               !state.accountNeedsApproval,
               let conflict = state.conflicts.first(where: { $0.recordID == recordID }),
               // A newer edit since makes the choice about something the user didn't see.
-              conflict == reviewed
-        else { return }
-        // iCloud's rate of unknown currency, in the one the user picked. Without one, it
-        // would only come back as the same conflict.
-        guard let localDocument = latestLocalSnapshot?.document else { return }
-        let changes = conflict.resolution(choice, quotedIn: quotedIn, in: localDocument)
-        guard !changes.isEmpty else { return }
+              conflict == reviewed,
+              let localDocument = latestLocalSnapshot?.document
+        else { return false }
+        let changes: [SyncChange]
+        if choice == .remote, conflict.needsQuoteCurrency {
+            // iCloud's rate of unknown currency, in the one the user picked, doing what the
+            // user saw it do. A sync since may have changed that.
+            guard let keeping,
+                  let now = conflict.keepingRemoteRate(quotedIn: keeping.quotedIn, in: localDocument),
+                  now.effects == keeping.effects
+            else { return false }
+            changes = now.changes
+        } else {
+            changes = [conflict.resolution(choice)]
+        }
 
         switch choice {
         case .local:
@@ -1065,16 +1073,18 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 self.state = state
                 if state.canSendRecords { refreshEnginePendingChanges() }
                 await publishStatus(phase: .syncing)
+                return true
             } catch {
                 await publishStatus(
                     phase: .failed,
                     message: "Obolo cannot save the conflict choice. \(error.localizedDescription)"
                 )
+                return false
             }
 
         case .remote:
             guard let local = latestLocalSnapshot?.document,
-                  let receiveRemoteChanges else { return }
+                  let receiveRemoteChanges else { return false }
             let selectedRemote = local.applying(SyncChangeSet(changes: changes))
             guard let merge = await receiveRemoteChanges(local, selectedRemote, nil),
                   let latestState = self.state,
@@ -1084,7 +1094,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                     phase: .failed,
                     message: "Obolo cannot apply the iCloud version."
                 )
-                return
+                return false
             }
             let result = merge.result
             latestLocalSnapshot = latestLocalSnapshot?.afterApplying(merge)
@@ -1095,11 +1105,11 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 )
             } catch {
                 await publishStatus(phase: .failed, message: "Obolo cannot save the iCloud logo. \(error.localizedDescription)")
-                return
+                return false
             }
 
             guard var currentState = self.state,
-                  !currentState.accountNeedsApproval else { return }
+                  !currentState.accountNeedsApproval else { return false }
             currentState.conflicts.removeAll { $0.recordID == recordID }
             currentState.pendingRemoteAssets.removeValue(
                 forKey: CloudKitRecordCodec.recordID(for: recordID).recordName
@@ -1118,11 +1128,13 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 self.state = currentState
                 if currentState.canSendRecords { refreshEnginePendingChanges() }
                 await publishCurrentStatus()
+                return true
             } catch {
                 await publishStatus(
                     phase: .failed,
                     message: "Obolo cannot save the conflict choice. \(error.localizedDescription)"
                 )
+                return false
             }
         }
     }

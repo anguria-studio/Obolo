@@ -78,9 +78,13 @@ struct DataPane: View {
                 document: SyncedDocument(document: model.document)
             ) {
                 quotingConflict = nil
-            } use: { code in
+            } use: { kept in
                 quotingConflict = nil
-                Task { await model.resolveCloudSyncConflict(conflict, choice: .remote, quotedIn: code) }
+                Task {
+                    // The rates changed what it does meanwhile: the user looks again.
+                    guard !(await model.resolveCloudSyncConflict(conflict, choice: .remote, keeping: kept)) else { return }
+                    quotingConflict = model.cloudSyncStatus.conflicts.first { $0.recordID == conflict.recordID }
+                }
             }
         }
         .sheet(item: $presentedReview) { review in
@@ -395,11 +399,11 @@ struct DataPane: View {
         }
     }
 
-    private func resolvePendingConflict(_ choice: SyncConflictChoice, quotedIn: String? = nil) {
+    private func resolvePendingConflict(_ choice: SyncConflictChoice) {
         guard let conflict = pendingCloudConflict else { return }
         pendingCloudConflict = nil
         Task {
-            await model.resolveCloudSyncConflict(conflict, choice: choice, quotedIn: quotedIn)
+            await model.resolveCloudSyncConflict(conflict, choice: choice)
         }
     }
 

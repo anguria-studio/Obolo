@@ -82,7 +82,7 @@ private actor LedgerSync: CloudSyncService {
         }
     }
 
-    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, quotedIn: String?) {}
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice?) -> Bool { true }
     func approveCurrentAccount(localDocument: SyncedDocument) {}
 
     func stop() {

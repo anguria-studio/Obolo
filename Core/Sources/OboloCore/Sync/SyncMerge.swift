@@ -166,6 +166,12 @@ public struct SyncRateChoice: Equatable, Sendable {
     /// Besides the rate itself.
     public var effects: [Effect]
 
+    public init(quotedIn: String, changes: [SyncChange], effects: [Effect]) {
+        self.quotedIn = quotedIn
+        self.changes = changes
+        self.effects = effects
+    }
+
     public enum Effect: Hashable, Sendable {
         /// A typed rate that goes.
         case replaces(currency: String, rate: SyncedManualRate)

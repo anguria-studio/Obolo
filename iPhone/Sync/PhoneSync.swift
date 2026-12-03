@@ -215,10 +215,18 @@ final class PhoneSync {
         return result
     }
 
-    /// `reviewed` as it was on screen.
-    func resolve(_ reviewed: SyncConflict, _ choice: SyncConflictChoice, quotedIn: String? = nil) async {
-        guard let session, status.conflicts.contains(reviewed) else { return }
-        await send(in: session) { await $0.resolveConflict(reviewed, choice: choice, quotedIn: quotedIn) }.value
+    /// `reviewed` as it was on screen, and `keeping` what keeping iCloud's rate did there.
+    /// Whether it was applied: not once either changed meanwhile.
+    @discardableResult
+    func resolve(_ reviewed: SyncConflict, _ choice: SyncConflictChoice, keeping: SyncRateChoice? = nil) async -> Bool {
+        guard let session, status.conflicts.contains(reviewed) else { return false }
+        let applied = Applied()
+        await send(in: session) { applied.value = await $0.resolveConflict(reviewed, choice: choice, keeping: keeping) }.value
+        return applied.value
+    }
+
+    @MainActor private final class Applied {
+        var value = false
     }
 
     private func act(_ work: @escaping @MainActor () async -> Void) async {

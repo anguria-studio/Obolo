@@ -15,6 +15,8 @@ struct CloudConflictPage: View {
     @State private var quotedIn: String?
     @State private var currencies: CurrencyRoute?
     @State private var pickFrame: CGRect = .zero
+    /// The rates here changed what keeping iCloud's rate does, between looking and choosing.
+    @State private var askedAgain = false
     @Environment(\.locale) private var locale
 
     private var conflict: SyncConflict? { sync.status.conflicts.first { $0.recordID == id } }
@@ -38,6 +40,7 @@ struct CloudConflictPage: View {
             ) { code in
                 close()
                 quotedIn = code
+                askedAgain = false
                 choice = .remote
             } onClose: { close() }
         }
@@ -60,9 +63,10 @@ struct CloudConflictPage: View {
                 guard let conflict else { return }
                 isDeciding = true
                 Task {
-                    await sync.resolve(conflict, choice, quotedIn: quotedIn)
+                    let applied = await sync.resolve(conflict, choice, keeping: choice == .remote ? kept : nil)
                     isDeciding = false
-                    leave()
+                    // Otherwise the page shows what it does now, to choose again.
+                    if applied { leave() } else { askedAgain = true }
                 }
             }
             .buttonStyle(PhoneButtonStyle(isPrimary: true))
@@ -77,7 +81,7 @@ struct CloudConflictPage: View {
 
     /// iCloud's rate is picked, and has no currency yet.
     private var needsQuote: Bool {
-        choice == .remote && conflict?.needsQuoteCurrency == true && quotedIn == nil
+        choice == .remote && conflict?.needsQuoteCurrency == true && kept == nil
     }
 
     private var quotePicker: some View {
@@ -92,11 +96,15 @@ struct CloudConflictPage: View {
     /// What keeping iCloud's rate does besides, once its currency is picked.
     private var quoteNote: LocalizedStringKey {
         let intro = "The iCloud rate came from an older Obolo without its currency. To use it, pick the currency it was typed in."
-        guard let conflict, let quotedIn,
-              let kept = conflict.keepingRemoteRate(quotedIn: quotedIn, in: SyncedDocument(document: model.document)),
-              !kept.effects.isEmpty
-        else { return LocalizedStringKey(intro) }
-        return LocalizedStringKey(([intro] + kept.effects.map { $0.text(locale: locale) }).joined(separator: " "))
+        let again = askedAgain ? ["The rates here changed meanwhile. Check what it does now."] : []
+        let effects = kept?.effects.map { $0.text(locale: locale) } ?? []
+        return LocalizedStringKey(([intro] + again + effects).joined(separator: " "))
+    }
+
+    /// What keeping iCloud's rate does, in the currency picked.
+    private var kept: SyncRateChoice? {
+        guard let conflict, let quotedIn else { return nil }
+        return conflict.keepingRemoteRate(quotedIn: quotedIn, in: SyncedDocument(document: model.document))
     }
 
     private struct CurrencyRoute: Identifiable {

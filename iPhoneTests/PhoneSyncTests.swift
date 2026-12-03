@@ -30,7 +30,10 @@ private actor FakeSync: CloudSyncService {
 
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) { saved.append(snapshot) }
     func fetchLatest() { latest += 1 }
-    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, quotedIn: String?) { resolved.append(reviewed.recordID) }
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice?) -> Bool {
+        resolved.append(reviewed.recordID)
+        return true
+    }
     func approveCurrentAccount(localDocument: SyncedDocument) { approvals.append(localDocument) }
 
     /// `id` is the first sync's batch.

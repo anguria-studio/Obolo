@@ -2728,9 +2728,10 @@ private actor FakeCloudSyncService: CloudSyncService {
     func resolveConflict(
         _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
-        quotedIn: String?
-    ) async {
+        keeping: SyncRateChoice?
+    ) async -> Bool {
         record(.resolved(reviewed.recordID, choice))
+        return true
     }
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {

@@ -1389,13 +1389,16 @@ final class AppModel {
         await cloudSyncService.replayRemoteChanges(approving: review.id)
     }
 
+    /// Whether the choice was applied: not when the conflict, or what keeping iCloud's
+    /// rate does, changed since the user saw it.
+    @discardableResult
     func resolveCloudSyncConflict(
         _ reviewed: SyncConflict,
         choice: SyncConflictChoice,
-        quotedIn: String? = nil
-    ) async {
-        guard deviceState.cloudSyncEnabled else { return }
-        await cloudSyncService.resolveConflict(reviewed, choice: choice, quotedIn: quotedIn)
+        keeping: SyncRateChoice? = nil
+    ) async -> Bool {
+        guard deviceState.cloudSyncEnabled else { return false }
+        return await cloudSyncService.resolveConflict(reviewed, choice: choice, keeping: keeping)
     }
 
     /// Starts a new session from the document on disk. If the store cannot write it, the

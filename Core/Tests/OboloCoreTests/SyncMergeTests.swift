@@ -465,6 +465,23 @@ struct SyncMergeTests {
         #expect(rates.rate(for: "GBP") == Fixed.money("1.50") && rates.rate(for: "EUR") == Fixed.money("1.20"))
     }
 
+    @Test("What keeping a queued rate does changes when a rate arrives in between, which the service checks")
+    func previewGoesStale() throws {
+        var document = Self.document()
+        document.preferences.baseCurrency = "USD"
+        document.schemaVersion = 2
+        document.manualRates["EUR"] = SyncedManualRate(value: Fixed.money("0.85"), updatedAt: Fixed.today, base: "GBP")
+        let conflict = SyncConflict(
+            recordID: .manualRate("USD"), base: nil, local: nil,
+            remote: .manualRate(currency: "USD", rate: SyncedManualRate(value: Fixed.money("0.80"), updatedAt: Fixed.today))
+        )
+        let shown = try #require(conflict.keepingRemoteRate(quotedIn: "EUR", in: document))
+        // Then 1 GBP = 1.50 USD syncs in: the euro rate would now be replaced, not turned round.
+        document.manualRates["GBP"] = SyncedManualRate(value: Fixed.money("1.50"), updatedAt: Fixed.today, base: "USD")
+        let now = try #require(conflict.keepingRemoteRate(quotedIn: shown.quotedIn, in: document))
+        #expect(shown.effects != now.effects)
+    }
+
     @Test("A queued rate that matches this device's goes back to iCloud with its currency")
     func matchingRateIsWrittenBack() throws {
         var document = Self.document()

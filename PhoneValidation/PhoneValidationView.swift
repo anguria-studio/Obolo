@@ -217,7 +217,10 @@ struct PhoneValidationView: View {
         guard !isResolvingConflict, model.status.conflicts.contains(conflict) else { return }
         isResolvingConflict = true
         Task {
-            await model.resolveConflict(conflict, choice: choice, quotedIn: quotes[conflict.recordID])
+            let keeping = quotes[conflict.recordID].flatMap {
+                conflict.keepingRemoteRate(quotedIn: $0, in: SyncedDocument(document: model.document))
+            }
+            await model.resolveConflict(conflict, choice: choice, keeping: choice == .remote ? keeping : nil)
             isResolvingConflict = false
         }
     }

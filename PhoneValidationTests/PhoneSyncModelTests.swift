@@ -166,10 +166,11 @@ struct PhoneSyncModelTests {
         let conflict = SyncConflict(recordID: recordID, base: nil, local: nil, remote: nil)
         await report(CloudSyncSnapshot(phase: .current, conflicts: [conflict]))
         await model.resolveConflict(SyncConflict(recordID: .preferences, base: nil, local: nil, remote: nil), choice: .local)
-        await model.resolveConflict(conflict, choice: .remote, quotedIn: "EUR")
+        let keeping = SyncRateChoice(quotedIn: "EUR", changes: [], effects: [])
+        await model.resolveConflict(conflict, choice: .remote, keeping: keeping)
         #expect(await service.resolvedIDs == [recordID])
         #expect(await service.resolvedChoices == [.remote])
-        #expect(await service.resolvedQuotes == ["EUR"])
+        #expect(await service.resolvedKeeping == [keeping])
     }
 
     @Test("Enable stops before contacting iCloud if the backup cannot be written")
@@ -199,7 +200,7 @@ private actor RecordingSyncService: CloudSyncService {
     private(set) var approvedAccounts: [SyncedDocument] = []
     private(set) var resolvedIDs: [SyncRecordID] = []
     private(set) var resolvedChoices: [SyncConflictChoice] = []
-    private(set) var resolvedQuotes: [String?] = []
+    private(set) var resolvedKeeping: [SyncRateChoice?] = []
     private(set) var stopCount = 0
     private(set) var receive: CloudSyncRemoteChangeHandler?
     private(set) var report: CloudSyncStatusHandler?
@@ -220,10 +221,11 @@ private actor RecordingSyncService: CloudSyncService {
         saved.append(snapshot)
     }
 
-    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, quotedIn: String?) {
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice?) -> Bool {
         resolvedIDs.append(reviewed.recordID)
         resolvedChoices.append(choice)
-        resolvedQuotes.append(quotedIn)
+        resolvedKeeping.append(keeping)
+        return true
     }
 
     func approveCurrentAccount(localDocument: SyncedDocument) {
