@@ -21,6 +21,8 @@ struct DataPane: View {
     @State private var showCloudAccountConfirmation = false
     @State private var presentedReview: FirstSyncReview?
     @State private var pendingCloudConflict: SyncConflict?
+    /// A conflict whose iCloud rate needs the currency it was typed in.
+    @State private var quotingConflict: SyncConflict?
     @State private var cloudSyncActionInProgress = false
 
     var body: some View {
@@ -57,6 +59,18 @@ struct DataPane: View {
                 presentedReview = model.firstSyncReview
             }
         }
+        .sheet(item: $quotingConflict) { conflict in
+            QuoteCurrencySheet(
+                conflict: conflict,
+                familiar: model.document.familiarCurrencies,
+                all: model.document.currencyChoices
+            ) {
+                quotingConflict = nil
+            } use: { code in
+                quotingConflict = nil
+                Task { await model.resolveCloudSyncConflict(conflict.recordID, choice: .remote, quotedIn: code) }
+            }
+        }
         .sheet(item: $presentedReview) { review in
             FirstSyncReviewSheet(
                 review: review,
@@ -88,8 +102,9 @@ struct DataPane: View {
             Button("Keep This Mac") { resolvePendingConflict(.local) }
             if let conflict = pendingCloudConflict, conflict.needsQuoteCurrency {
                 // Kept only in the currency it was typed in, which only the user knows.
-                ForEach(conflict.quoteChoices(from: model.currencyChoices), id: \.self) { code in
-                    Button("Use iCloud, in \(code)") { resolvePendingConflict(.remote, quotedIn: code) }
+                Button("Use iCloud…") {
+                    pendingCloudConflict = nil
+                    quotingConflict = conflict
                 }
             } else {
                 Button("Use iCloud") { resolvePendingConflict(.remote) }

@@ -1828,22 +1828,9 @@ final class AppModel {
         )
     }
 
-    /// Offer the base currency first, followed by currencies with rates, currencies in use,
-    /// and the common defaults EUR, USD, GBP and CHF. Each code appears once.
-    var currencyChoices: [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        let candidates = [document.settings.baseCurrency]
-            + document.rates.currencies
-            + document.subscriptions.map(\.currency)
-            + ["EUR", "USD", "GBP", "CHF"]
-        for code in candidates {
-            let normalized = Subscription.normalizedCurrency(code)
-            guard normalized.count == 3, seen.insert(normalized).inserted else { continue }
-            result.append(normalized)
-        }
-        return result
-    }
+    /// The currencies a menu offers first: the base, those with a rate, those in use, and
+    /// EUR, USD, GBP and CHF. Each code appears once.
+    var currencyChoices: [String] { document.familiarCurrencies }
 
     /// The rows the current section and sort order add up to. The one place the All
     /// list, its status line and the menu bar's reveal agree on what is on screen.

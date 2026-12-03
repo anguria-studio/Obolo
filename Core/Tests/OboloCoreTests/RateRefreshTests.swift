@@ -486,6 +486,21 @@ struct RateRefreshPolicyTests {
         #expect(back.rate(for: "CHF").map { Normalizer.rounded(100 * $0, scale: 2) } == 90)
     }
 
+    @Test("Currency choices put the library's own first and still reach every other")
+    func currencyChoices() {
+        var document = StoreDocument.initial()
+        document.settings.baseCurrency = "USD"
+        document.rates = RateTable(base: "USD", rates: [
+            "CHF": Rate(value: 1, updatedAt: .distantPast, source: .manual, quotedIn: "SEK"),
+        ])
+        let familiar = document.familiarCurrencies
+        #expect(familiar.prefix(3) == ["USD", "CHF", "SEK"])
+        #expect(Set(familiar).count == familiar.count)
+        let all = document.currencyChoices
+        #expect(Array(all.prefix(familiar.count)) == familiar)
+        #expect(all.contains("NZD") && Set(all).count == all.count)
+    }
+
     @Test("A rate counts through a chain of quotes, and a loop of them gives none")
     func quoteChains() {
         let day = Date(timeIntervalSince1970: 1_796_000_000)

@@ -167,18 +167,7 @@ final class PhoneLibrary {
         return max(today, BillingDay(next, calendar: calendar))
     }
 
-    var currencyChoices: [String] {
-        let storedCurrencies = document.subscriptions.flatMap { [$0.currency] + $0.priceChanges.map(\.currency) }
-        let candidates = [document.settings.baseCurrency]
-            + document.rates.currencies
-            + storedCurrencies
-            + ["EUR", "USD", "GBP", "CHF"]
-            + Locale.commonISOCurrencyCodes
-        var seen = Set<String>()
-        return candidates.map(Subscription.normalizedCurrency).filter {
-            $0.count == 3 && seen.insert($0).inserted
-        }
-    }
+    var currencyChoices: [String] { document.currencyChoices }
 
     @discardableResult
     func save(
