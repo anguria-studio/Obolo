@@ -41,8 +41,8 @@ enum TestDay {
 /// between the charts. Each held gesture can be caught from outside with `xcrun simctl io booted screenshot`.
 ///
 /// Positions are in points on a 402 pt wide iPhone (17 Pro): the chart's top edge sits
-/// at 232 pt and the rail at x 384. The library is the board's sample (14
-/// subscriptions; AI tools is the biggest category, ChatGPT Plus its biggest item).
+/// at 232 pt and the rail at x 384. The library is the `board` fixture, the boards' sample
+/// (14 subscriptions; AI tools is the biggest category, ChatGPT Plus its biggest item).
 @MainActor
 final class HomeScrubUITests: XCTestCase {
     private static let chartTop: CGFloat = 232
@@ -80,9 +80,10 @@ final class HomeScrubUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: 700)).tap()
     }
 
-    /// Home opens on Subs; `chart` opens it on another.
-    private func launch(_ chart: String? = nil, fixture: String? = nil) -> XCUIApplication {
-        let app = TestDay.launch((chart.map { ["-homeChart", $0] } ?? []) + (fixture.map { ["-fixture", $0] } ?? []))
+    /// Home opens on Subs; `chart` opens it on another. The library is the boards' sample
+    /// unless `fixture` names another, so nothing depends on what the simulator holds.
+    private func launch(_ chart: String? = nil, fixture: String = "board") -> XCUIApplication {
+        let app = TestDay.launch((chart.map { ["-homeChart", $0] } ?? []) + ["-fixture", fixture])
         XCTAssertTrue(app.descendants(matching: .any)["home-readout"].waitForExistence(timeout: 10))
         expectReadout(app, startsWith: "Per month")
         if chart != nil { XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected()) }
@@ -420,7 +421,7 @@ final class HomeScrubUITests: XCTestCase {
 
     /// A library that shrinks under a pick: it follows its subscription, and clears with it.
     func testAPickOnSubsFollowsTheLibrary() {
-        let app = launch(nil, fixture: "many")
+        let app = launch(fixture: "many")
         sleep(2)
         let rail = app.descendants(matching: .any)["home-rail"]
         // The last tick of all: the segment that ends at twelve o'clock.
@@ -738,7 +739,7 @@ final class TabBarUITests: XCTestCase {
     }
 
     func testTabBarAddAndAttention() {
-        let app = TestDay.launch()
+        let app = TestDay.launch(["-fixture", "board"])
         let home = app.tabBars.buttons["Home"].firstMatch
         XCTAssertTrue(home.waitForExistence(timeout: 10))
         XCTAssertTrue(home.isSelected)
