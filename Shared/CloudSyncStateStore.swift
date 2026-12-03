@@ -74,6 +74,8 @@ struct CloudSyncStateFile: Codable, Sendable {
         /// Files written before the library kept receipts have no ID.
         var id: UUID? = nil
         var remoteAsset: Data? = nil
+        /// The logo file before the choice, even when the library did not reference it.
+        var priorIconFingerprint: String? = nil
 
         func isApplied(in library: SyncedDocument, receipt: CloudConflictChoiceReceipt?) -> Bool {
             if let id { return receipt?.id == id }

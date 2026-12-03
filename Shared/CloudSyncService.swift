@@ -90,6 +90,7 @@ protocol SyncedLogoStore: Sendable {
     nonisolated static func filename(for subscriptionID: UUID) -> String
     @discardableResult
     func storeArrived(imageData: Data, for subscriptionID: UUID) throws -> Bool
+    func containsArrivedImage(_ imageData: Data, for subscriptionID: UUID) throws -> Bool
     func delete(filename: String)
 }
 

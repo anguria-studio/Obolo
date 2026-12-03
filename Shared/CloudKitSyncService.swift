@@ -470,6 +470,13 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             guard let receiveRemoteChanges else { return false }
             let local = localDocument
             let request = CloudSyncConflictChoice(id: UUID(), recordID: recordID)
+            let priorIconFingerprint: String?
+            if case .subscription(let id) = recordID {
+                let filename = type(of: logos).filename(for: id)
+                priorIconFingerprint = CloudKitRecordCodec.iconFingerprint(filename: filename, in: iconsDirectory)
+            } else {
+                priorIconFingerprint = nil
+            }
             // This file holds the choice before the library does, so a failure between the
             // two saves loses none of it: a retry or the next start finishes it.
             let pending = CloudSyncStateFile.PendingChoice(
@@ -480,7 +487,8 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 cloudChanges: conflict.needsQuoteCurrency ? changes : [],
                 quotedIn: conflict.needsQuoteCurrency ? keeping?.quotedIn : nil,
                 id: request.id,
-                remoteAsset: state.pendingRemoteAssets[CloudKitRecordCodec.recordID(for: recordID).recordName]
+                remoteAsset: state.pendingRemoteAssets[CloudKitRecordCodec.recordID(for: recordID).recordName],
+                priorIconFingerprint: priorIconFingerprint
             )
             state.pendingChoice = pending
             do {
@@ -535,31 +543,36 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             )
         }
         let receipt = saved?.receipt
-        let installedAssets: Set<SyncRecordID>
+        let logo: ChoiceLogoResult
         if let library = latestLocalSnapshot?.document, pending.isApplied(in: library, receipt: receipt) {
             if pending.id != nil {
                 let name = CloudKitRecordCodec.recordID(for: pending.conflict.recordID).recordName
                 current.pendingRemoteAssets[name] = pending.remoteAsset
             }
-            installedAssets = try await applyRemoteAssets(
+            logo = try await applyChoiceLogo(
+                pending,
                 from: current,
                 result: SyncMergeResult(
                     document: library, conflicts: receipt?.conflicts ?? [],
                     changesForLocalStore: SyncChangeSet(changes: []),
                     changesForRemoteStore: SyncChangeSet(changes: [])
-                ),
-                changes: pending.changes
+                )
             )
         } else {
-            installedAssets = []
+            logo = .unchanged
         }
         guard canFinishChoice(in: session), var latest = state, latest.pendingChoice == pending,
               let library = latestLocalSnapshot?.document else { return nil }
         let finished = latest.finishPendingChoice(in: library, receipt: receipt)
         let fingerprints = iconFingerprints(in: library)
-        for id in installedAssets {
-            let name = CloudKitRecordCodec.recordID(for: id).recordName
-            latest.localIconFingerprints[name] = fingerprints[name]
+        let name = CloudKitRecordCodec.recordID(for: pending.conflict.recordID).recordName
+        switch logo {
+        case .unchanged: break
+        case .installed(let fingerprint): latest.localIconFingerprints[name] = fingerprint
+        case .keptNewerFile:
+            // A save during the choice may already have recorded this fingerprint
+            // without queuing it because the conflict was still open.
+            latest.localIconFingerprints[name] = pending.priorIconFingerprint
         }
         latest.enqueueUnqueuedLocalChanges(in: library, iconFingerprints: fingerprints)
         try persist(latest)
@@ -1391,6 +1404,37 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             result[CloudKitRecordCodec.recordID(for: id).recordName] = fingerprint
         }
         return result
+    }
+
+    private enum ChoiceLogoResult: Sendable {
+        case unchanged
+        case installed(fingerprint: String?)
+        case keptNewerFile
+    }
+
+    @MainActor
+    private func applyChoiceLogo(
+        _ pending: CloudSyncStateFile.PendingChoice, from state: CloudSyncStateFile, result: SyncMergeResult
+    ) throws -> ChoiceLogoResult {
+        let recordID = pending.conflict.recordID
+        guard case .subscription(let id) = recordID else { return .unchanged }
+        let filename = type(of: logos).filename(for: id)
+        if let prior = pending.priorIconFingerprint {
+            let current = CloudKitRecordCodec.iconFingerprint(filename: filename, in: iconsDirectory)
+            if current != prior {
+                if current != "missing", let data = pending.remoteAsset,
+                   (try? logos.containsArrivedImage(data, for: id)) == true {
+                    return .installed(fingerprint: current)
+                }
+                return .keptNewerFile
+            }
+        }
+        let installed = try Self.installRemoteAssets(from: state, result: result, changes: pending.changes, in: logos)
+        guard installed.contains(recordID) else { return .unchanged }
+        guard case .subscription(let subscription)? = result.document.recordMap[recordID] else {
+            return .installed(fingerprint: nil)
+        }
+        return .installed(fingerprint: CloudKitRecordCodec.iconFingerprint(for: subscription, in: iconsDirectory))
     }
 
     @MainActor

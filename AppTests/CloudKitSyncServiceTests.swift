@@ -424,17 +424,22 @@ struct CloudKitSyncServiceTests {
         await service.stop()
     }
 
-    @Test("Startup protects the choice and staged fetch until its logo can be installed",
-          arguments: [false, true])
+    enum StartupChoiceLogoCase: Equatable, Sendable {
+        case failedWrite, pausedAccount, laterLocalLogo, installedCloudLogo
+    }
+
+    @Test("Startup recovers a choice without replacing a newer logo at the same filename",
+          arguments: [StartupChoiceLogoCase.failedWrite, .pausedAccount, .laterLocalLogo, .installedCloudLogo])
     @MainActor
-    func startsAgainAfterChoiceAssetFailure(accountNeedsApproval: Bool) async throws {
+    func recoversChoiceLogo(scenario: StartupChoiceLogoCase) async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let stateStore = CloudSyncStateStore(url: directory.appending(path: "sync.json"))
         let libraryStore = DocumentStore(url: directory.appending(path: "library.json"))
         let logos = RecoveryLogos(directory: directory)
         var chosen = syncedSubscription(name: "iCloud version")
-        chosen.icon = .image(RecoveryLogos.filename(for: chosen.id))
+        let filename = RecoveryLogos.filename(for: chosen.id)
+        chosen.icon = .image(filename)
         var other = syncedSubscription(name: "Unrelated local logo")
         let otherFilename = RecoveryLogos.filename(for: other.id)
         other.icon = .image(otherFilename)
@@ -448,24 +453,36 @@ struct CloudKitSyncServiceTests {
         )
         let id = UUID()
         let logoData = Data([1, 2, 3])
+        let localLogo = Data([7, 8, 9])
+        let logoURL = directory.appending(path: filename)
+        let prior = CloudKitRecordCodec.iconFingerprint(filename: filename, in: directory)
         let receipt = CloudConflictChoiceReceipt(id: id, recordID: conflict.recordID, merge: SyncMergeResult(
             document: library, conflicts: [],
             changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: [])
         ))
         try await libraryStore.save(library.applying(to: .initial()), cloudConflictChoice: receipt)
         try Data([4, 5, 6]).write(to: directory.appending(path: otherFilename))
+        if scenario == .laterLocalLogo { try localLogo.write(to: logoURL) }
+        if scenario == .installedCloudLogo { try logoData.write(to: logoURL) }
 
         var state = CloudSyncStateFile(baseDocument: library)
         state.initialMergeCompleted = true
         state.zoneCreated = true
-        state.accountNeedsApproval = accountNeedsApproval
+        state.accountNeedsApproval = scenario == .pausedAccount
         state.conflicts = [conflict]
         state.pendingChoice = CloudSyncStateFile.PendingChoice(
             conflict: conflict, changes: [.save(.subscription(chosen))],
-            cloudChanges: [], quotedIn: nil, id: id, remoteAsset: logoData
+            cloudChanges: [], quotedIn: nil, id: id, remoteAsset: logoData, priorIconFingerprint: prior
         )
         state.localIconFingerprints[CloudKitRecordCodec.recordID(for: other.idRecord).recordName] = "previous"
-        state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(fetched))]))
+        if scenario == .laterLocalLogo {
+            // A save saw the replacement while the chosen record was still excluded from uploads.
+            let name = CloudKitRecordCodec.recordID(for: chosen.idRecord).recordName
+            state.localIconFingerprints[name] = CloudKitRecordCodec.iconFingerprint(filename: filename, in: directory)
+        }
+        if scenario == .failedWrite {
+            state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(fetched))]))
+        }
         try stateStore.save(state)
         let service = CloudKitSyncService(
             stateStore: stateStore, libraryStore: libraryStore, iconsDirectory: directory,
@@ -486,12 +503,18 @@ struct CloudKitSyncServiceTests {
             }
         } reportStatus: { await reports.append($0) }
 
-        #expect(await reports.last?.phase == (accountNeedsApproval ? .paused : .failed))
-        #expect(logos.attempts == (accountNeedsApproval ? 0 : 1))
-        #expect(try stateStore.load()?.pendingChoice == state.pendingChoice)
-        #expect(try stateStore.load()?.pendingRemoteDocument == state.pendingRemoteDocument)
-        #expect(try await libraryStore.loadCloudConflictChoice(id) != nil)
-        if !accountNeedsApproval {
+        switch scenario {
+        case .pausedAccount:
+            #expect(await reports.last?.phase == .paused)
+            #expect(logos.attempts == 0)
+            #expect(try stateStore.load()?.pendingChoice == state.pendingChoice)
+            #expect(try await libraryStore.loadCloudConflictChoice(id) != nil)
+        case .failedWrite:
+            #expect(await reports.last?.phase == .failed)
+            #expect(logos.attempts == 1)
+            #expect(try stateStore.load()?.pendingChoice == state.pendingChoice)
+            #expect(try stateStore.load()?.pendingRemoteDocument == state.pendingRemoteDocument)
+            #expect(try await libraryStore.loadCloudConflictChoice(id) != nil)
             logos.failWrites = false
             await service.fetchLatest()
             let recovered = try #require(try stateStore.load())
@@ -502,6 +525,18 @@ struct CloudKitSyncServiceTests {
             #expect(recovered.changesToSend == [.save(.subscription(other))])
             #expect(try await libraryStore.loadCloudConflictChoice(id) == nil)
             #expect(try await libraryStore.load().subscriptions.contains { $0.id == fetched.id })
+        case .laterLocalLogo, .installedCloudLogo:
+            let recovered = try #require(try stateStore.load())
+            #expect(logos.attempts == 0)
+            #expect(recovered.pendingChoice == nil)
+            #expect(recovered.conflicts.isEmpty)
+            #expect(try await libraryStore.loadCloudConflictChoice(id) == nil)
+            let wroteLocalLogo = scenario == .laterLocalLogo
+            #expect(try Data(contentsOf: logoURL) == (wroteLocalLogo ? localLogo : logoData))
+            let expected: Set<SyncChange> = wroteLocalLogo
+                ? [.save(.subscription(other)), .save(.subscription(chosen))]
+                : [.save(.subscription(other))]
+            #expect(Set(recovered.changesToSend) == expected)
         }
         await service.stop()
     }
@@ -1504,6 +1539,11 @@ private final class RecoveryLogos: SyncedLogoStore {
         if failWrites { throw CocoaError(.fileWriteNoPermission) }
         try imageData.write(to: directory.appending(path: Self.filename(for: subscriptionID)))
         return true
+    }
+
+    func containsArrivedImage(_ imageData: Data, for subscriptionID: UUID) throws -> Bool {
+        let url = directory.appending(path: Self.filename(for: subscriptionID))
+        return (try? Data(contentsOf: url)) == imageData
     }
 
     func delete(filename: String) {
