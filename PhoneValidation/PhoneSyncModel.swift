@@ -21,6 +21,7 @@ final class PhoneSyncModel {
     private let deviceStore: DeviceStateStore
     @ObservationIgnored private lazy var service: any CloudSyncService = injectedService ?? CloudKitSyncService(
         stateStore: CloudSyncStateStore(url: rootDirectory.appending(path: "cloud-sync.json")),
+        libraryStore: store,
         iconsDirectory: rootDirectory.appending(path: "Icons", directoryHint: .isDirectory),
         logos: LogoStore(directory: rootDirectory.appending(path: "Icons", directoryHint: .isDirectory))
     )
@@ -282,9 +283,9 @@ final class PhoneSyncModel {
         return send(in: sessionID) { [weak self] service in
             await service.start(
                 localDocument: projection,
-                receiveRemoteChanges: { [weak self] base, remote, firstSync in
+                receiveRemoteChanges: { [weak self] base, remote, firstSync, conflictChoice in
                     guard let self else { return nil }
-                    return await self.receive(base: base, remote: remote, firstSync: firstSync, in: sessionID)
+                    return await self.receive(base: base, remote: remote, firstSync: firstSync, conflictChoice: conflictChoice, in: sessionID)
                 },
                 reportStatus: { [weak self] snapshot in
                     await self?.report(snapshot, in: sessionID)
@@ -315,6 +316,7 @@ final class PhoneSyncModel {
         base: SyncedDocument,
         remote: SyncedDocument,
         firstSync: FirstSyncBatch?,
+        conflictChoice: CloudSyncConflictChoice?,
         in sessionID: UUID
     ) async -> CloudSyncAppliedMerge? {
         await storeQueue.enqueue { [self] in
@@ -342,7 +344,10 @@ final class PhoneSyncModel {
 
             let updated = result.document.applying(to: document)
             do {
-                try await store.save(updated)
+                try await store.save(
+                    updated,
+                    cloudConflictChoice: conflictChoice?.receipt(for: result)
+                )
             } catch {
                 replayAfterSave = true
                 remoteError = "Could not save the iCloud changes. \(error.localizedDescription)"

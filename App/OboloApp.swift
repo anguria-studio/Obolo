@@ -37,13 +37,15 @@ struct OboloApp: App {
         }
 
         LogoStore.configureSharedDirectory(iconsDirectory)
+        let store = DocumentStore(url: storeURL)
         let cloudSyncService = CloudKitSyncService(
             stateStore: CloudSyncStateStore(url: cloudSyncStateURL),
+            libraryStore: store,
             iconsDirectory: iconsDirectory,
             logos: LogoStore.shared
         )
         let model = AppModel(
-            store: DocumentStore(url: storeURL),
+            store: store,
             deviceStateStore: DeviceStateStore(url: deviceStateURL),
             cloudSyncService: cloudSyncService
         )

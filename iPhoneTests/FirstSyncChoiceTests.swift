@@ -63,7 +63,7 @@ private actor LedgerSync: CloudSyncService {
         keep(state)
         guard state.canReplayRemoteChanges, let remote = state.pendingRemoteDocument else { return }
         let first = state.initialMergeCompleted ? nil : FirstSyncBatch(id: batch, logoIDs: [], approvedReviewID: reviewID)
-        guard let merge = await receive(state.baseDocument, remote, first), !dropsTheMerge, var next = self.state else { return }
+        guard let merge = await receive(state.baseDocument, remote, first, nil), !dropsTheMerge, var next = self.state else { return }
         latest = latest?.afterApplying(merge)
         guard let local = latest?.document else { return }
         next.finishRemoteMerge(with: merge.result, localDocument: local, iconFingerprints: [:])

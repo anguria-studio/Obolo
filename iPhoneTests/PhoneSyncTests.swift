@@ -42,7 +42,7 @@ private actor FakeSync: CloudSyncService {
     func replayRemoteChanges(approving reviewID: UUID?) async {
         replays += 1
         guard let staged else { return }
-        let merge = await receive?(staged.base, staged.remote, staged.id.map { FirstSyncBatch(id: $0, logoIDs: [], approvedReviewID: reviewID) })
+        let merge = await receive?(staged.base, staged.remote, staged.id.map { FirstSyncBatch(id: $0, logoIDs: [], approvedReviewID: reviewID) }, nil)
         if let merge {
             applied.append(merge)
             self.staged = nil
@@ -308,7 +308,7 @@ struct PhoneSyncTests {
         var scheduled = 0
         setup.library.didApply = { scheduled += 1 }
         let receive = try #require(await setup.service.receive)
-        let merge = await receive(base, SyncedDocument(document: remote), nil)
+        let merge = await receive(base, SyncedDocument(document: remote), nil, nil)
         #expect(merge?.remoteRevision == 1)
         #expect(setup.library.document.subscription(id: other.id) != nil && setup.library.document.settings.defaultReminderLeadDays == 14)
         #expect(try await setup.store.load() == setup.library.document)
@@ -332,7 +332,7 @@ struct PhoneSyncTests {
         remote.upsert(other)
         let far = SyncedDocument(document: remote)
         let receive = try #require(await setup.service.receive)
-        async let merged = receive(base, far, nil)
+        async let merged = receive(base, far, nil, nil)
         let library = setup.library!
         let first = Task { try await library.setRate(2, for: "USD") }
         let second = Task { try await library.setRate(3, for: "GBP") }
@@ -361,7 +361,7 @@ struct PhoneSyncTests {
         let other = Self.one("From the Mac")
         remote.upsert(other)
         let receive = try #require(await setup.service.receive)
-        _ = await receive(base, SyncedDocument(document: remote), nil)
+        _ = await receive(base, SyncedDocument(document: remote), nil, nil)
         _ = try await setup.library.save(edit, replacing: original)
         #expect(setup.library.document.subscription(id: original.id)?.name == "Edited here" && setup.library.document.subscription(id: other.id) != nil)
         // The same row changes meanwhile: the form is told, as ever.
@@ -371,7 +371,7 @@ struct PhoneSyncTests {
         var changed = again
         changed.price = 9
         remote.upsert(changed)
-        _ = await receive(next, SyncedDocument(document: remote), nil)
+        _ = await receive(next, SyncedDocument(document: remote), nil, nil)
         await #expect(throws: (any Error).self) { try await setup.library.save(setup.library.editDraft(again), replacing: again) }
     }
 
@@ -411,7 +411,7 @@ struct PhoneSyncTests {
         var remote = SyncedDocument(document: before)
         remote.schemaVersion = SyncedDocument.currentSchemaVersion + 1
         let receive = try #require(await setup.service.receive)
-        #expect(await receive(SyncedDocument(document: before), remote, nil) == nil)
+        #expect(await receive(SyncedDocument(document: before), remote, nil, nil) == nil)
         #expect(setup.sync.remoteError?.contains("Update Obolo") == true && setup.library.document == before)
         try await setup.library.setDefaultReminderLead(3)
         await setup.sync.settle()
@@ -453,10 +453,10 @@ struct PhoneSyncTests {
         remote.upsert(Self.one("From the Mac"))
         let before = setup.library.document, base = SyncedDocument(document: .initial())
         let far = SyncedDocument(document: remote)
-        #expect(await receive(base, far, FirstSyncBatch(id: UUID(), logoIDs: [])) == nil)
+        #expect(await receive(base, far, FirstSyncBatch(id: UUID(), logoIDs: []), nil) == nil)
         await setup.sync.cancel(try #require(setup.sync.review))
         #expect(!setup.sync.isOn && setup.sync.review == nil)
-        #expect(await receive(base, far, nil) == nil)
+        #expect(await receive(base, far, nil, nil) == nil)
         await report(CloudSyncSnapshot(phase: .current))
         #expect(setup.sync.status == .disabled && setup.library.document == before)
         #expect(try await setup.store.load() == before)

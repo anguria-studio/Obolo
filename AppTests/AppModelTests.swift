@@ -2783,7 +2783,7 @@ private actor FakeCloudSyncService: CloudSyncService {
             let firstSync = refusedBatch.firstSync.map {
                 FirstSyncBatch(id: $0.id, logoIDs: $0.logoIDs, approvedReviewID: reviewID)
             }
-            lastReplayResult = await receiveRemoteChanges(refusedBatch.base, refusedBatch.remote, firstSync)?.result
+            lastReplayResult = await receiveRemoteChanges(refusedBatch.base, refusedBatch.remote, firstSync, nil)?.result
             if let lastReplayResult {
                 self.refusedBatch = nil
                 await onApply(lastReplayResult)
@@ -2807,7 +2807,7 @@ private actor FakeCloudSyncService: CloudSyncService {
         firstSync: FirstSyncBatch? = nil
     ) async -> SyncMergeResult? {
         guard let receiveRemoteChanges else { return nil }
-        let result = await receiveRemoteChanges(base, remote, firstSync)
+        let result = await receiveRemoteChanges(base, remote, firstSync, nil)
         refusedBatch = result == nil ? (base, remote, firstSync) : nil
         if let result { await onApply(result.result) }
         return result?.result

@@ -726,17 +726,17 @@ final class PhoneLibrary {
         }
     }
 
-    /// One merge, in a write of its own: against the newest library, with nothing between. One
-    /// that comes while another write runs, a merge included, waits for it; a form's Save waits
-    /// for it in turn. `merge` gives the document to write, if any, the logos that go once it is
-    /// written, and what became of it.
+    /// Merges against the latest library in the same queue as local saves. A conflict
+    /// choice saves its receipt with the document even when the document is unchanged.
     func mergeForSync<Outcome>(
-        _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (document: StoreDocument?, logos: [String], outcome: Outcome)?
+        _ merge: (_ latest: StoreDocument, _ today: Date, _ calendar: Calendar) -> (
+            document: StoreDocument?, logos: [String], outcome: Outcome, receipt: CloudConflictChoiceReceipt?
+        )?
     ) async throws -> Outcome? {
         try await queuedWrite { latest in
-            guard let (next, gone, outcome) = merge(latest, now(), calendar) else { return nil }
+            guard let (next, gone, outcome, receipt) = merge(latest, now(), calendar) else { return nil }
             guard let next else { return outcome }
-            if next != latest { try await store.save(next) }
+            if next != latest || receipt != nil { try await store.save(next, cloudConflictChoice: receipt) }
             sync?.didMerge()
             apply(next)
             let named = Set(next.subscriptions.compactMap(\.icon.imageFilename))

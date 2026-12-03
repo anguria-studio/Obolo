@@ -69,7 +69,7 @@ struct WriteTurnsTests {
                 try await library.mergeForSync { latest, _, _ in
                     var next = latest
                     next.upsert(Self.one("From iCloud", in: latest))
-                    return (next, [], latest.subscriptions.map(\.name))
+                    return (next, [], latest.subscriptions.map(\.name), nil)
                 }
             }
             return (save, merge)
@@ -91,14 +91,14 @@ struct WriteTurnsTests {
                 try await library.mergeForSync { latest, _, _ in
                     var next = latest
                     next.upsert(Self.one("First batch", in: latest))
-                    return (next, [], ())
+                    return (next, [], (), nil)
                 }
             }
             let second = await request {
                 try await library.mergeForSync { latest, _, _ in
                     var next = latest
                     next.upsert(Self.one("Second batch", in: latest))
-                    return (next, [], latest.subscriptions.map(\.name))
+                    return (next, [], latest.subscriptions.map(\.name), nil)
                 }
             }
             return (first, second)
@@ -107,6 +107,22 @@ struct WriteTurnsTests {
         _ = try await first.value
         #expect(try await second.value == ["First batch"])
         #expect(try await store.load().subscriptions.map(\.name).sorted() == ["First batch", "Second batch"])
+    }
+
+    @Test("A conflict choice saves its receipt when the queued merge leaves the library unchanged")
+    func receiptForUnchangedLibrary() async throws {
+        let (library, store, root) = try await loaded()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let result = SyncMergeResult(
+            document: SyncedDocument(document: library.document), conflicts: [],
+            changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: [])
+        )
+        let receipt = CloudConflictChoiceReceipt(id: id, recordID: .preferences, merge: result)
+        _ = try await library.mergeForSync { latest, _, _ in (latest, [], (), receipt) }
+        let saved = try #require(try await store.loadCloudConflictChoice(id))
+        #expect(saved.receipt == receipt)
+        #expect(saved.document == library.document)
     }
 
     @Test("A save queued after an iCloud merge preserves both changes")
@@ -118,7 +134,7 @@ struct WriteTurnsTests {
                 try await library.mergeForSync { latest, _, _ in
                     var next = latest
                     next.upsert(Self.one("From iCloud", in: latest))
-                    return (next, [], ())
+                    return (next, [], (), nil)
                 }
             }
             let save = await request { try await library.save(draft(library, "Saved after the merge")) }
