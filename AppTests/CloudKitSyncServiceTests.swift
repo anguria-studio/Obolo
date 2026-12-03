@@ -1053,7 +1053,7 @@ struct CloudKitSyncServiceTests {
         let result = try #require(try store.load())
 
         #expect(result.version == 2)
-        #expect(result.baseDocument == emptyDocument())
+        #expect(result.baseDocument == emptyDocument(schemaVersion: 1))
         #expect(result.pendingRemoteDocument == nil)
         #expect(!result.initialMergeCompleted)
         #expect(result.initialFetchCompleted == nil)
@@ -1084,15 +1084,18 @@ struct CloudKitSyncServiceTests {
 
         var state = try #require(try store.load())
         #expect(state.baseDocument.preferences.dueSoonWindowDays == 21)
-        #expect(state.baseDocument == emptyDocument())
+        #expect(state.baseDocument == emptyDocument(schemaVersion: 1))
         try store.save(state)
         #expect(try Data(contentsOf: url) == Data(json.utf8))
 
-        // A start on this build: the local document carries the window this build writes.
-        let changes = state.enqueueUnqueuedLocalChanges(in: emptyDocument(), iconFingerprints: [:])
+        // A start on this build: the local document carries the window this build writes,
+        // which is no change. Its schema version is, and only the preferences record goes.
+        var unchanged = state
+        let same = unchanged.enqueueUnqueuedLocalChanges(in: emptyDocument(schemaVersion: 1), iconFingerprints: [:])
         #expect(emptyDocument().preferences.dueSoonWindowDays == Settings.paymentHighlightWindowDays)
-        #expect(changes.changes.isEmpty)
-        #expect(state.pendingChanges.isEmpty)
+        #expect(same.changes.isEmpty && unchanged.pendingChanges.isEmpty)
+        let changes = state.enqueueUnqueuedLocalChanges(in: emptyDocument(), iconFingerprints: [:])
+        #expect(changes.changes == [.save(.preferences(SyncedPreferencesRecord(preferences: emptyDocument().preferences)))])
     }
 
     private func normalized(_ id: SyncRecordID) -> SyncRecordID {
@@ -1102,8 +1105,9 @@ struct CloudKitSyncServiceTests {
         return id
     }
 
-    private func emptyDocument() -> SyncedDocument {
+    private func emptyDocument(schemaVersion: Int = SyncedDocument.currentSchemaVersion) -> SyncedDocument {
         SyncedDocument(
+            schemaVersion: schemaVersion,
             subscriptions: [],
             categories: [],
             preferences: SyncedPreferences(

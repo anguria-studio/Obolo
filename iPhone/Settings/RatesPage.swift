@@ -202,7 +202,7 @@ struct RatesPage: View {
 
     private func open(_ code: String) {
         close(keepingAdded: code)
-        typed = model.document.rates.rates[code].map { RateRow.text($0.value, locale: locale) } ?? ""
+        typed = model.document.rates.rate(for: code).map { RateRow.text($0, locale: locale) } ?? ""
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openCode = code }
         // The field has to be there before it can take the focus.
         Task { focused = code }
@@ -213,8 +213,8 @@ struct RatesPage: View {
 
     private func close(keepingAdded kept: String?) {
         if let code = openCode {
-            let old = model.document.rates.rates[code]
-            if let value = FormRate.parse(typed), old.map({ RateRow.text($0.value, locale: locale) != RateRow.text(value, locale: locale) }) ?? true {
+            let old = model.document.rates.rate(for: code)
+            if let value = FormRate.parse(typed), old.map({ RateRow.text($0, locale: locale) != RateRow.text(value, locale: locale) }) ?? true {
                 write { try await model.setRate(value, for: code) }
             }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openCode = nil }

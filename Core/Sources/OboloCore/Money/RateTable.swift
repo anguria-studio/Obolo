@@ -16,21 +16,27 @@ public struct Rate: Codable, Hashable, Sendable {
         case automatic
     }
 
-    /// Multiply an amount in this currency by `value` to get the base currency.
+    /// Multiply an amount in this currency by `value` to get the base currency, or
+    /// `quotedIn` when there is one.
     public var value: Decimal
     public var updatedAt: Date
     public var source: Source
+    /// The currency a typed rate is in when it isn't the table's base: it was typed against
+    /// an earlier base, or on a device with another one. Kept as typed, and converted when
+    /// it is read, through the table's rate for this currency (`RateTable.rate(for:)`).
+    public var quotedIn: String?
 
-    public init(value: Decimal, updatedAt: Date, source: Source = .manual) {
+    public init(value: Decimal, updatedAt: Date, source: Source = .manual, quotedIn: String? = nil) {
         self.value = value
         self.updatedAt = updatedAt
         self.source = source
+        self.quotedIn = quotedIn.map(Subscription.normalizedCurrency)
     }
 
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case value, updatedAt, source
+        case value, updatedAt, source, quotedIn
     }
 
     /// A document written before rates could refresh themselves has no `source`, and
@@ -41,6 +47,7 @@ public struct Rate: Codable, Hashable, Sendable {
         value = try container.decode(Decimal.self, forKey: .value)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         source = try container.decodeIfPresent(Source.self, forKey: .source) ?? .manual
+        quotedIn = try container.decodeIfPresent(String.self, forKey: .quotedIn).map(Subscription.normalizedCurrency)
     }
 }
 
@@ -86,10 +93,26 @@ public struct RateTable: Codable, Hashable, Sendable {
 
     /// `1` for the base currency, the stored rate for anything else, `nil` when there
     /// is none.
+    ///
+    /// A typed rate quoted in another currency is converted through that currency's own
+    /// rate, and is `nil` while there is none: a rate read in the wrong currency would be
+    /// a wrong total.
     public func rate(for currency: String) -> Decimal? {
         let code = Subscription.normalizedCurrency(currency)
         if code == base { return 1 }
-        return rates[code]?.value
+        guard let stored = rates[code] else { return nil }
+        guard let quote = stored.quotedIn, quote != base else { return stored.value }
+        // One step only: the rate it goes through is in the base.
+        guard quote != code, let through = rates[quote], through.quotedIn == nil || through.quotedIn == base else { return nil }
+        return stored.value * through.value
+    }
+
+    /// The currency a typed rate waits for: the one it is quoted in, while the table has no
+    /// rate for that.
+    public func waitingQuote(for currency: String) -> String? {
+        let code = Subscription.normalizedCurrency(currency)
+        guard let quote = rates[code]?.quotedIn, quote != base, rate(for: code) == nil else { return nil }
+        return quote
     }
 
     public func hasRate(for currency: String) -> Bool {
@@ -114,40 +137,45 @@ public struct RateTable: Codable, Hashable, Sendable {
         rates[code] = Rate(value: value, updatedAt: updatedAt, source: .manual)
     }
 
+    /// Writes a typed rate quoted in `quotedIn`, as it came from another device.
+    public mutating func setRate(_ value: Decimal, for currency: String, quotedIn: String, updatedAt: Date) {
+        let code = Subscription.normalizedCurrency(currency), quote = Subscription.normalizedCurrency(quotedIn)
+        guard code != base, code != quote else { return }
+        rates[code] = Rate(value: value, updatedAt: updatedAt, source: .manual, quotedIn: quote == base ? nil : quote)
+    }
+
     public mutating func removeRate(for currency: String) {
         rates.removeValue(forKey: Subscription.normalizedCurrency(currency))
     }
 
     /// The table for a new base. Downloaded rates go: they answered a question nobody is
-    /// asking any more. Typed ones stay, converted to the new base through this table's rate
-    /// for it: with 1 USD = 0.80 EUR, a typed 1 CHF = 1 EUR becomes 1 CHF = 1.25 USD. Without
-    /// a rate for the new base they can't be converted, and go too rather than stay wrong.
+    /// asking any more. Typed ones stay as typed, quoted in the old base (or the one they
+    /// were already quoted in), and count through the new table's rate for that currency,
+    /// which a refresh brings. A typed rate for the new base turns round: with 1 USD = 0.80
+    /// EUR typed, USD as the base has 1 EUR = 1.25 USD.
     public func rebased(to newBase: String) -> RateTable {
         let code = Subscription.normalizedCurrency(newBase)
         guard code != base else { return self }
-        guard let through = rate(for: code), through > 0 else { return RateTable(base: code) }
         var typed: [String: Rate] = [:]
-        for (currency, rate) in rates where currency != code && rate.source == .manual {
-            // Not rounded: a small rate rounded to a few places can become zero, and its
-            // prices nothing. Amounts are rounded where they are shown.
-            typed[currency] = Rate(value: rate.value / through, updatedAt: rate.updatedAt, source: .manual)
+        for (currency, rate) in rates where rate.source == .manual {
+            if currency == code {
+                // Not rounded: a small rate rounded to a few places can become zero.
+                guard rate.quotedIn == nil, rate.value > 0, rates[base] == nil else { continue }
+                typed[base] = Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual)
+            } else {
+                let quote = rate.quotedIn ?? base
+                guard quote != currency else { continue }
+                typed[currency] = Rate(value: rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: quote == code ? nil : quote)
+            }
         }
         return RateTable(base: code, rates: typed)
     }
 
-    /// How much of `target` one `source` is worth by this table's rates, `nil` without
-    /// both.
-    public func factor(from source: String, to target: String) -> Decimal? {
-        guard let from = rate(for: source), let to = rate(for: target), to > 0 else { return nil }
-        return from / to
-    }
-
-    /// Whether a change to `newBase` loses typed rates: there are some, and nothing to
-    /// convert them with.
-    public func losesTypedRates(rebasingTo newBase: String) -> Bool {
-        let code = Subscription.normalizedCurrency(newBase)
-        guard code != base, rates.contains(where: { $0.key != code && $0.value.source == .manual }) else { return false }
-        return (rate(for: code) ?? 0) <= 0
+    /// Whether, after a change to `newBase`, typed rates count only once a rate for the
+    /// currency they are quoted in arrives.
+    public func typedRatesWait(rebasingTo newBase: String) -> Bool {
+        let rebased = rebased(to: newBase)
+        return rebased.rates.keys.contains { rebased.waitingQuote(for: $0) != nil }
     }
 
     // MARK: - Automatic rates
@@ -179,7 +207,7 @@ public struct RateTable: Codable, Hashable, Sendable {
     }
 
     /// Every currency a refresh should ask about: everything any subscription is priced
-    /// in, minus the base.
+    /// in, and every currency a typed rate is quoted in, minus the base.
     ///
     /// Deliberately *not* filtered to the ones missing a rate — an automatic rate that
     /// already exists is a day older every morning, and refreshing all of them is the
@@ -191,6 +219,9 @@ public struct RateTable: Codable, Hashable, Sendable {
             let code = Subscription.normalizedCurrency(subscription.currency)
             guard code != base, code.count == 3, seen.insert(code).inserted else { continue }
             result.append(code)
+        }
+        for quote in rates.values.compactMap(\.quotedIn) where quote != base && seen.insert(quote).inserted {
+            result.append(quote)
         }
         return result.sorted()
     }

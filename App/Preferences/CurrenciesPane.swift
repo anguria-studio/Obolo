@@ -58,20 +58,21 @@ struct CurrenciesPane: View {
             ) { code in
                 Button("Cancel", role: .cancel) {}
                 Button("Change") { model.settings.baseCurrency = code }
-            } message: { code in
-                Text("Obolo has no rate for \(code) to convert the rates that you entered by hand, so it removes them.")
+            } message: { _ in
+                Text("The rates that you entered by hand are in \(base). They count again once Obolo has a rate for \(base): turn on automatic rates, or enter one.")
             }
         } footer: {
-            PrefFootnote("When you change the base currency, Obolo gets the automatic rates again. It converts the rates that you entered by hand, and asks first when it can’t.")
+            PrefFootnote("When you change the base currency, Obolo gets the automatic rates again. It keeps the rates that you entered by hand as you entered them, and converts them with the rate for their currency.")
         }
     }
 
-    /// A new base goes straight in, unless it would remove typed rates: then it asks.
+    /// A new base goes straight in, unless typed rates would wait for a rate no refresh
+    /// brings, with automatic rates off: then it asks.
     private var baseBinding: Binding<String> {
         Binding(
             get: { model.settings.baseCurrency },
             set: { code in
-                if model.document.rates.losesTypedRates(rebasingTo: code) {
+                if model.document.rates.typedRatesWait(rebasingTo: code), !model.document.settings.autoUpdateRates {
                     pendingBase = code
                 } else {
                     model.settings.baseCurrency = code
@@ -351,16 +352,17 @@ struct CurrenciesPane: View {
 
     // MARK: - Rate edits
 
-    /// "ECB · updated 21 Aug" or "manual · updated 3 Jan".
+    /// "ECB · updated 21 Aug", "manual · updated 3 Jan", or "manual in EUR · no EUR rate yet".
     private func provenanceText(_ code: String) -> String {
         guard let rate = model.document.rates.rates[code] else { return "" }
+        if let quote = model.document.rates.waitingQuote(for: code) { return "manual in \(quote) · no \(quote) rate yet" }
         let source = rate.source == .automatic ? "ECB" : "manual"
         return "\(source) · updated \(shortDate(rate.updatedAt))"
     }
 
     private func rateBinding(_ code: String) -> Binding<Decimal> {
         Binding(
-            get: { model.document.rates.rates[code]?.value ?? 0 },
+            get: { model.document.rates.rate(for: code) ?? 0 },
             set: { newValue in
                 guard newValue > 0 else { return }
                 var rates = model.document.rates

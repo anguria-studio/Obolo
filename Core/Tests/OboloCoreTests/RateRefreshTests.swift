@@ -410,7 +410,7 @@ struct RateRefreshPolicyTests {
 
     // MARK: - A new base
 
-    @Test("Typed rates move to a new base through the old base's rate for it; downloaded ones go")
+    @Test("Typed rates stay as typed through a new base, and count through a rate for their currency; downloaded ones go")
     func rebasesTypedRates() {
         let day = Date(timeIntervalSince1970: 1_796_000_000)
         let table = RateTable(base: "EUR", rates: [
@@ -418,17 +418,23 @@ struct RateRefreshPolicyTests {
             "USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .automatic),
             "GBP": Rate(value: Fixed.money("1.17"), updatedAt: day, source: .automatic),
         ])
-        let usd = table.rebased(to: "usd")
+        // Typed ones stay as typed, in euros, and wait for a euro rate; downloaded ones go.
+        var usd = table.rebased(to: "usd")
         #expect(usd.base == "USD")
-        #expect(usd.rates == ["CHF": Rate(value: Fixed.money("1.25"), updatedAt: day, source: .manual)])
-        #expect(!table.losesTypedRates(rebasingTo: "USD"))
-        // Nothing to convert with: typed rates go rather than stay wrong, and that is said first.
-        #expect(table.rebased(to: "JPY").rates.isEmpty)
-        #expect(table.losesTypedRates(rebasingTo: "JPY"))
-        // A typed rate for the new base is the base now.
-        let typedUSD = RateTable(base: "EUR", rates: ["USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .manual)])
-        #expect(typedUSD.rebased(to: "USD").rates.isEmpty)
-        #expect(!typedUSD.losesTypedRates(rebasingTo: "USD"))
+        #expect(usd.rates == ["CHF": Rate(value: 1, updatedAt: day, source: .manual, quotedIn: "EUR")])
+        #expect(usd.rate(for: "CHF") == nil && table.typedRatesWait(rebasingTo: "USD"))
+        usd.applyAutomatic(["EUR": Fixed.money("1.25")], asOf: day)
+        #expect(usd.rate(for: "CHF") == Fixed.money("1.25"))
+        // And back: the quote is the base again.
+        #expect(usd.rebased(to: "EUR").rates == ["CHF": Rate(value: 1, updatedAt: day, source: .manual)])
+        // A typed rate for the new base turns round, and the others count through it.
+        let typed = RateTable(base: "EUR", rates: [
+            "USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .manual),
+            "CHF": Rate(value: 1, updatedAt: day, source: .manual),
+        ])
+        let turned = typed.rebased(to: "USD")
+        #expect(turned.rate(for: "EUR") == Fixed.money("1.25") && turned.rate(for: "CHF") == Fixed.money("1.25"))
+        #expect(!typed.typedRatesWait(rebasingTo: "USD"))
         #expect(table.rebased(to: "EUR") == table)
     }
 
@@ -439,7 +445,8 @@ struct RateRefreshPolicyTests {
             "LBP": Rate(value: Fixed.money("0.000001"), updatedAt: day, source: .manual),
             "KWD": Rate(value: 3, updatedAt: day, source: .automatic),
         ])
-        let kwd = table.rebased(to: "KWD")
+        var kwd = table.rebased(to: "KWD")
+        kwd.applyAutomatic(["USD": 1 / Decimal(3)], asOf: day)
         let rate = kwd.rate(for: "LBP") ?? 0
         #expect(rate > 0)
         // 3,000,000 LBP is 1 KWD.

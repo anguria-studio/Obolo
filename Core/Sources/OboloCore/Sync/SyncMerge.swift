@@ -256,15 +256,17 @@ public enum SyncMerge {
             guard let rate = document.manualRates[currency], rate.value > 0 else { continue }
             let code = Subscription.normalizedCurrency(currency)
             guard code != preferences.baseCurrency else { continue }
-            // A rate from Obolo 1.0 is in the base of the document it came from.
+            // A rate from Obolo 1.0 has no currency: it is in its document's base.
             var stored = rate.atStoredPrecision
             stored.base = stored.base ?? preferences.baseCurrency
             guard code != stored.base else { continue }
             manualRates[code] = stored
         }
 
+        // Each side merges as this build writes it, so a preferences record from an older
+        // one goes back with this version, without a conflict.
         return SyncedDocument(
-            schemaVersion: document.schemaVersion,
+            schemaVersion: SyncedDocument.currentSchemaVersion,
             subscriptions: subscriptions,
             categories: categories,
             preferences: preferences,

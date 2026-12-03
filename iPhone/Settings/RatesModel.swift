@@ -6,7 +6,7 @@ struct RateRow: Equatable, Identifiable {
     let code: String
     /// "US dollar".
     let name: String
-    /// "USD · ECB", "CHF · yours", "CHF".
+    /// "USD · ECB", "CHF · yours", "CHF · yours, in EUR" (waiting for a euro rate), "CHF".
     let detail: String
     /// "0,861"; `nil` without a rate.
     let value: String?
@@ -24,7 +24,7 @@ struct RateRow: Equatable, Identifiable {
             return RateRow(
                 code: code,
                 name: name(of: code, locale: locale),
-                detail: source.map { "\(code) · \($0 == .automatic ? "ECB" : "yours")" } ?? code,
+                detail: source.map { "\(code) · \($0 == .automatic ? "ECB" : "yours")" + (rates.waitingQuote(for: code).map { ", in \($0)" } ?? "") } ?? code,
                 value: rates.rate(for: code).map { text($0, locale: locale) },
                 isTyped: source == .manual
             )
