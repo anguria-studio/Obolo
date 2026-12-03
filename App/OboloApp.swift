@@ -18,6 +18,9 @@ struct OboloApp: App {
     @Environment(\.openWindow) private var openWindow
 
     init() {
+        #if OBOLO_SYNC_VALIDATION
+        Self.refuseToTouchARealLibrary()
+        #endif
         let storeURL: URL
         let deviceStateURL: URL
         let cloudSyncStateURL: URL
@@ -36,7 +39,8 @@ struct OboloApp: App {
         LogoStore.configureSharedDirectory(iconsDirectory)
         let cloudSyncService = CloudKitSyncService(
             stateStore: CloudSyncStateStore(url: cloudSyncStateURL),
-            iconsDirectory: iconsDirectory
+            iconsDirectory: iconsDirectory,
+            logos: LogoStore.shared
         )
         let model = AppModel(
             store: DocumentStore(url: storeURL),
@@ -50,6 +54,7 @@ struct OboloApp: App {
         // reminders and calendar sync are wired here rather than waiting for a scene.
         StatusItemController.shared.install(model: model)
         Self.installServices(model: model)
+        AppDelegate.becameActive = { model.fetchLatestCloudChanges() }
         // Here, not from a window: a login launch may never build one, and quitting
         // from the status item must still write the pending debounced save. Not before
         // the document is read, when the model holds only the seeded template and a
@@ -64,6 +69,29 @@ struct OboloApp: App {
             await model.fetchDarkLogosOnce()
         }
     }
+
+    #if OBOLO_SYNC_VALIDATION
+    /// Before anything of the library is even named. Without an answer, it does not open.
+    private static func refuseToTouchARealLibrary() {
+        var reason: String?
+        do {
+            let support = AppPaths.supportDirectory(in: try AppPaths.containerURL()).deletingLastPathComponent()
+            reason = SyncTestGuard.reason(support: support, ownName: AppPaths.directoryName)
+            if reason == nil { try SyncTestGuard.mark(support: support, ownName: AppPaths.directoryName) }
+        } catch {
+            reason = "This sync test build cannot check this macOS account, so it did not open. \(error.localizedDescription)"
+        }
+        guard let reason else { return }
+        NSApplication.shared.setActivationPolicy(.regular)
+        let alert = NSAlert()
+        alert.messageText = "Obolo Sync Test did not open"
+        alert.informativeText = reason
+        alert.addButton(withTitle: "Quit")
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        alert.runModal()
+        exit(0)
+    }
+    #endif
 
     /// Plugs the two real implementations into the model's hooks. The model has no
     /// import of `UserNotifications` or `EventKit` and no way to construct these; it

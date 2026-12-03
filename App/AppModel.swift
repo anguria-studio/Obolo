@@ -29,19 +29,6 @@ protocol CalendarSyncHook: Sendable {
     func reconcile(document: StoreDocument) async
 }
 
-/// The one thing `AppModel` asks the network for on its own: today's reference rates.
-///
-/// A protocol for the same reason as the two above, plus one more — the queueing in
-/// `refreshRates(force:)` is real behaviour with a real bug history, and the only way to
-/// prove "a forced refresh is never swallowed by the one already in the air" is to count
-/// the requests. A test cannot count requests it has to make to the ECB.
-protocol RateFetching: Sendable {
-    /// The published day and the rates to multiply by, for the codes that came back.
-    func fetch(base: String, symbols: [String]) async throws -> (asOf: Date, ratesToBase: [String: Decimal])
-}
-
-extension RateService: RateFetching {}
-
 // MARK: - App model
 
 /// The UI's source of truth.
@@ -128,6 +115,8 @@ final class AppModel {
     private(set) var cloudSyncStatus: CloudSyncSnapshot = .disabled
 
     private(set) var firstSyncReview: FirstSyncReview?
+    private var firstSyncPairing: (reviewID: UUID, result: SyncMergeResult)?
+    @ObservationIgnored private var approvedFirstSyncPairing: UUID?
 
     /// The automatic backup from the most recent enable action in this process.
     private(set) var cloudSyncBackupURL: URL?
@@ -556,21 +545,7 @@ final class AppModel {
     /// preview can be handed something that never opens a connection.
     @ObservationIgnored private let rateService: any RateFetching
 
-    /// What one refresh asks for. Two calls that would send the same request have
-    /// nothing to gain from being made twice; two that would not are two questions.
-    private struct RateRequest: Equatable {
-        let base: String
-        let symbols: [String]
-    }
-
-    /// The run in progress — one at a time, always — and what it is asking for.
-    @ObservationIgnored private var rateRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var inFlightRateRequest: RateRequest?
-
-    /// The single queued follow-up, and whether it is forced. `nil` is "nothing queued".
-    /// One is enough: the follow-up reads the document when it runs, so a second caller
-    /// asking for the same thing folds into it rather than adding a request of its own.
-    @ObservationIgnored private var queuedRateRefresh: Bool?
+    @ObservationIgnored private let rateRefreshQueue = RateRefreshQueue()
 
     /// The same two objects, concretely typed.
     ///
@@ -675,7 +650,6 @@ final class AppModel {
         scheduleTask?.cancel()
         calendarTask?.cancel()
         midnightTask?.cancel()
-        rateRefreshTask?.cancel()
         for observer in dayChangeObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1389,17 +1363,36 @@ final class AppModel {
         }
     }
 
-    func confirmFirstSync(_ review: FirstSyncReview) async {
+    /// The app came forward, or the Mac woke. Not in the sync's task chain: an edit made
+    /// meanwhile does not wait for the network.
+    func fetchLatestCloudChanges() {
+        guard deviceState.cloudSyncEnabled, hasStartedCloudSync, storeRecovery == nil,
+              !cloudSyncStatus.requiresAccountApproval else { return }
+        Task { [cloudSyncService] in await cloudSyncService.fetchLatest() }
+    }
+
+    func pairedFirstSyncResult(for review: FirstSyncReview) -> SyncMergeResult? {
+        guard firstSyncPairing?.reviewID == review.id else { return nil }
+        return firstSyncPairing?.result
+    }
+
+    func confirmFirstSync(_ review: FirstSyncReview, useICloudMatches: Bool = true) async {
         guard deviceState.cloudSyncEnabled, firstSyncReview?.id == review.id else { return }
+        approvedFirstSyncPairing = useICloudMatches ? review.id : nil
+        defer { if approvedFirstSyncPairing == review.id { approvedFirstSyncPairing = nil } }
         await cloudSyncService.replayRemoteChanges(approving: review.id)
     }
 
+    /// Whether the choice was applied: not when the conflict, or what keeping iCloud's
+    /// rate does, changed since the user saw it.
+    @discardableResult
     func resolveCloudSyncConflict(
-        _ recordID: SyncRecordID,
-        choice: SyncConflictChoice
-    ) async {
-        guard deviceState.cloudSyncEnabled else { return }
-        await cloudSyncService.resolveConflict(recordID, choice: choice)
+        _ reviewed: SyncConflict,
+        choice: SyncConflictChoice,
+        keeping: SyncRateChoice? = nil
+    ) async -> Bool {
+        guard deviceState.cloudSyncEnabled else { return false }
+        return await cloudSyncService.resolveConflict(reviewed, choice: choice, keeping: keeping)
     }
 
     /// Starts a new session from the document on disk. If the store cannot write it, the
@@ -1471,11 +1464,14 @@ final class AppModel {
     }
 
     func restore(from url: URL) async throws {
-        // Restoring writes to the store's own path, which is exactly where an unreadable
-        // file may still be sitting. It is moved aside first, and if it cannot be moved,
-        // nothing is written over it.
+        if let newerVersion = storeRecovery?.newerVersion { throw newerVersion }
+        let data = try Data(contentsOf: url)
+        _ = try DocumentStore.decodeBackup(data)
+        // Capture any pending edit in the safety copy before replacing the live file.
+        if saveIsPending { try await flushSave(notifyCloudSync: false) }
         try makeStorePathWritable()
-        let restored = try await store.restore(from: url)
+        let safetyCopy = BackupLibrary.beforeRestore(besideStoreAt: store.url, date: today)
+        let restored = try await store.restore(data, backingUpTo: safetyCopy)
         // A restore *is* the answer to the banner: the backup has been written to the
         // canonical path, so there is a readable store file again and nothing left to
         // recover. Clearing this here rather than waiting for a Continue means the one
@@ -1518,8 +1514,8 @@ final class AppModel {
         settings.apply(newSettings)
         // A new base is a new set of rates: every downloaded number was "how much of
         // the *old* base is this worth", which is meaningless now, so those go and are
-        // refetched. Hand-entered ones stay exactly as typed — that is what the pane
-        // promises, and re-deriving somebody's negotiated rate is not this app's call.
+        // refetched. Hand-entered ones are converted to the new base, or go when nothing
+        // converts them, which the pane asks about first (`RateTable.rebased(to:)`).
         if newSettings.baseCurrency != previousBase {
             rebaseRates(to: newSettings.baseCurrency)
         }
@@ -1556,6 +1552,7 @@ final class AppModel {
             }
         }
 
+        if !newSettings.autoUpdateRates { rateRefreshState = .idle }
         if newSettings.baseCurrency != previousBase || (newSettings.autoUpdateRates && !wasAutoUpdating) {
             Task { await refreshRates(force: true) }
         }
@@ -1629,112 +1626,40 @@ final class AppModel {
 
     // MARK: Refreshing the rates
 
-    /// Fetches today's ECB reference rates for the currencies this document actually
-    /// uses, and folds them in without touching anything the user typed.
-    ///
-    /// Silent by design. It runs on launch, when the day rolls over, when a currency
-    /// appears that has no rate, and when the base changes; a failure leaves the last
-    /// rates in place and says so in one line in Settings, because the alternative —
-    /// an alert about a currency conversion — is not worth interrupting anybody for.
-    ///
-    /// `force` skips the once-a-day check, not the switch: a user who turned automatic
-    /// rates off has turned them off.
-    ///
-    /// A launch, a day change and an edit can arrive within a second of each other, and
-    /// a second caller that wants exactly what is already in the air simply waits for it.
-    /// A caller that wants something *else* does not: a forced refresh — the user pressed
-    /// Update, or typed a rate away — and a request for a different base or a different
-    /// set of currencies both queue one more pass to run when the first one is finished.
-    /// Waiting for somebody else's request and calling that an answer is how "Update
-    /// rates" came to do nothing at all when it was pressed a moment after launch.
-    ///
-    /// One pass is queued, never a pile of them. The queued pass reads the document when
-    /// it runs, so it answers everybody waiting behind it, and every caller here waits
-    /// until its own question has been asked.
+    /// Requests reference rates for the library. Force bypasses the age limit.
     func refreshRates(force: Bool = false) async {
-        let request = RateRequest(
-            base: document.settings.baseCurrency,
-            symbols: document.rates.currenciesNeedingRates(in: document)
-        )
-
-        if let inFlight = rateRefreshTask {
-            if force || request != inFlightRateRequest {
-                queuedRateRefresh = (queuedRateRefresh ?? false) || force
-            }
-            await inFlight.value
-            return
+        await rateRefreshQueue.refresh(force: force) {
+            RateRefreshQueue.Request(document: self.document)
+        } perform: { request, force in
+            await self.performRateRefresh(request, force: force)
         }
-
-        // Recorded before the task starts, so a caller that arrives in the meantime can
-        // tell "the same request" from a different one.
-        inFlightRateRequest = request
-
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            var force = force
-            repeat {
-                await performRateRefresh(force: force)
-                // Any pass after the first takes its own answer from the queue.
-                force = false
-            } while queuedRateRefresh != nil
-            rateRefreshTask = nil
-            inFlightRateRequest = nil
-        }
-        rateRefreshTask = task
-        await task.value
     }
 
-    /// One request, from the throttle to the rates being folded in.
-    ///
-    /// Everything up to the fetch itself runs without suspending, which is what makes the
-    /// queue above safe: a caller that arrived before this pass reached the network is
-    /// answered *by* this pass, and one that arrives after it gets a pass of its own.
-    private func performRateRefresh(force: Bool) async {
-        let force = force || (queuedRateRefresh ?? false)
-        queuedRateRefresh = nil
-        guard shouldRefreshRates(force: force) else { return }
-
-        let base = document.settings.baseCurrency
-        let symbols = document.rates.currenciesNeedingRates(in: document)
-        inFlightRateRequest = RateRequest(base: base, symbols: symbols)
+    private func performRateRefresh(_ request: RateRefreshQueue.Request, force: Bool) async {
+        guard document.settings.autoUpdateRates,
+              RateRefreshPolicy.shouldRefresh(
+                  lastCheckedAt: document.rates.lastCheckedAt,
+                  automaticAsOf: document.rates.automaticAsOf,
+                  now: today,
+                  force: force,
+                  hasCurrenciesNeedingRates: !request.symbols.isEmpty
+              )
+        else { return }
         rateRefreshState = .refreshing
 
         do {
-            let result = try await rateService.fetch(base: base, symbols: symbols)
-            // The user may have changed the base while the request was in the air;
-            // rates to a base nobody is using any more would be worse than none.
-            guard document.settings.baseCurrency == base else { return }
-            var rates = document.rates
-            // The moment the answer arrived, not the day it names: on a Monday
-            // morning those are three days apart, and Settings says both.
-            rates.applyAutomatic(result.ratesToBase, asOf: result.asOf, checkedAt: today)
-            document.rates = rates
+            let result = try await rateService.fetch(base: request.base, symbols: request.symbols)
+            guard document.settings.autoUpdateRates, document.settings.baseCurrency == request.base else { return }
+            // Record the time the answer arrived separately from its publication date.
+            document.rates.applyAutomatic(result.ratesToBase, asOf: result.asOf, checkedAt: today)
             documentDidChange()
             rateRefreshState = .updated(result.asOf)
         } catch {
+            guard document.settings.autoUpdateRates, document.settings.baseCurrency == request.base else { return }
             rateRefreshState = .failed(
                 (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             )
         }
-    }
-
-    /// Whether there is anything worth asking for, and whether it has been asked
-    /// recently enough.
-    ///
-    /// The switch is the app's own business; everything after it is `RateRefreshPolicy`,
-    /// which throttles on `lastCheckedAt` — the moment an answer last came back, not the
-    /// day the rates in hand were published. The two are three days apart over a weekend,
-    /// and throttling on the publication day is what made the app ask again every hour
-    /// all Saturday for the same Friday number.
-    private func shouldRefreshRates(force: Bool) -> Bool {
-        guard document.settings.autoUpdateRates else { return false }
-        return RateRefreshPolicy.shouldRefresh(
-            lastCheckedAt: document.rates.lastCheckedAt,
-            automaticAsOf: document.rates.automaticAsOf,
-            now: today,
-            force: force,
-            hasCurrenciesNeedingRates: !document.rates.currenciesNeedingRates(in: document).isEmpty
-        )
     }
 
     /// A currency that is in the list with nothing to convert it with — worth a request
@@ -1743,7 +1668,7 @@ final class AppModel {
     /// Asked of the whole document rather than of one row, because a currency arrives
     /// through four doors and only one of them hands over a single code: an edit, an
     /// intent, a CSV import of a hundred rows, and a restored backup. The forced refresh
-    /// still passes through `shouldRefreshRates`, so "Update rates automatically" being
+    /// still checks the setting, so "Update rates automatically" being
     /// off is still the last word.
     private func refreshRatesForNewCurrencies() {
         let missing = document.rates.currenciesNeedingRates(in: document)
@@ -1763,9 +1688,7 @@ final class AppModel {
     /// Re-points the table at a new base. Downloaded rates go — they answered a
     /// question nobody is asking any more — and typed ones stay.
     private func rebaseRates(to newBase: String) {
-        let code = Subscription.normalizedCurrency(newBase)
-        let kept = document.rates.rates.filter { $0.key != code && $0.value.source == .manual }
-        document.rates = RateTable(base: code, rates: kept)
+        document.rates = document.rates.rebased(to: newBase)
         rateRefreshState = .idle
     }
 
@@ -1834,22 +1757,9 @@ final class AppModel {
         )
     }
 
-    /// Offer the base currency first, followed by currencies with rates, currencies in use,
-    /// and the common defaults EUR, USD, GBP and CHF. Each code appears once.
-    var currencyChoices: [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        let candidates = [document.settings.baseCurrency]
-            + document.rates.currencies
-            + document.subscriptions.map(\.currency)
-            + ["EUR", "USD", "GBP", "CHF"]
-        for code in candidates {
-            let normalized = Subscription.normalizedCurrency(code)
-            guard normalized.count == 3, seen.insert(normalized).inserted else { continue }
-            result.append(normalized)
-        }
-        return result
-    }
+    /// The currencies a menu offers first: the base, those with a rate, those in use, and
+    /// EUR, USD, GBP and CHF. Each code appears once.
+    var currencyChoices: [String] { document.familiarCurrencies }
 
     /// The rows the current section and sort order add up to. The one place the All
     /// list, its status line and the menu bar's reveal agree on what is on screen.
@@ -2265,17 +2175,48 @@ final class AppModel {
         sessionID: UUID
     ) async -> CloudSyncAppliedMerge? {
         var firstWrite = true
+        var approvedMatches: [UUID: SyncedSubscription] = [:]
         while storeRecovery == nil, cloudSyncSessionID == sessionID {
             let localDocument = document
             let local = SyncedDocument(document: localDocument)
             let result: SyncMergeResult
             do {
-                result = try SyncMerge.merge(
+                let ordinary = try SyncMerge.merge(
                     base: baseDocument,
                     local: local,
                     remote: remoteDocument,
                     today: today,
                     calendar: calendar
+                )
+                if firstWrite, let firstSync {
+                    let review = firstSync.requiredReview(
+                        for: ordinary, local: local, remote: remoteDocument, previous: firstSyncReview
+                    )
+                    let useMatches = approvedFirstSyncPairing != nil && approvedFirstSyncPairing == firstSyncReview?.id
+                    if review != nil || useMatches {
+                        let matches = FirstSyncMatch.pairs(local: local, remote: remoteDocument).map(\.local)
+                        let paired = try matches.isEmpty ? nil : SyncMerge.merge(
+                            base: baseDocument, local: local, remote: remoteDocument, replacing: Set(matches.map(\.id)),
+                            today: today, calendar: calendar
+                        )
+                        let revised = review ?? (paired == firstSyncPairing?.result ? nil : firstSync.requiredReview(
+                            for: ordinary, local: local, remote: remoteDocument, previous: nil
+                        ))
+                        if let revised {
+                            firstSyncReview = revised
+                            firstSyncPairing = paired.map { (revised.id, $0) }
+                            cloudSyncRemoteChangesError = nil
+                            return nil
+                        }
+                        approvedMatches = Dictionary(uniqueKeysWithValues: matches.map { ($0.id, $0) })
+                    }
+                }
+                // Edits during the initial save can create new values for a matched ID.
+                // Keep those edits while retaining the approved replacement of untouched rows.
+                let replacing = Set(local.subscriptions.filter { approvedMatches[$0.id] == $0 }.map(\.id))
+                result = try replacing.isEmpty ? ordinary : SyncMerge.merge(
+                    base: baseDocument, local: local, remote: remoteDocument, replacing: replacing,
+                    today: today, calendar: calendar
                 )
             } catch {
                 firstSyncReview = nil
@@ -2285,13 +2226,6 @@ final class AppModel {
                 return nil
             }
 
-            if firstWrite, let review = firstSync?.requiredReview(
-                for: result, local: local, remote: remoteDocument, previous: firstSyncReview
-            ) {
-                firstSyncReview = review
-                cloudSyncRemoteChangesError = nil
-                return nil
-            }
             let mergedDocument = result.document.applying(to: localDocument)
             // The merged document contains the local edit that a pending save would
             // write, so this write replaces that save.
@@ -2317,13 +2251,19 @@ final class AppModel {
 
             // A user edit can run while the actor waits for the store. Merge again with
             // that newer value instead of replacing it with the earlier calculation.
-            // The approved write has committed. Edits made during it follow the
-            // ordinary merge path and keep their own place in the save queue.
             firstWrite = false
             guard document == localDocument else { continue }
             firstSyncReview = nil
+            firstSyncPairing = nil
 
             _ = apply(mergedDocument)
+            if !approvedMatches.isEmpty {
+                let retained = Set(mergedDocument.subscriptions.compactMap(\.icon.imageFilename))
+                for id in approvedMatches.keys {
+                    let filename = LogoStore.filename(for: id)
+                    if !retained.contains(filename) { logos.delete(filename: filename) }
+                }
+            }
             cloudSyncRemoteRevision += 1
             saveError = nil
             cloudSyncError = nil

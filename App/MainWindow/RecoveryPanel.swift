@@ -212,7 +212,7 @@ struct RestoreBackupMenu: View {
                 .font(DSFonts.font(DSFonts.sansMedium, size: 15))
                 .foregroundStyle(DS.Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("It replaces your subscriptions, categories, exchange rates and settings. You can't undo this.")
+            Text("This replaces your subscriptions, categories, exchange rates and settings. Obolo saves a copy of the current library before restoring.")
                 .dsStyle(.bodySmall)
                 .foregroundStyle(DS.Palette.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)

@@ -92,6 +92,20 @@ public enum Icon: Hashable, Sendable {
 /// hex values. A name an older or newer build does not know decodes as `.initial`.
 public enum LetterColor: String, CaseIterable, Hashable, Sendable {
     case blue, green, teal, rose, violet, amber, gray, white
+
+    /// The category hue it is drawn in; `nil` for white.
+    public var hue: CategoryHue? {
+        switch self {
+        case .blue: .blue
+        case .green: .green
+        case .teal: .teal
+        case .rose: .rose
+        case .violet: .violet
+        case .amber: .magenta
+        case .gray: .gray
+        case .white: nil
+        }
+    }
 }
 
 extension Icon: Codable {

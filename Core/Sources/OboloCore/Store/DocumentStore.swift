@@ -47,12 +47,17 @@ public actor DocumentStore {
         try DocumentStore.write(try load(), to: destination, replacingUnreadableFile: true)
     }
 
-    /// Reads a backup, installs it as the live document and returns it. Validating by
-    /// decoding first means a bad file is rejected before the good one is overwritten.
+    /// Validates a backup before replacing the live document. If requested, saves an
+    /// exact copy of the previous file in the same actor operation.
     @discardableResult
-    public func restore(from source: URL) throws -> StoreDocument {
-        let document = try DocumentStore.decode(try Data(contentsOf: source))
-        try DocumentStore.write(document, to: url, replacingUnreadableFile: true)
+    public func restore(from source: URL, backingUpTo destination: URL? = nil) throws -> StoreDocument {
+        try restore(Data(contentsOf: source), backingUpTo: destination)
+    }
+
+    @discardableResult
+    public func restore(_ data: Data, backingUpTo destination: URL? = nil) throws -> StoreDocument {
+        let document = try Self.decodeBackup(data)
+        try Self.write(document, to: url, replacingUnreadableFile: true, backingUpTo: destination)
         return document
     }
 
@@ -88,7 +93,31 @@ public actor DocumentStore {
         try makeDecoder().decode(StoreDocument.self, from: data)
     }
 
-    private static func write(_ document: StoreDocument, to url: URL, replacingUnreadableFile: Bool = false) throws {
+    /// A file offered as a backup. Decoding alone fills in whatever is missing, so any JSON
+    /// object would pass and an unrelated file would restore as an empty library. One is a
+    /// backup when it is an object with a list of subscriptions and at least one other part
+    /// every Obolo library has always written.
+    public static func decodeBackup(_ data: Data) throws -> StoreDocument {
+        let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        // A newer Obolo's library says so, whatever its shape.
+        if let version = fields?["version"] as? Int, version > StoreDocument.currentVersion { return try decode(data) }
+        guard let fields,
+              fields["subscriptions"] is [Any],
+              fields["version"] is NSNumber || fields["settings"] is [String: Any]
+                || fields["categories"] is [Any] || fields["rates"] is [String: Any]
+        else { throw NotABackup() }
+        return try decode(data)
+    }
+
+    /// The file is not an Obolo library.
+    public struct NotABackup: LocalizedError, Equatable {
+        public init() {}
+        public var errorDescription: String? { "This file isn't an Obolo backup." }
+    }
+
+    private static func write(
+        _ document: StoreDocument, to url: URL, replacingUnreadableFile: Bool = false, backingUpTo destination: URL? = nil
+    ) throws {
         if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
             // The destination may have been replaced since launch, including by another app version.
             let existing = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -96,6 +125,10 @@ public actor DocumentStore {
                 _ = try makeDecoder().decode(StoreDocument.Header.self, from: existing)
             } catch is DecodingError where replacingUnreadableFile {
                 // An explicit backup or restore may replace a damaged file.
+            }
+            if let destination {
+                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try existing.write(to: destination, options: .atomic)
             }
         }
         let directory = url.deletingLastPathComponent()

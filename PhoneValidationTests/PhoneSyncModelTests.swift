@@ -165,10 +165,12 @@ struct PhoneSyncModelTests {
         let recordID = SyncRecordID.subscription(UUID())
         let conflict = SyncConflict(recordID: recordID, base: nil, local: nil, remote: nil)
         await report(CloudSyncSnapshot(phase: .current, conflicts: [conflict]))
-        await model.resolveConflict(.preferences, choice: .local)
-        await model.resolveConflict(recordID, choice: .remote)
+        await model.resolveConflict(SyncConflict(recordID: .preferences, base: nil, local: nil, remote: nil), choice: .local)
+        let keeping = SyncRateChoice(quotedIn: "EUR", changes: [], effects: [])
+        await model.resolveConflict(conflict, choice: .remote, keeping: keeping)
         #expect(await service.resolvedIDs == [recordID])
         #expect(await service.resolvedChoices == [.remote])
+        #expect(await service.resolvedKeeping == [keeping])
     }
 
     @Test("Enable stops before contacting iCloud if the backup cannot be written")
@@ -198,6 +200,7 @@ private actor RecordingSyncService: CloudSyncService {
     private(set) var approvedAccounts: [SyncedDocument] = []
     private(set) var resolvedIDs: [SyncRecordID] = []
     private(set) var resolvedChoices: [SyncConflictChoice] = []
+    private(set) var resolvedKeeping: [SyncRateChoice?] = []
     private(set) var stopCount = 0
     private(set) var receive: CloudSyncRemoteChangeHandler?
     private(set) var report: CloudSyncStatusHandler?
@@ -218,9 +221,11 @@ private actor RecordingSyncService: CloudSyncService {
         saved.append(snapshot)
     }
 
-    func resolveConflict(_ recordID: SyncRecordID, choice: SyncConflictChoice) {
-        resolvedIDs.append(recordID)
+    func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice?) -> Bool {
+        resolvedIDs.append(reviewed.recordID)
         resolvedChoices.append(choice)
+        resolvedKeeping.append(keeping)
+        return true
     }
 
     func approveCurrentAccount(localDocument: SyncedDocument) {

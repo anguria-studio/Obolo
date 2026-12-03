@@ -1,0 +1,229 @@
+import OboloCore
+import SwiftUI
+import UIKit
+
+/// The rows of a CSV, before any is added.
+struct ImportPage: View {
+    let model: PhoneLibrary
+    let file: ImportFile
+    @Binding var path: [SettingsSheet.Page]
+    @Binding var notes: DataNotes
+
+    @State private var preview: ImportPreview?
+    @State private var selection: ImportPreviewSelection?
+    @State private var createsCategories = true
+    @State private var fetchesLogos = true
+    @State private var isImporting = false
+    @State private var problem: String?
+    @State private var bottomInset: CGFloat = 0
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        SettingsPage("Import CSV", onClose: close) {
+            if let preview, let selection {
+                VStack(alignment: .leading, spacing: 8) {
+                    counts(preview, selection)
+                    FormCard { ForEach(preview.rows) { row($0, selection) } }
+                }
+                FormCard {
+                    if !selection.selectedNewCategories.isEmpty {
+                        option("Create missing categories", ImportRowFlag.newCategories(selection.selectedNewCategories), $createsCategories)
+                    }
+                    option("Fetch logos after import", "From each service’s website", $fetchesLogos)
+                }
+                Text(verbatim: note(preview))
+                    .font(PhoneDS.font(.sans, 13))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { buttons }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
+        .disabled(isImporting)
+        // The rows are the library's as it is: one that changes is read against again, and the
+        // ticks stay.
+        .onChange(of: model.document, initial: true) { _, document in
+            guard !isImporting, let read = try? model.previewImport(file.data, named: file.name) else { return }
+            preview = read
+            selection = ImportPreviewSelection(preview: read, document: document, selected: selection?.selected)
+        }
+        .alert("Obolo cannot import “\(file.name)”", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: problem ?? "")
+        }
+    }
+
+    private func close() {
+        if case .importing = path.last { path.removeLast() }
+    }
+
+    // MARK: Rows
+
+    private func counts(_ preview: ImportPreview, _ selection: ImportPreviewSelection) -> some View {
+        HStack(spacing: 8) {
+            (Text(verbatim: "\(preview.rows.count)").foregroundStyle(PhoneDS.Palette.ink) + Text(" found · ")
+                + Text(verbatim: "\(selection.checkCount)").foregroundStyle(PhoneDS.Palette.warning) + Text(" to check · ")
+                + Text(verbatim: "\(selection.errorCount)").foregroundStyle(PhoneDS.Palette.danger) + Text(" skipped"))
+                .phoneLabel(size: 11)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(
+                    Text(verbatim: "\(preview.rows.count) found, \(selection.checkCount) to check, \(selection.errorCount) skipped")
+                )
+            Spacer(minLength: 8)
+            if selection.hasSelectableRows {
+                let word = selection.allSelected ? "None" : "All"
+                Button { selection.selectAll(!selection.allSelected) } label: {
+                    Text(verbatim: word)
+                        .phoneLabel(size: 11, color: PhoneDS.Palette.ink)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: "Select \(word.lowercased())"))
+                .padding(.vertical, -14)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func row(_ row: ImportRow, _ selection: ImportPreviewSelection) -> some View {
+        let details = selection.detailsByLine[row.lineNumber]
+        let isImportable = details?.isImportable == true
+        let isOn = selection.selected.contains(row.lineNumber)
+        let flag = ImportRowFlag(row, isDuplicate: details?.knownSubscription != nil)
+        let name = row.subscription?.name ?? "Row \(row.lineNumber)"
+        let category = row.categoryName.isEmpty ? OboloCore.Category.fallbackName : row.categoryName
+        let amount = row.subscription.map { PhoneMoney.amount($0.price, currency: $0.currency, estimate: $0.isEstimate, locale: locale) }
+        return Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            selection.setSelected(row.lineNumber, to: !isOn)
+        } label: {
+            HStack(spacing: 12) {
+                ImportBox(isOn: isOn)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: name)
+                        .font(PhoneDS.font(.sans, 15))
+                        .foregroundStyle(PhoneDS.Palette.ink)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(PhoneDS.category(selection.categoryHue(for: row.categoryName)))
+                            .frame(width: 8, height: 8)
+                        (Text(verbatim: category)
+                            + (selection.isNewCategory(row.categoryName) ? Text(verbatim: " · New").foregroundStyle(PhoneDS.Palette.accent) : Text(verbatim: ""))
+                            + (flag.map { Text(verbatim: " · \($0.text)").foregroundStyle($0.isError ? PhoneDS.Palette.danger : PhoneDS.Palette.warning) } ?? Text(verbatim: "")))
+                            .font(PhoneDS.font(.mono, 12))
+                            .tracking(0.24)
+                            .foregroundStyle(PhoneDS.Palette.inkMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                (Text(verbatim: amount ?? "–")
+                    + (row.subscription.map { Text(verbatim: $0.cycle.compactSuffix).font(PhoneDS.font(.mono, 12)).foregroundStyle(PhoneDS.Palette.inkMuted) } ?? Text(verbatim: "")))
+                    .font(PhoneDS.font(.mono, 15))
+                    .monospacedDigit()
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 56)
+            .opacity(!isImportable ? 0.45 : isOn ? 1 : 0.55)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isImportable)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: [name, category, flag?.text].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityValue(amount ?? "")
+        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("import-\(row.lineNumber)")
+    }
+
+    private func option(_ title: String, _ detail: String, _ isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) { SettingsLines(title: title, detail: detail) }
+            .tint(PhoneDS.Palette.accent)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 60)
+    }
+
+    private func note(_ preview: ImportPreview) -> String {
+        var parts: [String] = []
+        if !preview.unmatchedColumns.isEmpty {
+            let noun = preview.unmatchedColumns.count == 1 ? "Ignored column" : "Ignored columns"
+            parts.append("\(noun): \(preview.unmatchedColumns.joined(separator: ", ")).")
+        }
+        parts.append("Rows are matched to your categories by name.")
+        return parts.joined(separator: " ")
+    }
+
+    // MARK: Bottom
+
+    private var buttons: some View {
+        let count = selection?.selected.count ?? 0
+        return HStack(spacing: 10) {
+            Button("Cancel", action: close)
+                .buttonStyle(PhoneButtonStyle(isPrimary: false))
+            Button(count > 0 ? "Import \(count)" : "Import", action: add)
+                .buttonStyle(PhoneButtonStyle(isPrimary: true))
+                .disabled(count == 0)
+                .accessibilityIdentifier("import-add")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 24)
+        .padding(.bottom, bottomInset > 0 ? 0 : 16)
+        .background {
+            LinearGradient(
+                stops: [.init(color: PhoneDS.Palette.bg100.opacity(0), location: 0), .init(color: PhoneDS.Palette.bg100, location: 0.3)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func add() {
+        guard let selected = selection?.selected, !selected.isEmpty, !isImporting else { return }
+        isImporting = true
+        Task {
+            defer { isImporting = false }
+            do {
+                let result = try await model.importCSV(file.data, selected: selected, createMissingCategories: createsCategories)
+                notes.spreadsheet = result.summary
+                // Not this page's: it is closing.
+                if fetchesLogos { Task { [model] in await model.fetchMissingLogos() } }
+                close()
+            } catch {
+                problem = DataPage.words(error)
+            }
+        }
+    }
+}
+
+/// A row's tick.
+private struct ImportBox: View {
+    let isOn: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        shape
+            .fill(isOn ? PhoneDS.Palette.accent : .clear)
+            .strokeBorder(isOn ? .clear : PhoneDS.Palette.lineStrong, lineWidth: 1)
+            .overlay {
+                if isOn {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(PhoneDS.Palette.accentInk)
+                }
+            }
+            .frame(width: 22, height: 22)
+            .accessibilityHidden(true)
+    }
+}

@@ -52,41 +52,6 @@ struct AllScope: Equatable {
     var isNarrowed: Bool { category != nil }
 }
 
-/// Something about a subscription to fix: Home's ⚠ list.
-///
-/// An active or trial subscription needs attention if its renewal date or exchange rate is missing.
-/// A price marked as an estimate is valid.
-enum AttentionIssue: Equatable {
-    case noDate
-    case missingRate(currency: String)
-
-    var reason: String {
-        switch self {
-        case .noDate: "No renewal date"
-        case .missingRate(let currency): "No \(currency) exchange rate"
-        }
-    }
-
-    var fix: String {
-        switch self {
-        case .noDate: "Set date"
-        case .missingRate: "Settings"
-        }
-    }
-}
-
-extension SubscriptionSummary {
-    /// What needs fixing, if anything.
-    var issue: AttentionIssue? {
-        guard status.isBilling else { return nil }
-        switch attention {
-        case .noDate: return .noDate
-        case .missingRate: return .missingRate(currency: subscription.currency)
-        default: return nil
-        }
-    }
-}
-
 extension AppModel {
     /// The rows the All screen shows: the section's rows, narrowed by the pill and the
     /// category when the section is All itself.
@@ -100,14 +65,10 @@ extension AppModel {
     }
 
     /// Every subscription with something to fix, by name.
-    var issueRows: [SubscriptionSummary] {
-        ledger.summaries
-            .filter { $0.issue != nil }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
+    var issueRows: [SubscriptionSummary] { ledger.issueRows }
 
     /// How many subscriptions need fixing: the ⚠ count in Home's bottom bar.
-    var fixableCount: Int { ledger.summaries.count { $0.issue != nil } }
+    var fixableCount: Int { ledger.fixableCount }
 
     /// The active (billing) subscriptions in a category, for the dropdown's counts.
     func activeCount(in category: OboloCore.Category.ID) -> Int {

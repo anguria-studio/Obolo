@@ -7,7 +7,10 @@ import Testing
 struct CloudKitSyncServiceTests {
     @Test("The Mac sync codec accepts records only from its own zone")
     func zoneIdentity() {
-        #if OBOLO_SYNC_VALIDATION
+        #if OBOLO_SYNC_VALIDATION && OBOLO_VALIDATION_5B
+        let expectedZone = "OboloValidation5b"
+        let unrelatedZone = "OboloData"
+        #elseif OBOLO_SYNC_VALIDATION
         let expectedZone = "OboloValidation38"
         let unrelatedZone = "OboloData"
         #else
@@ -181,6 +184,78 @@ struct CloudKitSyncServiceTests {
         #expect(state.pendingChanges == [expected])
         state.removePendingChange(for: original.idRecord, when: expected)
         #expect(state.pendingChanges.isEmpty)
+    }
+
+    @Test("A newer edit that comes in while a choice applies stays for review, and the choice doesn't go to iCloud over it")
+    func settleKeepsNewerEdit() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        func rate(_ value: Decimal) -> SyncRecord { .manualRate(currency: "CHF", rate: SyncedManualRate(value: value, updatedAt: day, base: "USD")) }
+        let chosen = SyncConflict(recordID: .manualRate("CHF"), base: nil, local: rate(1), remote: rate(Decimal(string: "1.10")!))
+        let newer = SyncConflict(recordID: .manualRate("CHF"), base: nil, local: rate(1), remote: rate(Decimal(string: "1.30")!))
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.conflicts = [newer]
+        var applied = emptyDocument()
+        applied.manualRates["CHF"] = SyncedManualRate(value: Decimal(string: "1.10")!, updatedAt: day, base: "USD")
+        let result = SyncMergeResult(
+            document: applied, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []),
+            changesForRemoteStore: SyncChangeSet(changes: [.save(rate(Decimal(string: "1.10")!))])
+        )
+
+        state.settle(chosen, merged: result, library: applied, cloudChanges: [.save(rate(Decimal(string: "1.10")!))])
+
+        // Still to decide, against what this device has now.
+        #expect(state.conflicts.map(\.remote) == [rate(Decimal(string: "1.30")!)])
+        #expect(state.conflicts.first?.local == applied.recordMap[.manualRate("CHF")])
+        #expect(state.pendingChanges.isEmpty)
+    }
+
+    @Test("Settling one conflict reads this device's side of the others from the library again")
+    func settleRefreshesOtherConflicts() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let usd = SyncConflict(
+            recordID: .manualRate("USD"), base: nil, local: nil,
+            remote: .manualRate(currency: "USD", rate: SyncedManualRate(value: Decimal(string: "0.80")!, updatedAt: day))
+        )
+        let pound = SyncedManualRate(value: Decimal(string: "1.20")!, updatedAt: day, base: "EUR")
+        let gbp = SyncConflict(
+            recordID: .manualRate("GBP"), base: nil, local: nil,
+            remote: .manualRate(currency: "GBP", rate: SyncedManualRate(value: 2, updatedAt: day, base: "USD"))
+        )
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.conflicts = [gbp, usd]
+        // Keeping the dollar rate turned a pound rate round here.
+        var applied = emptyDocument()
+        applied.manualRates["GBP"] = pound
+        let result = SyncMergeResult(document: applied, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: []))
+
+        state.settle(usd, merged: result, library: applied, cloudChanges: [.delete(.manualRate("USD")), .save(.manualRate(currency: "GBP", rate: pound))])
+
+        // Not "Deleted" any more: keeping this device's side keeps the rate.
+        #expect(state.conflicts.map(\.recordID) == [.manualRate("GBP")])
+        #expect(state.conflicts.first?.local == .manualRate(currency: "GBP", rate: pound))
+        #expect(state.conflicts.first?.resolution(.local) == .save(.manualRate(currency: "GBP", rate: pound)))
+    }
+
+    @Test("An edit saved while a choice applies is this device's side of its own conflict")
+    func settleKeepsLaterLocalEdit() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        func rate(_ code: String, _ value: Decimal) -> SyncRecord { .manualRate(currency: code, rate: SyncedManualRate(value: value, updatedAt: day, base: "EUR")) }
+        let first = SyncConflict(recordID: .manualRate("USD"), base: nil, local: rate("USD", 1), remote: rate("USD", 2))
+        let second = SyncConflict(recordID: .manualRate("GBP"), base: nil, local: rate("GBP", 20), remote: rate("GBP", 30))
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.conflicts = [first, second]
+        // The merge for the first choice, then the user's edit of the pound rate to 25.
+        var merged = emptyDocument()
+        merged.manualRates["USD"] = SyncedManualRate(value: 2, updatedAt: day, base: "EUR")
+        merged.manualRates["GBP"] = SyncedManualRate(value: 20, updatedAt: day, base: "EUR")
+        var saved = merged
+        saved.manualRates["GBP"] = SyncedManualRate(value: 25, updatedAt: day, base: "EUR")
+        let result = SyncMergeResult(document: merged, conflicts: [], changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: []))
+
+        state.settle(first, merged: result, library: saved, cloudChanges: [])
+
+        #expect(state.conflicts.map(\.local) == [rate("GBP", 25)])
+        #expect(state.conflicts.first?.resolution(.local) == .save(rate("GBP", 25)))
     }
 
     @Test("The durable queue repairs duplicate record entries")
@@ -1050,7 +1125,7 @@ struct CloudKitSyncServiceTests {
         let result = try #require(try store.load())
 
         #expect(result.version == 2)
-        #expect(result.baseDocument == emptyDocument())
+        #expect(result.baseDocument == emptyDocument(schemaVersion: 1))
         #expect(result.pendingRemoteDocument == nil)
         #expect(!result.initialMergeCompleted)
         #expect(result.initialFetchCompleted == nil)
@@ -1081,15 +1156,18 @@ struct CloudKitSyncServiceTests {
 
         var state = try #require(try store.load())
         #expect(state.baseDocument.preferences.dueSoonWindowDays == 21)
-        #expect(state.baseDocument == emptyDocument())
+        #expect(state.baseDocument == emptyDocument(schemaVersion: 1))
         try store.save(state)
         #expect(try Data(contentsOf: url) == Data(json.utf8))
 
-        // A start on this build: the local document carries the window this build writes.
-        let changes = state.enqueueUnqueuedLocalChanges(in: emptyDocument(), iconFingerprints: [:])
+        // A start on this build: the local document carries the window this build writes,
+        // which is no change. Its schema version is, and only the preferences record goes.
+        var unchanged = state
+        let same = unchanged.enqueueUnqueuedLocalChanges(in: emptyDocument(schemaVersion: 1), iconFingerprints: [:])
         #expect(emptyDocument().preferences.dueSoonWindowDays == Settings.paymentHighlightWindowDays)
-        #expect(changes.changes.isEmpty)
-        #expect(state.pendingChanges.isEmpty)
+        #expect(same.changes.isEmpty && unchanged.pendingChanges.isEmpty)
+        let changes = state.enqueueUnqueuedLocalChanges(in: emptyDocument(), iconFingerprints: [:])
+        #expect(changes.changes == [.save(.preferences(SyncedPreferencesRecord(preferences: emptyDocument().preferences)))])
     }
 
     private func normalized(_ id: SyncRecordID) -> SyncRecordID {
@@ -1099,8 +1177,9 @@ struct CloudKitSyncServiceTests {
         return id
     }
 
-    private func emptyDocument() -> SyncedDocument {
+    private func emptyDocument(schemaVersion: Int = SyncedDocument.currentSchemaVersion) -> SyncedDocument {
         SyncedDocument(
+            schemaVersion: schemaVersion,
             subscriptions: [],
             categories: [],
             preferences: SyncedPreferences(

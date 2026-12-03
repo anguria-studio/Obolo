@@ -181,6 +181,33 @@ struct AutomaticRateTests {
         #expect(table.source(for: "GBP") == .automatic)
     }
 
+    @Test("A provisional rate stays local and is usable until a reference rate for its currency arrives")
+    func provisionalRates() throws {
+        let quoted = Fixed.today
+        var document = StoreDocument.initial()
+        document.rates.setRate(2, for: "USD", updatedAt: quoted)
+        document.rates.setProvisionalRate(3, for: "CHF", updatedAt: quoted)
+        document.rates.setProvisionalRate(4, for: "USD", updatedAt: quoted)
+        let encoded = try DocumentStore.encode(document)
+        let decoded = try DocumentStore.decode(encoded)
+        #expect(decoded == document)
+        #expect(decoded.version == 1)
+        let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let table = try #require(fields["rates"] as? [String: Any])
+        let rates = try #require(table["rates"] as? [String: [String: Any]])
+        #expect(rates["CHF"]?["source"] as? String == "automatic")
+
+        let projection = SyncedDocument(document: decoded)
+        #expect(projection.manualRates["CHF"] == nil)
+        #expect(projection.applying(to: decoded).rates == document.rates)
+
+        document.rates.applyAutomatic(["USD": 5], asOf: quoted)
+        #expect(document.rates.rate(for: "CHF") == 3 && document.rates.source(for: "CHF") == .provisional)
+        document.rates.applyAutomatic(["CHF": 4, "USD": 5], asOf: quoted)
+        #expect(document.rates.rate(for: "USD") == 2 && document.rates.source(for: "USD") == .manual)
+        #expect(document.rates.rate(for: "CHF") == 4 && document.rates.source(for: "CHF") == .automatic)
+    }
+
     @Test("Typing over a downloaded rate makes it manual")
     func typingClaimsTheRate() {
         var table = RateTable(base: "EUR")
@@ -406,5 +433,121 @@ struct RateRefreshPolicyTests {
             hasCurrenciesNeedingRates: true,
             minimumInterval: 3 * 3600
         ))
+    }
+
+    // MARK: - A new base
+
+    @Test("Typed rates stay as typed through a new base, and count through a rate for their currency; downloaded ones go")
+    func rebasesTypedRates() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let table = RateTable(base: "EUR", rates: [
+            "CHF": Rate(value: 1, updatedAt: day, source: .manual),
+            "USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .automatic),
+            "GBP": Rate(value: Fixed.money("1.17"), updatedAt: day, source: .automatic),
+        ])
+        // Typed ones stay as typed, in euros, and wait for a euro rate; downloaded ones go.
+        var usd = table.rebased(to: "usd")
+        #expect(usd.base == "USD")
+        #expect(usd.rates == ["CHF": Rate(value: 1, updatedAt: day, source: .manual, quotedIn: "EUR")])
+        #expect(usd.rate(for: "CHF") == nil && table.typedRatesWait(rebasingTo: "USD"))
+        usd.applyAutomatic(["EUR": Fixed.money("1.25")], asOf: day)
+        #expect(usd.rate(for: "CHF") == Fixed.money("1.25"))
+        // And back: the quote is the base again.
+        #expect(usd.rebased(to: "EUR").rates == ["CHF": Rate(value: 1, updatedAt: day, source: .manual)])
+        // A typed rate for the new base turns round, and the others count through it.
+        let typed = RateTable(base: "EUR", rates: [
+            "USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .manual),
+            "CHF": Rate(value: 1, updatedAt: day, source: .manual),
+        ])
+        let turned = typed.rebased(to: "USD")
+        #expect(turned.rate(for: "EUR") == Fixed.money("1.25") && turned.rate(for: "CHF") == Fixed.money("1.25"))
+        #expect(!typed.typedRatesWait(rebasingTo: "USD"))
+        #expect(table.rebased(to: "EUR") == table)
+    }
+
+    @Test("A small typed rate stays above zero through a new base")
+    func rebasingKeepsPrecision() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let table = RateTable(base: "USD", rates: [
+            "LBP": Rate(value: Fixed.money("0.000001"), updatedAt: day, source: .manual),
+            "KWD": Rate(value: 3, updatedAt: day, source: .automatic),
+        ])
+        var kwd = table.rebased(to: "KWD")
+        kwd.applyAutomatic(["USD": 1 / Decimal(3)], asOf: day)
+        let rate = kwd.rate(for: "LBP") ?? 0
+        #expect(rate > 0)
+        // 3,000,000 LBP is 1 KWD.
+        #expect(Normalizer.rounded(3_000_000 * rate) == 1)
+    }
+
+    @Test("A typed rate survives one change of base after another, and comes back as typed")
+    func rebaseRoundTrip() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let eur = RateTable(base: "EUR", rates: ["CHF": Rate(value: Fixed.money("0.90"), updatedAt: day, source: .manual)])
+        let usd = eur.rebased(to: "USD")
+        #expect(usd.rates["CHF"]?.quotedIn == "EUR")
+        // CHF as the base: the rate turns round against the euro it was typed in.
+        let chf = usd.rebased(to: "CHF")
+        #expect(chf.rates["EUR"]?.source == .manual && chf.rate(for: "EUR").map { Normalizer.rounded(1 / $0, scale: 12) } == Fixed.money("0.90"))
+        let back = chf.rebased(to: "EUR")
+        #expect(back.rate(for: "CHF").map { Normalizer.rounded($0, scale: 12) } == Fixed.money("0.90"))
+    }
+
+    @Test("Two typed rates survive EUR to USD to CHF and back to EUR")
+    func rebaseRoundTripWithTwoRates() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let eur = RateTable(base: "EUR", rates: [
+            "CHF": Rate(value: Fixed.money("0.90"), updatedAt: day, source: .manual),
+            "USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .manual),
+        ])
+        let usd = eur.rebased(to: "USD")
+        let chf = usd.rebased(to: "CHF")
+        // In CHF both still count, through each other: 1 USD = 0.80 EUR = 0.80 / 0.90 CHF.
+        #expect(chf.rates.values.allSatisfy { $0.source == .manual })
+        #expect(chf.rate(for: "USD").map { Normalizer.rounded($0, scale: 12) } == Normalizer.rounded(Fixed.money("0.80") / Fixed.money("0.90"), scale: 12))
+        let back = chf.rebased(to: "EUR")
+        #expect(back.rate(for: "CHF").map { Normalizer.rounded($0, scale: 12) } == Fixed.money("0.90"))
+        #expect(back.rate(for: "USD").map { Normalizer.rounded($0, scale: 12) } == Fixed.money("0.80"))
+        #expect(back.rates.values.allSatisfy { $0.quotedIn == nil })
+        // 100 CHF still counts as 90 euros.
+        #expect(back.rate(for: "CHF").map { Normalizer.rounded(100 * $0, scale: 2) } == 90)
+    }
+
+    @Test("Currency choices put the library's own first and still reach every other")
+    func currencyChoices() {
+        var document = StoreDocument.initial()
+        document.settings.baseCurrency = "USD"
+        document.rates = RateTable(base: "USD", rates: [
+            "CHF": Rate(value: 1, updatedAt: .distantPast, source: .manual, quotedIn: "SEK"),
+        ])
+        let familiar = document.familiarCurrencies
+        #expect(familiar.prefix(3) == ["USD", "CHF", "SEK"])
+        #expect(Set(familiar).count == familiar.count)
+        let all = document.currencyChoices
+        #expect(Array(all.prefix(familiar.count)) == familiar)
+        #expect(all.contains("NZD") && all.contains("CLF") && Set(all).count == all.count)
+    }
+
+    @Test("A rate counts through a chain of quotes, and a loop of them gives none")
+    func quoteChains() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        // CHF in EUR, EUR in USD, USD in GBP, the base.
+        let chain = RateTable(base: "GBP", rates: [
+            "CHF": Rate(value: Fixed.money("0.90"), updatedAt: day, source: .manual, quotedIn: "EUR"),
+            "EUR": Rate(value: Fixed.money("1.10"), updatedAt: day, source: .manual, quotedIn: "USD"),
+            "USD": Rate(value: Fixed.money("0.75"), updatedAt: day, source: .manual),
+        ])
+        #expect(chain.rate(for: "CHF") == Fixed.money("0.90") * Fixed.money("1.10") * Fixed.money("0.75"))
+        #expect(chain.waitingQuote(for: "CHF") == nil)
+        // Without the last link, it waits for the dollar.
+        var broken = chain
+        broken.removeRate(for: "USD")
+        #expect(broken.rate(for: "CHF") == nil && broken.waitingQuote(for: "CHF") == "USD")
+        // A loop.
+        let loop = RateTable(base: "GBP", rates: [
+            "CHF": Rate(value: 1, updatedAt: day, source: .manual, quotedIn: "EUR"),
+            "EUR": Rate(value: 1, updatedAt: day, source: .manual, quotedIn: "CHF"),
+        ])
+        #expect(loop.rate(for: "CHF") == nil && loop.rate(for: "EUR") == nil)
     }
 }

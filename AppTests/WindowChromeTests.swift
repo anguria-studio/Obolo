@@ -100,12 +100,12 @@ struct WindowChromeTests {
 
     @Test("The now halo breathes once per 3.6 s: full at 25%, gone by 55%, then rests")
     func nowHaloBreath() {
-        #expect(NowHalo.breath(at: 0) == 0)
-        #expect(abs(NowHalo.breath(at: 0.45) - 0.5) < 0.001)
-        #expect(abs(NowHalo.breath(at: 0.9) - 1) < 0.001)
-        #expect(NowHalo.breath(at: 1.98) < 0.001)
-        #expect(NowHalo.breath(at: 3.0) == 0)
-        #expect(abs(NowHalo.breath(at: 3.6 + 0.9) - 1) < 0.001)
+        #expect(HaloBreath.at(0) == 0)
+        #expect(abs(HaloBreath.at(0.45) - 0.5) < 0.001)
+        #expect(abs(HaloBreath.at(0.9) - 1) < 0.001)
+        #expect(HaloBreath.at(1.98) < 0.001)
+        #expect(HaloBreath.at(3.0) == 0)
+        #expect(abs(HaloBreath.at(3.6 + 0.9) - 1) < 0.001)
     }
 
     @Test("The tick strip fills once per month shown: again when the month changes, not when Home comes back")

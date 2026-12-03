@@ -40,12 +40,16 @@ public struct SyncedDocument: Codable, Hashable, Sendable {
                 guard rate.source == .manual else { return nil }
                 let code = Subscription.normalizedCurrency(currency)
                 guard code != projectedPreferences.baseCurrency else { return nil }
-                return (code, SyncedManualRate(value: rate.value, updatedAt: rate.updatedAt).atStoredPrecision)
+                // As typed, in the currency it was typed in.
+                return (code, SyncedManualRate(value: rate.value, updatedAt: rate.updatedAt, base: rate.quotedIn ?? document.rates.base).atStoredPrecision)
             }
         )
     }
 
-    public static let currentSchemaVersion = 1
+    /// 2: a typed rate says which currency it is in (`SyncedManualRate.base`). Obolo 1.0
+    /// ignores that, and would read a rate in the wrong currency, so it must not merge this
+    /// data: it refuses a newer version and asks to be updated.
+    public static let currentSchemaVersion = 2
 
     /// Replaces synced data and keeps settings that belong to this Mac.
     public func applying(to localDocument: StoreDocument) -> StoreDocument {
@@ -55,18 +59,22 @@ public struct SyncedDocument: Codable, Hashable, Sendable {
         result.settings.baseCurrency = preferences.baseCurrency
         result.settings.defaultReminderLeadDays = preferences.defaultReminderLeadDays
 
-        let keepsAutomaticRates = localDocument.rates.base == preferences.baseCurrency
-        let automaticRates = keepsAutomaticRates
-            ? localDocument.rates.rates.filter { _, rate in rate.source == .automatic }
+        let keepsLocalRates = localDocument.rates.base == preferences.baseCurrency
+        let localRates = keepsLocalRates
+            ? localDocument.rates.rates.filter { _, rate in rate.source != .manual }
             : [:]
         result.rates = RateTable(
             base: preferences.baseCurrency,
-            rates: automaticRates,
-            automaticAsOf: keepsAutomaticRates ? localDocument.rates.automaticAsOf : nil,
-            lastCheckedAt: keepsAutomaticRates ? localDocument.rates.lastCheckedAt : nil
+            rates: localRates,
+            automaticAsOf: keepsLocalRates ? localDocument.rates.automaticAsOf : nil,
+            lastCheckedAt: keepsLocalRates ? localDocument.rates.lastCheckedAt : nil
         )
+        // Kept as typed, in the currency it was typed in: a rate typed against another base
+        // counts through this table's rate for that currency, and waits while there is
+        // none. Neither converted nor left out, so the next projection sends it back as it
+        // came, and no device deletes or rewrites what another typed.
         for (currency, rate) in manualRates {
-            result.rates.setRate(rate.value, for: currency, updatedAt: rate.updatedAt)
+            result.rates.setRate(rate.value, for: currency, quotedIn: rate.base ?? preferences.baseCurrency, updatedAt: rate.updatedAt)
         }
         result.rates.rates.removeValue(forKey: preferences.baseCurrency)
         result.repairDanglingCategories()
@@ -209,14 +217,32 @@ public struct SyncedPreferences: Codable, Hashable, Sendable {
 public struct SyncedManualRate: Codable, Hashable, Sendable {
     public var value: Decimal
     public var updatedAt: Date
+    /// The currency `value` is in. A record from Obolo 1.0 has none: it is read in its
+    /// document's base when it is merged (`SyncMerge`), which is what Obolo 1.0 meant by
+    /// it unless its base changed meanwhile. Obolo 1.0 stops at schema version 2, so it
+    /// never reads one with another base as its own.
+    public var base: String?
 
-    public init(value: Decimal, updatedAt: Date) {
+    public init(value: Decimal, updatedAt: Date, base: String? = nil) {
         self.value = value
         self.updatedAt = updatedAt
+        self.base = base.map(Subscription.normalizedCurrency)
     }
 
     /// The same rate with its date as the store file keeps it.
     var atStoredPrecision: SyncedManualRate {
-        SyncedManualRate(value: value, updatedAt: DocumentStore.storedDate(updatedAt))
+        SyncedManualRate(value: value, updatedAt: DocumentStore.storedDate(updatedAt), base: base)
+    }
+    /// "1.25 USD", or "1.25, currency unknown" for one from Obolo 1.0 that couldn't be
+    /// placed: the value and the currency it is in, as a choice between two shows it. To
+    /// twelve significant digits, so two small rates never read alike.
+    public func quote(locale: Locale) -> String {
+        let number = value.formatted(.number.precision(.significantDigits(1...12)).grouping(.never).locale(locale))
+        return base.map { "\(number) \($0)" } ?? "\(number), currency unknown"
+    }
+
+    /// "1 CHF = 1.25 USD".
+    public func text(for currency: String, locale: Locale) -> String {
+        "1 \(Subscription.normalizedCurrency(currency)) = \(quote(locale: locale))"
     }
 }
