@@ -37,6 +37,22 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["home-readout"].firstMatch.label.contains("dollar"), app.descendants(matching: .any)["home-readout"].firstMatch.label)
     }
 
+    func testCancellingTheBackupPickerLeavesRestoreOpen() {
+        let app = launch()
+        app.buttons["settings-Import & export"].tap()
+        expectTitle(app, "Import & export")
+        app.buttons["settings-Restore"].tap()
+        expectTitle(app, "Restore")
+        let chooseFile = app.buttons["settings-Choose a file"]
+        chooseFile.tap()
+
+        let cancel = app.buttons.matching(NSPredicate(format: "label == %@", "Cancel")).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        cancel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(chooseFile.waitForHittable())
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
     func testARateTypedAndRemoved() {
         let app = launch()
         app.buttons["settings-Exchange rates"].tap()
@@ -55,10 +71,10 @@ final class SettingsUITests: XCTestCase {
         XCTAssertEqual(francs.value as? String, "No rate")
         francs.tap()
         XCTAssertTrue(field.waitForHittable())
-        field.typeText(testNumber(1.1, fractionDigits: 1))
+        field.typeText(testNumber(1.1, fractionDigits: 1, in: app))
         app.buttons["rate-done"].tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(francs.waitForValue(testNumber(1.1, fractionDigits: 1)))
+        XCTAssertTrue(francs.waitForValue(testNumber(1.1, fractionDigits: 1, in: app)))
         XCTAssertTrue(francs.label.hasSuffix("CHF · yours"), francs.label)
         // One row is open at a time, and going back folds it.
         app.descendants(matching: .any)["rate-USD"].firstMatch.tap()

@@ -45,8 +45,8 @@ final class AttentionUITests: XCTestCase {
         XCTAssertTrue(rate.isHittable)
         XCTAssertEqual(app.staticTexts["form-price-line"].label, "No CHF exchange rate")
         rate.tap()
-        rate.typeText(testNumber(1.1, fractionDigits: 1))
-        XCTAssertTrue(app.staticTexts["form-price-line"].label.hasPrefix(testNumber(10.99, fractionDigits: 2)), app.staticTexts["form-price-line"].label)
+        rate.typeText(testNumber(1.1, fractionDigits: 1, in: app))
+        XCTAssertTrue(app.staticTexts["form-price-line"].label.hasPrefix(testNumber(10.99, fractionDigits: 2, in: app)), app.staticTexts["form-price-line"].label)
         app.buttons["form-save"].tap()
         // Back on Home, with one left.
         XCTAssertTrue(pill.waitForExistence(timeout: 4))

@@ -125,13 +125,14 @@ struct CloudPage: View {
             Text(verbatim: label)
                 .font(PhoneDS.font(.sans, 15))
                 .foregroundStyle(PhoneDS.Palette.ink)
-                .fixedSize()
+                .phoneFixedSize()
             Spacer(minLength: 8)
             value()
                 .font(PhoneDS.font(.mono, 15))
                 .monospacedDigit()
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .lineLimit(1)
+                .multilineTextAlignment(.trailing)
+                .phoneLineLimit()
         }
         .formRow()
         .accessibilityElement(children: .combine)
@@ -203,9 +204,9 @@ struct CloudPage: View {
                             detailColor: PhoneDS.Palette.warning
                         )
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .medium))
+                            .phoneSymbol(11, weight: .medium)
                             .foregroundStyle(PhoneDS.Palette.inkMuted)
-                            .frame(width: 16)
+                            .frame(minWidth: 16)
                     }
                     .padding(.horizontal, 16)
                     .frame(minHeight: 60)
