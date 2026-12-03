@@ -104,7 +104,7 @@ struct AllScreen: View {
                     .padding(.bottom, searchRoom - searchHeight)
                     .background(alignment: .top) { if searchRest != nil { searchGround } }
                     // Over the first card, in the room that is only there while it shows.
-                    .alignmentGuide(.top) { $0[.top] + searchRoom }
+                    .alignmentGuide(.top) { [searchRoom] dimensions in dimensions[.top] + searchRoom }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { place in
                         searchPlace = place
                         if showsSearch, isScrollIdle, searchRest == nil { searchRest = place }
@@ -786,7 +786,10 @@ struct AllCard: View {
     private var amount: Text {
         let ink = isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink
         let value = Text(text.amount ?? "–").foregroundStyle(text.amount == nil ? PhoneDS.Palette.warning : ink)
-        if text.isEstimate, text.amount != nil { return Text(verbatim: "~").foregroundStyle(PhoneDS.Palette.warning) + value }
+        if text.isEstimate, text.amount != nil {
+            let estimate = Text(verbatim: "~").foregroundStyle(PhoneDS.Palette.warning)
+            return Text("\(estimate)\(value)")
+        }
         return value
     }
 

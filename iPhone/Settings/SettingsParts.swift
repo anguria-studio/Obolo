@@ -220,7 +220,9 @@ struct SettingsLines: View {
                     .foregroundStyle(detailColor)
                     .phoneLineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: Bool.self) { $0.size.height > detailLine } action: { isWrapped = $0 }
+                    .onGeometryChange(for: Bool.self) { [detailLine] geometry in
+                        geometry.size.height > detailLine
+                    } action: { isWrapped = $0 }
             }
         }
         .padding(.vertical, detail != nil && isWrapped ? 12 : 0)
