@@ -161,26 +161,36 @@ public struct RateTable: Codable, Hashable, Sendable {
     /// The table for a new base. Downloaded rates go: they answered a question nobody is
     /// asking any more. Typed ones stay as typed, quoted in the old base (or the one they
     /// were already quoted in), and count through the new table's rate for that currency,
-    /// which a refresh brings. A typed rate for the new base turns round: with 1 USD = 0.80
-    /// EUR typed, USD as the base has 1 EUR = 1.25 USD.
+    /// which a refresh brings.
+    ///
+    /// The typed rates that lead from the new base towards the old one turn round, each
+    /// against the currency it was typed in: with 1 CHF = 0.90 EUR and 1 EUR = 1.25 USD
+    /// typed, CHF as the base has 1 EUR = 1/0.90 CHF and 1 USD = 0.80 EUR. Every typed rate
+    /// is still there, one way round or the other, so going back gives them all again.
     public func rebased(to newBase: String) -> RateTable {
         let code = Subscription.normalizedCurrency(newBase)
         guard code != base else { return self }
         var typed: [String: Rate] = [:]
         for (currency, rate) in rates where rate.source == .manual {
-            if currency == code {
-                // Turned round against the currency it was typed in. Not rounded: a small
-                // rate rounded to a few places can become zero.
-                let quote = rate.quotedIn ?? base
-                guard quote != code, rate.value > 0, rates[quote]?.source != .manual else { continue }
-                typed[quote] = Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual)
-            } else {
-                let quote = rate.quotedIn ?? base
-                guard quote != currency else { continue }
-                typed[currency] = Rate(value: rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: quote == code ? nil : quote)
-            }
+            let quote = rate.quotedIn ?? base
+            guard quote != currency else { continue }
+            typed[currency] = Rate(value: rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: quote)
         }
-        return RateTable(base: code, rates: typed)
+        // Each link turned round takes the place of the quote's own rate, which is the next
+        // link. Not rounded: a small rate rounded to a few places can become zero.
+        var link = code
+        var seen: Set<String> = [code]
+        var next = typed.removeValue(forKey: code)
+        while let rate = next, let quote = rate.quotedIn, rate.value > 0, seen.insert(quote).inserted {
+            next = typed.removeValue(forKey: quote)
+            typed[quote] = Rate(value: 1 / rate.value, updatedAt: rate.updatedAt, source: .manual, quotedIn: link)
+            link = quote
+        }
+        return RateTable(base: code, rates: typed.mapValues { rate in
+            var rate = rate
+            if rate.quotedIn == code { rate.quotedIn = nil }
+            return rate
+        })
     }
 
     /// Whether, after a change to `newBase`, typed rates count only once a rate for the

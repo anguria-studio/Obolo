@@ -466,6 +466,26 @@ struct RateRefreshPolicyTests {
         #expect(back.rate(for: "CHF").map { Normalizer.rounded($0, scale: 12) } == Fixed.money("0.90"))
     }
 
+    @Test("Two typed rates survive EUR to USD to CHF and back to EUR")
+    func rebaseRoundTripWithTwoRates() {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        let eur = RateTable(base: "EUR", rates: [
+            "CHF": Rate(value: Fixed.money("0.90"), updatedAt: day, source: .manual),
+            "USD": Rate(value: Fixed.money("0.80"), updatedAt: day, source: .manual),
+        ])
+        let usd = eur.rebased(to: "USD")
+        let chf = usd.rebased(to: "CHF")
+        // In CHF both still count, through each other: 1 USD = 0.80 EUR = 0.80 / 0.90 CHF.
+        #expect(chf.rates.values.allSatisfy { $0.source == .manual })
+        #expect(chf.rate(for: "USD").map { Normalizer.rounded($0, scale: 12) } == Normalizer.rounded(Fixed.money("0.80") / Fixed.money("0.90"), scale: 12))
+        let back = chf.rebased(to: "EUR")
+        #expect(back.rate(for: "CHF").map { Normalizer.rounded($0, scale: 12) } == Fixed.money("0.90"))
+        #expect(back.rate(for: "USD").map { Normalizer.rounded($0, scale: 12) } == Fixed.money("0.80"))
+        #expect(back.rates.values.allSatisfy { $0.quotedIn == nil })
+        // 100 CHF still counts as 90 euros.
+        #expect(back.rate(for: "CHF").map { Normalizer.rounded(100 * $0, scale: 2) } == 90)
+    }
+
     @Test("A rate counts through a chain of quotes, and a loop of them gives none")
     func quoteChains() {
         let day = Date(timeIntervalSince1970: 1_796_000_000)
