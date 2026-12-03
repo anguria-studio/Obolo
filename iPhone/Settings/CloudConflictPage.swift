@@ -60,10 +60,13 @@ struct CloudConflictPage: View {
                 .buttonStyle(PhoneButtonStyle(isPrimary: false))
                 .accessibilityIdentifier("conflict-later")
             Button(choice == .local ? "Keep this iPhone" : "Use iCloud") {
+                // What is on screen now, not what the library says by the time it runs.
                 guard let conflict else { return }
+                let choice = choice
+                let shown = choice == .remote ? kept : nil
                 isDeciding = true
                 Task {
-                    let applied = await sync.resolve(conflict, choice, keeping: choice == .remote ? kept : nil)
+                    let applied = await sync.resolve(conflict, choice, keeping: shown)
                     isDeciding = false
                     // Otherwise the page shows what it does now, to choose again.
                     if applied { leave() } else { askedAgain = true }
