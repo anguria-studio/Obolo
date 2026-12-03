@@ -6,8 +6,12 @@ import Foundation
 /// writes one file and "Restore" reads one file — there is no second place where a
 /// preference could get out of step with the data it configures.
 public struct StoreDocument: Codable, Hashable, Sendable {
-    /// The on-disk format version.
-    public let version: Int
+    /// The on-disk format version this document is written in: 2 when a typed rate is
+    /// quoted in a currency other than the base (`Rate.quotedIn`), which Obolo 1.0 would
+    /// read in the wrong currency, and so refuses; 1 otherwise, which every Obolo reads.
+    public var version: Int {
+        rates.rates.values.contains { $0.quotedIn != nil } ? 2 : 1
+    }
     public var subscriptions: [Subscription]
     public var categories: [Category]
     public var rates: RateTable
@@ -19,14 +23,14 @@ public struct StoreDocument: Codable, Hashable, Sendable {
         rates: RateTable = RateTable(base: "EUR"),
         settings: Settings = Settings()
     ) {
-        self.version = Self.currentVersion
         self.subscriptions = subscriptions
         self.categories = categories
         self.rates = rates
         self.settings = settings
     }
 
-    public static let currentVersion = 1
+    /// The newest format this build reads.
+    public static let currentVersion = 2
 
     public struct NewerVersion: LocalizedError, Equatable {
         public let version: Int
@@ -133,7 +137,7 @@ public struct StoreDocument: Codable, Hashable, Sendable {
     }
 
     public init(from decoder: any Decoder) throws {
-        version = try Header(from: decoder).version
+        _ = try Header(from: decoder)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         subscriptions = try container.decodeIfPresent([Subscription].self, forKey: .subscriptions) ?? []
         let decodedCategories = try container.decodeIfPresent([Category].self, forKey: .categories) ?? []
@@ -141,5 +145,14 @@ public struct StoreDocument: Codable, Hashable, Sendable {
         settings = try container.decodeIfPresent(Settings.self, forKey: .settings) ?? Settings()
         rates = try container.decodeIfPresent(RateTable.self, forKey: .rates) ?? RateTable(base: settings.baseCurrency)
         repairDanglingCategories()
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(subscriptions, forKey: .subscriptions)
+        try container.encode(categories, forKey: .categories)
+        try container.encode(rates, forKey: .rates)
+        try container.encode(settings, forKey: .settings)
     }
 }

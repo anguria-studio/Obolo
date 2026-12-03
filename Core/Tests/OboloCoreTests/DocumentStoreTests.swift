@@ -143,6 +143,27 @@ struct DocumentStoreTests {
         await #expect(throws: (any Error).self) { try await store.load() }
     }
 
+    @Test("A library with a rate quoted in another currency is format 2, which Obolo 1.0 refuses; any other stays 1")
+    func quotedRatesFormat() throws {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        var document = StoreDocument.initial(baseCurrency: "USD")
+        func written() throws -> Int? {
+            try (JSONSerialization.jsonObject(with: DocumentStore.encode(document)) as? [String: Any])?["version"] as? Int
+        }
+        #expect(try written() == 1)
+        document.rates.setRate(1, for: "CHF", quotedIn: "EUR", updatedAt: day)
+        let quoted = try written()
+        #expect(document.version == 2 && quoted == 2)
+        let read = try DocumentStore.decode(DocumentStore.encode(document))
+        #expect(read == document && read.rates.rates["CHF"]?.quotedIn == "EUR")
+        // A typed rate in the base again: format 1.
+        document.rates.setRate(Decimal(string: "1.25")!, for: "CHF", updatedAt: day)
+        #expect(try written() == 1)
+        // What Obolo 1.0 does with format 2: it reads format 1 only.
+        let newer = Data(#"{"version":3,"subscriptions":[]}"#.utf8)
+        #expect(throws: StoreDocument.NewerVersion(version: 3)) { try DocumentStore.decodeBackup(newer) }
+    }
+
     @Test("Only an Obolo library restores; other JSON changes nothing")
     func restoreRejectsOtherJSON() async throws {
         let sandbox = try Sandbox()
@@ -170,7 +191,7 @@ struct DocumentStoreTests {
         try await store.save(SampleData.handoff())
         let liveBytes = try Data(contentsOf: store.url)
         let backup = sandbox.url("newer.json")
-        let newer = Data(#"{"version":2,"subscriptions":{"futureField":42}}"#.utf8)
+        let newer = Data(#"{"version":3,"subscriptions":{"futureField":42}}"#.utf8)
         try newer.write(to: backup)
 
         await #expect(throws: StoreDocument.NewerVersion.self) { try await store.restore(from: backup) }
@@ -187,7 +208,7 @@ struct DocumentStoreTests {
             try await store.save(.initial())
             _ = try await store.load()
         }
-        let newer = Data(#"{"version":2,"futureField":42}"#.utf8)
+        let newer = Data(#"{"version":3,"futureField":42}"#.utf8)
         try newer.write(to: store.url)
 
         await #expect(throws: StoreDocument.NewerVersion.self) { try await store.save(.initial()) }
@@ -202,7 +223,7 @@ struct DocumentStoreTests {
         let original = SampleData.handoff()
         try DocumentStore.encode(original).write(to: backup)
 
-        let newer = Data(#"{"version":2,"futureField":42}"#.utf8)
+        let newer = Data(#"{"version":3,"futureField":42}"#.utf8)
         try newer.write(to: store.url)
         await #expect(throws: StoreDocument.NewerVersion.self) { try await store.restore(from: backup) }
         #expect(try Data(contentsOf: store.url) == newer)
