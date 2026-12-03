@@ -31,8 +31,8 @@ enum PhoneFixture: String, CaseIterable {
     case calendar
     /// A hundred subscriptions.
     case hundred
-    /// The boards' sample: fourteen subscriptions in six categories, AI tools the biggest and
-    /// ChatGPT Plus its biggest item. Home's UI tests drive it.
+    /// The boards' sample, with made-up names: fourteen subscriptions in six categories, AI
+    /// tools the biggest and Chat Assistant its biggest item. Home's UI tests drive it.
     case board
 
     /// What logo lookups answer in a fixture, so that nothing is ever asked over the
@@ -260,23 +260,23 @@ enum PhoneFixture: String, CaseIterable {
             return subscription
         }
         let subscriptions = [
-            one("ChatGPT Plus", "AI tools", "104.80", on: day(2026, 1, 1)) { $0.website = "openai.com" },
-            one("Claude Max", "AI tools", "21.96", on: day(2026, 1, 20)),
-            one("Basic-Fit", "Fitness & health", "14.99", on: day(2026, 1, 1)),
-            one("Strong PRO", "Fitness & health", "33.96", cycle: .yearly, on: nil),
-            one("YAZIO PRO", "Fitness & health", "8.88", cycle: .yearly, on: day(2026, 5, 2)),
-            one("Esim Francese", "Utilities & telecom", "7.99", on: day(2026, 1, 4)),
-            one("Very", "Utilities & telecom", "7.99", on: day(2026, 1, 15)) {
+            one("Chat Assistant", "AI tools", "104.80", on: day(2026, 1, 1)),
+            one("Code Assistant", "AI tools", "21.96", on: day(2026, 1, 20)),
+            one("Gym Plus", "Fitness & health", "14.99", on: day(2026, 1, 1)),
+            one("Workout Log", "Fitness & health", "33.96", cycle: .yearly, on: nil),
+            one("Food Diary", "Fitness & health", "8.88", cycle: .yearly, on: day(2026, 5, 2)),
+            one("Travel eSIM", "Utilities & telecom", "7.99", on: day(2026, 1, 4)),
+            one("Mobile Plan", "Utilities & telecom", "7.99", on: day(2026, 1, 15)) {
                 $0.priceChanges = [PriceChange(effectiveFrom: day(2026, 1, 15), price: Decimal(string: "11.19", locale: Locale(identifier: "en_US_POSIX")) ?? 1, currency: "EUR")]
                 $0.currentPriceSince = day(2026, 11, 15)
             },
-            one("Apple Developer", "Software", "99.00", cycle: .yearly, on: day(2025, 8, 14)),
-            one("Aruba", "Software", "12.24", cycle: .yearly, on: day(2026, 2, 11)),
-            one("porkbun", "Software", "10.20", cycle: .yearly, on: day(2026, 6, 7)),
-            one("LastPass", "Security & VPN", "46.80", cycle: .yearly, on: day(2026, 4, 18)),
-            one("Surfshark One", "Security & VPN", "39.96", cycle: .yearly, on: day(2026, 9, 22)),
-            one("iCloud+", "Cloud storage", "2.99", on: day(2026, 1, 25)),
-            one("Google One", "Cloud storage", "19.99", cycle: .yearly, on: day(2026, 7, 3)),
+            one("Developer Program", "Software", "99.00", cycle: .yearly, on: day(2025, 8, 14)),
+            one("Web Hosting", "Software", "12.24", cycle: .yearly, on: day(2026, 2, 11)),
+            one("Domain Name", "Software", "10.20", cycle: .yearly, on: day(2026, 6, 7)),
+            one("Password Manager", "Security & VPN", "46.80", cycle: .yearly, on: day(2026, 4, 18)),
+            one("VPN Service", "Security & VPN", "39.96", cycle: .yearly, on: day(2026, 9, 22)),
+            one("Photo Storage", "Cloud storage", "2.99", on: day(2026, 1, 25)),
+            one("Drive Storage", "Cloud storage", "19.99", cycle: .yearly, on: day(2026, 7, 3)),
         ]
         return StoreDocument(
             subscriptions: subscriptions, categories: categories,

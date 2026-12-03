@@ -42,7 +42,7 @@ enum TestDay {
 ///
 /// Positions are in points on a 402 pt wide iPhone (17 Pro): the chart's top edge sits
 /// at 232 pt and the rail at x 384. The library is the `board` fixture, the boards' sample
-/// (14 subscriptions; AI tools is the biggest category, ChatGPT Plus its biggest item).
+/// (14 subscriptions; AI tools is the biggest category, Chat Assistant its biggest item).
 @MainActor
 final class HomeScrubUITests: XCTestCase {
     private static let chartTop: CGFloat = 232
@@ -123,23 +123,23 @@ final class HomeScrubUITests: XCTestCase {
         XCTAssertTrue(readout(app).contains("69% of total, 2 subscriptions"), readout(app))
         sleep(1)
         XCTAssertTrue((rail.value as? String)?.hasPrefix("AI tools") == true)
-        XCTAssertFalse(readout(app).contains("Claude Max"))
+        XCTAssertFalse(readout(app).contains("Code Assistant"))
 
         // A tap on an open piece lights it; a second gives the category back.
         point(app, x: 216, chartY: 295).tap()
-        expectReadout(app, contains: "Claude Max")
+        expectReadout(app, contains: "Code Assistant")
         point(app, x: 216, chartY: 295).tap()
         expectReadout(app, contains: "2 subscriptions")
-        XCTAssertFalse(readout(app).contains("Claude Max"))
+        XCTAssertFalse(readout(app).contains("Code Assistant"))
 
         // A lit piece goes when the category changes, and does not come back.
         point(app, x: 216, chartY: 295).tap()
-        expectReadout(app, contains: "Claude Max")
+        expectReadout(app, contains: "Code Assistant")
         point(app, x: 146, chartY: 168).tap()
         expectReadout(app, startsWith: "Utilities")
         point(app, x: 146, chartY: 254).tap()
         expectReadout(app, startsWith: "AI tools")
-        XCTAssertFalse(readout(app).contains("Claude Max"))
+        XCTAssertFalse(readout(app).contains("Code Assistant"))
 
         // A scrub on the ruler, from its left edge, then lifted: back to rest, over the tap
         // and the piece lit before it.
@@ -293,23 +293,23 @@ final class HomeScrubUITests: XCTestCase {
         sleep(2)
         let rail = app.descendants(matching: .any)["home-rail"]
         let none = "14 subscriptions, none selected"
-        func isBasicFit() -> Bool { (rail.value as? String)?.hasPrefix("Basic-Fit") == true }
+        func isGym() -> Bool { (rail.value as? String)?.hasPrefix("Gym Plus") == true }
 
         // Past x 318 and at its very edge, then on the part that has grown: it stays.
         for x in [322, 337] as [CGFloat] {
             point(app, x: x, chartY: 190).tap()
-            XCTAssertTrue(isBasicFit(), "x \(x): \(rail.value ?? "")")
+            XCTAssertTrue(isGym(), "x \(x): \(rail.value ?? "")")
             sleep(1)
-            XCTAssertTrue(isBasicFit())
+            XCTAssertTrue(isGym())
             point(app, x: 201, chartY: 186).tap()
             XCTAssertTrue(rail.waitForValue(none))
         }
         point(app, x: 330, chartY: 190).tap()
         sleep(1)
-        XCTAssertTrue(isBasicFit(), "x 330: \(rail.value ?? "")")
+        XCTAssertTrue(isGym(), "x 330: \(rail.value ?? "")")
         point(app, x: 347, chartY: 190).tap()
         sleep(1)
-        XCTAssertTrue(isBasicFit(), "x 347: \(rail.value ?? "")")
+        XCTAssertTrue(isGym(), "x 347: \(rail.value ?? "")")
 
         // From just inside the strip it is the rail: the scrub clears on lifting, over the
         // tap before it.
@@ -320,7 +320,7 @@ final class HomeScrubUITests: XCTestCase {
 
         // And it stays the rail's when the finger drifts left over the ring.
         point(app, x: 330, chartY: 190).tap()
-        XCTAssertTrue(isBasicFit())
+        XCTAssertTrue(isGym())
         point(app, x: 356, chartY: 180).press(
             forDuration: 0.1, thenDragTo: point(app, x: 280, chartY: 290), withVelocity: .slow, thenHoldForDuration: 0.5
         )
@@ -369,7 +369,7 @@ final class HomeScrubUITests: XCTestCase {
         onRing(95, 93).tap()
         reads("Fitness & health, ")
         onRing(270, 120).tap()
-        reads("ChatGPT Plus")
+        reads("Chat Assistant")
         onRing(95, 93).tap()
         reads("Fitness & health, ")
         onRing(270, 60).tap()
@@ -691,13 +691,13 @@ final class HomeScrubUITests: XCTestCase {
         let app = launch()
         let readout = app.descendants(matching: .any)["home-readout"]
 
-        // A tap on the ring's big segment (ChatGPT Plus, at nine o'clock) selects it.
+        // A tap on the ring's big segment (Chat Assistant, at nine o'clock) selects it.
         sleep(1)
         point(app, x: 80, chartY: 186).tap()
         let rail = app.descendants(matching: .any)["home-rail"]
-        XCTAssertTrue((rail.value as? String)?.hasPrefix("ChatGPT Plus") == true, rail.value as? String ?? "")
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("Chat Assistant") == true, rail.value as? String ?? "")
         sleep(1)
-        XCTAssertTrue((rail.value as? String)?.hasPrefix("ChatGPT Plus") == true)
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("Chat Assistant") == true)
 
         // A scrub on its rail, lifted, clears that tap as well.
         point(app, x: 384, chartY: 160).press(
@@ -708,7 +708,7 @@ final class HomeScrubUITests: XCTestCase {
         )
         XCTAssertTrue(rail.waitForValue("14 subscriptions, none selected"))
         point(app, x: 80, chartY: 186).tap()
-        XCTAssertTrue((rail.value as? String)?.hasPrefix("ChatGPT Plus") == true)
+        XCTAssertTrue((rail.value as? String)?.hasPrefix("Chat Assistant") == true)
 
         // The ring's empty centre counts as outside.
         point(app, x: 201, chartY: 186).tap()
