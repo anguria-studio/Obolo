@@ -348,6 +348,7 @@ struct ChartSwitch: View {
 /// and paid / to come. Payments own runs of ticks by amount; a run's first tick is taller.
 struct MonthCard: View, Equatable {
     let figures: MonthCardFigures
+    let textSize: DynamicTypeSize
     /// Whether the strip's fill plays for this month, and once it can be seen.
     var fills = false
     var isOnScreen = true
@@ -356,17 +357,16 @@ struct MonthCard: View, Equatable {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("\(figures.month) · \(Text(verbatim: "\(figures.count)").foregroundStyle(PhoneDS.Palette.ink)) \(HomeText.payments(figures.count))")
-                    .phoneLabel()
-                Spacer(minLength: 8)
-                Text(figures.total)
-                    .font(PhoneDS.font(.mono, 14))
-                    .tracking(0.28)
-                    .monospacedDigit()
-                    .foregroundStyle(PhoneDS.Palette.ink)
+            cardLine {
+                HStack {
+                    monthLabel
+                    Spacer(minLength: 8)
+                    totalLabel
+                }
+            } stacked: {
+                monthLabel
+                totalLabel
             }
-            .lineLimit(1)
 
             TickStrip(
                 month: figures.monthStart, ticks: figures.ticks, fills: fills, isOnScreen: isOnScreen, settles: settles
@@ -376,16 +376,19 @@ struct MonthCard: View, Equatable {
             .padding(.top, 14)
             .padding(.bottom, 12)
 
-            HStack {
-                Text("\(Text(figures.paid).foregroundStyle(PhoneDS.Palette.ink)) paid").phoneLabel()
-                Spacer(minLength: 8)
-                if figures.excluded > 0 {
-                    Text("\(Text(verbatim: "\(figures.excluded)").foregroundStyle(PhoneDS.Palette.warning)) without a rate ·").phoneLabel()
+            cardLine {
+                HStack {
+                    paidLabel
+                    Spacer(minLength: 8)
+                    if figures.excluded > 0 { missingRatesLabel(divider: " ·") }
+                    toComeLabel
                 }
-                Text("\(Text(figures.toCome).foregroundStyle(PhoneDS.Palette.ink)) to come").phoneLabel()
+                .minimumScaleFactor(0.8)
+            } stacked: {
+                paidLabel
+                toComeLabel
+                if figures.excluded > 0 { missingRatesLabel(divider: "") }
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
         }
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(PhoneDS.Palette.bg200))
@@ -397,15 +400,43 @@ struct MonthCard: View, Equatable {
         .accessibilityIdentifier("home-card")
     }
 
-    /// How much taller than at the default text size it is at `size`: its two lines of text
-    /// grow, the strip does not. Geist's line is 1.3 times its size.
-    static func growth(_ size: DynamicTypeSize) -> CGFloat {
-        func line(_ fontSize: CGFloat, _ style: Font.TextStyle) -> CGFloat {
-            PhoneTextScale.scaled(fontSize * 1.3, style, at: size, upTo: PhoneTextScale.labelCap)
+    @ViewBuilder
+    private func cardLine<Row: View, Stacked: View>(@ViewBuilder row: () -> Row, @ViewBuilder stacked: () -> Stacked) -> some View {
+        if textSize > .large {
+            ViewThatFits(in: .horizontal) {
+                row().lineLimit(1)
+                VStack(alignment: .leading, spacing: 4, content: stacked)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            row().lineLimit(1)
         }
-        let top = max(line(12, .caption), line(14, .subheadline)) - 14 * 1.3
-        let bottom = line(12, .caption) - 12 * 1.3
-        return max(0, top) + max(0, bottom)
+    }
+
+    private var monthLabel: some View {
+        Text("\(figures.month) · \(Text(verbatim: "\(figures.count)").foregroundStyle(PhoneDS.Palette.ink)) \(HomeText.payments(figures.count))")
+            .phoneLabel()
+    }
+
+    private var totalLabel: some View {
+        Text(figures.total)
+            .font(PhoneDS.font(.mono, 14))
+            .tracking(0.28)
+            .monospacedDigit()
+            .foregroundStyle(PhoneDS.Palette.ink)
+    }
+
+    private var paidLabel: some View {
+        Text("\(Text(figures.paid).foregroundStyle(PhoneDS.Palette.ink)) paid").phoneLabel()
+    }
+
+    private var toComeLabel: some View {
+        Text("\(Text(figures.toCome).foregroundStyle(PhoneDS.Palette.ink)) to come").phoneLabel()
+    }
+
+    private func missingRatesLabel(divider: String) -> some View {
+        Text("\(Text(verbatim: "\(figures.excluded)").foregroundStyle(PhoneDS.Palette.warning)) without a rate\(divider)")
+            .phoneLabel()
     }
 }
 

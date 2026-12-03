@@ -47,6 +47,7 @@ extension View {
 struct FormRow<Field: View>: View {
     let label: LocalizedStringKey
     @ViewBuilder let field: Field
+    @Environment(\.dynamicTypeSize) private var textSize
 
     init(_ label: LocalizedStringKey, @ViewBuilder field: () -> Field) {
         self.label = label
@@ -54,7 +55,10 @@ struct FormRow<Field: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
             Text(label)
                 .font(PhoneDS.font(.sans, 15))
                 .foregroundStyle(PhoneDS.Palette.inkMuted)

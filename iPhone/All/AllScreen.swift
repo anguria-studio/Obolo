@@ -735,7 +735,21 @@ struct AllCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 VStack(alignment: textSize.isAccessibilitySize ? .leading : .trailing, spacing: 0) {
-                    figure.frame(minHeight: 22)
+                    if textSize.isAccessibilitySize {
+                        ViewThatFits(in: .horizontal) {
+                            figure
+                            VStack(alignment: .leading, spacing: 2) {
+                                amount
+                                periodText()
+                            }
+                            .font(PhoneDS.font(.mono, 17))
+                            .tracking(0.34)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        figure.frame(minHeight: 22)
+                    }
                     if text.note != nil || text.noteIsMissing {
                         Text(text.note ?? "–")
                             .font(PhoneDS.font(.mono, 12))
@@ -744,8 +758,8 @@ struct AllCard: View {
                             .frame(minHeight: 18)
                     }
                 }
-                .lineLimit(1)
-                .fixedSize()
+                .phoneLineLimit()
+                .phoneFixedSize()
                 .layoutPriority(1)
             }
             .padding(.horizontal, 14)
@@ -760,19 +774,26 @@ struct AllCard: View {
     }
 
     private var figure: some View {
-        let ink = isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink
-        return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            if text.isEstimate, text.amount != nil {
-                Text(verbatim: "~").foregroundStyle(PhoneDS.Palette.warning)
-            }
-            Text(text.amount ?? "–").foregroundStyle(text.amount == nil ? PhoneDS.Palette.warning : ink)
-            Text(verbatim: " \(text.period)")
-                .font(PhoneDS.font(.mono, 12))
-                .foregroundStyle(isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.inkMuted)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            amount
+            periodText(spaced: true)
         }
         .font(PhoneDS.font(.mono, 17))
         .tracking(0.34)
         .monospacedDigit()
+    }
+
+    private var amount: Text {
+        let ink = isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink
+        let value = Text(text.amount ?? "–").foregroundStyle(text.amount == nil ? PhoneDS.Palette.warning : ink)
+        if text.isEstimate, text.amount != nil { return Text(verbatim: "~").foregroundStyle(PhoneDS.Palette.warning) + value }
+        return value
+    }
+
+    private func periodText(spaced: Bool = false) -> some View {
+        Text(verbatim: spaced ? " \(text.period)" : text.period)
+            .font(PhoneDS.font(.mono, 12))
+            .foregroundStyle(isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.inkMuted)
     }
 
     private var dateColor: Color {

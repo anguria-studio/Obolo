@@ -75,7 +75,11 @@ jobs:
           xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneUITests \
             -destination "id=$device" -parallel-testing-enabled NO -testLanguage en -testRegion GB \
             -only-testing:OboloiPhoneUITests/CalendarUITests/testOpeningDetailAndComingBack \
-            -only-testing:OboloiPhoneUITests/SettingsUITests/testOpeningClosingAndTheBaseCurrency test
+            -only-testing:OboloiPhoneUITests/SettingsUITests/testOpeningClosingAndTheBaseCurrency \
+            -only-testing:OboloiPhoneUITests/HomeScrubUITests/testMonthCardAndChartPagingAtLargestTextSize \
+            -only-testing:OboloiPhoneUITests/AllUITests/testAllSortChoicesAreReachableAtLargestTextSize \
+            -only-testing:OboloiPhoneUITests/DetailUITests/testAccessibilityTextReflowsFactsAndPriceChanges \
+            -only-testing:OboloiPhoneUITests/DetailUITests/testLongNameScrollsAtAccessibilityTextSize test
 
       - name: Test the iPhone library
         run: |

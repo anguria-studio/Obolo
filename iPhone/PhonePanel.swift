@@ -1,11 +1,16 @@
 import SwiftUI
 import UIKit
 
+private extension EnvironmentValues {
+    @Entry var panelHeightLimit: CGFloat = .infinity
+}
+
 /// A scrim whose tap only closes the panel, and the panel under its button, aligned with
 /// one of its edges. Presented over everything, the tab bar included: it is a presentation
 /// of its own, so that behind it nothing can be touched or read by VoiceOver. The
 /// presentation itself does not move, and the panel plays its own short one.
 struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
+    private static var topMargin: CGFloat { 62 }
     /// The button, in the screen's coordinates.
     let anchor: CGRect
     let edge: HorizontalAlignment
@@ -48,6 +53,7 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
                     .accessibilityHidden(true)
 
                 panel(close)
+                    .environment(\.panelHeightLimit, max(0, screen.size.height - Self.topMargin - bottomMargin))
                     .fixedSize()
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
                     .offset(y: isShown || reduceMotion ? 0 : 6)
@@ -69,11 +75,13 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
 
     /// Under its button where it fits, or else over it, or else as near as the screen lets.
     private func top(in height: CGFloat) -> CGFloat {
-        let under = anchor.maxY + gap, lowest = height - max(34, keyboard + 8) - size.height
+        let under = anchor.maxY + gap, lowest = height - bottomMargin - size.height
         if under <= lowest { return under }
         let over = anchor.minY - gap - size.height
-        return over >= 62 ? max(62, min(over, lowest)) : max(62, lowest)
+        return over >= Self.topMargin ? max(Self.topMargin, min(over, lowest)) : max(Self.topMargin, lowest)
     }
+
+    private var bottomMargin: CGFloat { max(34, keyboard + 8) }
 
     private func close() {
         guard isShown else { return }
@@ -205,23 +213,29 @@ private struct MenuPanel: View {
     let onPick: (MenuPanelRequest.Row) -> Void
 
     @AccessibilityFocusState private var isFocused: Bool
+    @Environment(\.panelHeightLimit) private var heightLimit
+    @State private var rowsHeight: CGFloat?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        VStack(spacing: 0) {
-            ForEach(request.rows) { row in
-                if row.leadsOn {
-                    PhoneDS.Palette.bg000
-                        .frame(height: 6)
-                        .overlay(alignment: .top) { PhoneDS.Palette.line.frame(height: 1) }
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(request.rows) { row in
+                    if row.leadsOn {
+                        PhoneDS.Palette.bg000
+                            .frame(height: 6)
+                            .overlay(alignment: .top) { PhoneDS.Palette.line.frame(height: 1) }
+                    }
+                    PanelRow(
+                        title: row.title, detail: row.detail, isCurrent: row.isCurrent, isDestructive: row.isDestructive,
+                        hasLine: row.id != request.rows.first?.id, picks: request.picks, leadsOn: row.leadsOn
+                    ) { onPick(row) }
                 }
-                PanelRow(
-                    title: row.title, detail: row.detail, isCurrent: row.isCurrent, isDestructive: row.isDestructive,
-                    hasLine: row.id != request.rows.first?.id, picks: request.picks, leadsOn: row.leadsOn
-                ) { onPick(row) }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
         }
-        .frame(width: 264)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 264, height: min(rowsHeight ?? initialHeight, heightLimit))
         .background(shape.fill(PhoneDS.Palette.bg200))
         .clipShape(shape)
         .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
@@ -235,6 +249,10 @@ private struct MenuPanel: View {
         .accessibilityIdentifier(request.identifier)
         .accessibilityFocused($isFocused)
         .onAppear { isFocused = true }
+    }
+
+    private var initialHeight: CGFloat {
+        CGFloat(48 * request.rows.count + 6 * request.rows.count(where: \.leadsOn))
     }
 }
 
