@@ -5,17 +5,19 @@ import UIKit
 /// one of its edges. Presented over everything, the tab bar included: it is a presentation
 /// of its own, so that behind it nothing can be touched or read by VoiceOver. The
 /// presentation itself does not move, and the panel plays its own short one.
-struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
+private struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
     /// The button, in the screen's coordinates.
     let anchor: CGRect
     let edge: HorizontalAlignment
     let gap: CGFloat
+    let beginClose: ((() -> Void)?) -> Bool
     let onClosed: () -> Void
     let spotlight: Spotlight
     /// The panel, with what closes it.
-    let panel: (_ close: @escaping () -> Void) -> Panel
+    let panel: (PanelClose) -> Panel
 
     @State private var isShown = false
+    @State private var isOpen = false
     @State private var size: CGSize = .zero
     /// The keyboard's top, from the screen's bottom: a panel with a field keeps clear of it.
     @State private var keyboard: CGFloat = 0
@@ -23,12 +25,14 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
 
     /// `spotlight` is drawn over the scrim where the button is, so that it stays bright.
     init(
-        anchor: CGRect, edge: HorizontalAlignment = .leading, gap: CGFloat = 8, onClosed: @escaping () -> Void,
-        @ViewBuilder spotlight: () -> Spotlight, @ViewBuilder panel: @escaping (_ close: @escaping () -> Void) -> Panel
+        anchor: CGRect, edge: HorizontalAlignment, gap: CGFloat,
+        beginClose: @escaping ((() -> Void)?) -> Bool, onClosed: @escaping () -> Void,
+        @ViewBuilder spotlight: () -> Spotlight, @ViewBuilder panel: @escaping (PanelClose) -> Panel
     ) {
         self.anchor = anchor
         self.edge = edge
         self.gap = gap
+        self.beginClose = beginClose
         self.onClosed = onClosed
         self.spotlight = spotlight()
         self.panel = panel
@@ -39,7 +43,7 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
             ZStack(alignment: Alignment(horizontal: edge, vertical: .top)) {
                 PhoneDS.Palette.scrim
                     .contentShape(Rectangle())
-                    .onTapGesture(perform: close)
+                    .onTapGesture { close() }
                     .accessibilityHidden(true)
 
                 spotlight
@@ -47,7 +51,9 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
-                panel(close)
+                panel(PanelClose(request: close))
+                    .environment(\.phonePanelIsOpen, isOpen)
+                    .disabled(!isShown)
                     .fixedSize()
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
                     .offset(y: isShown || reduceMotion ? 0 : 6)
@@ -58,8 +64,15 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
             .frame(width: screen.size.width, height: screen.size.height, alignment: Alignment(horizontal: edge, vertical: .top))
         }
         .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(isShown)
         .ignoresSafeArea()
-        .onAppear { withAnimation(PhonePanels.animation) { isShown = true } }
+        .onAppear {
+            withAnimation(PhonePanels.animation) {
+                isShown = true
+            } completion: {
+                if isShown { isOpen = true }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let screen = (note.object as? UIScreen)?.bounds.height ?? frame.maxY
@@ -75,19 +88,17 @@ struct PhonePanelLayer<Panel: View, Spotlight: View>: View {
         return over >= 62 ? max(62, min(over, lowest)) : max(62, lowest)
     }
 
-    private func close() {
-        guard isShown else { return }
+    private func close(onAccept: (() -> Void)? = nil, then action: (() -> Void)? = nil) {
+        guard isShown, beginClose(action) else { return }
+        isOpen = false
+        onAccept?()
         withAnimation(PhonePanels.animation) { isShown = false } completion: { onClosed() }
     }
 }
 
-extension PhonePanelLayer where Spotlight == EmptyView {
-    init(
-        anchor: CGRect, edge: HorizontalAlignment = .leading, gap: CGFloat = 8, onClosed: @escaping () -> Void,
-        @ViewBuilder panel: @escaping (_ close: @escaping () -> Void) -> Panel
-    ) {
-        self.init(anchor: anchor, edge: edge, gap: gap, onClosed: onClosed, spotlight: { EmptyView() }, panel: panel)
-    }
+extension EnvironmentValues {
+    /// The panel's opening animation has finished and it can give a field focus.
+    @Entry var phonePanelIsOpen = false
 }
 
 /// A presentation that comes and goes without the system's own motion.
@@ -130,11 +141,10 @@ struct MenuPanelRequest: Identifiable {
 extension View {
     /// A menu in the month panel's style, under the trailing edge of its button. A row's
     /// action runs once the panel has closed, so that it can present something itself.
-    func menuPanel(_ request: Binding<MenuPanelRequest?>) -> some View {
-        phonePanel(request, anchor: \.anchor, edge: .trailing) { shown, close in
+    func menuPanel(_ request: Binding<MenuPanelRequest?>, onDismiss: @escaping () -> Void = {}) -> some View {
+        phonePanel(request, anchor: \.anchor, edge: .trailing, onDismiss: onDismiss) { shown, close in
             MenuPanel(request: shown, onClose: { close() }) { row in
-                UISelectionFeedbackGenerator().selectionChanged()
-                close(then: row.action)
+                close(onAccept: { UISelectionFeedbackGenerator().selectionChanged() }, then: row.action)
             }
         }
     }
@@ -144,14 +154,15 @@ extension View {
 /// that it can present something itself, or bring the keyboard, without waiting a guessed
 /// time for the panel to leave.
 struct PanelClose {
-    fileprivate let close: () -> Void
-    fileprivate let keep: (@escaping () -> Void) -> Void
+    fileprivate let request: (_ onAccept: (() -> Void)?, _ then: (() -> Void)?) -> Void
 
-    func callAsFunction() { close() }
+    func callAsFunction() { request(nil, nil) }
 
-    func callAsFunction(then action: @escaping () -> Void) {
-        keep(action)
-        close()
+    func callAsFunction(then action: @escaping () -> Void) { request(nil, action) }
+
+    /// Gives immediate feedback only if this request started the close.
+    func callAsFunction(onAccept: @escaping () -> Void, then action: @escaping () -> Void) {
+        request(onAccept, action)
     }
 }
 
@@ -161,9 +172,11 @@ extension View {
         _ item: Binding<Item?>,
         anchor: @escaping (Item) -> CGRect,
         edge: HorizontalAlignment = .leading,
+        gap: CGFloat = 8,
+        onDismiss: @escaping () -> Void = {},
         @ViewBuilder panel: @escaping (Item, _ close: PanelClose) -> Panel
     ) -> some View {
-        modifier(PhonePanelPresenter(item: item, anchor: anchor, edge: edge, gap: 8, spotlight: { _ in EmptyView() }, panel: panel))
+        phonePanelWithSpotlight(item, anchor: anchor, edge: edge, gap: gap, onDismiss: onDismiss, spotlight: { _ in EmptyView() }, panel: panel)
     }
 }
 
@@ -174,37 +187,42 @@ extension View {
         anchor: @escaping (Item) -> CGRect,
         edge: HorizontalAlignment = .leading,
         gap: CGFloat = 6,
+        onDismiss: @escaping () -> Void = {},
         @ViewBuilder spotlight: @escaping (Item) -> Spotlight,
         @ViewBuilder panel: @escaping (Item, _ close: PanelClose) -> Panel
     ) -> some View {
-        modifier(PhonePanelPresenter(item: item, anchor: anchor, edge: edge, gap: gap, spotlight: spotlight, panel: panel))
+        modifier(PhonePanelPresenter(item: item, anchor: anchor, edge: { _ in edge }, gap: { _ in gap }, onDismiss: onDismiss, spotlight: spotlight, panel: panel))
     }
 }
 
 /// Every panel under a button comes and goes here, and so does what a pick runs once the
 /// panel has gone: the cover's `onDismiss` is when it has.
-private struct PhonePanelPresenter<Item: Identifiable, Spotlight: View, Panel: View>: ViewModifier {
+struct PhonePanelPresenter<Item: Identifiable, Spotlight: View, Panel: View>: ViewModifier {
     @Binding var item: Item?
     let anchor: (Item) -> CGRect
-    let edge: HorizontalAlignment
-    let gap: CGFloat
+    let edge: (Item) -> HorizontalAlignment
+    let gap: (Item) -> CGFloat
+    let onDismiss: () -> Void
     let spotlight: (Item) -> Spotlight
     let panel: (Item, PanelClose) -> Panel
 
-    @State private var pending: (() -> Void)?
+    @State private var dismissal = PanelDismissal()
 
     func body(content: Content) -> some View {
         content.fullScreenCover(item: $item, onDismiss: {
-            let action = pending
-            pending = nil
-            action?()
+            dismissal.finish()?()
+            onDismiss()
         }) { shown in
-            PhonePanelLayer(anchor: anchor(shown), edge: edge, gap: gap) {
+            PhonePanelLayer(anchor: anchor(shown), edge: edge(shown), gap: gap(shown)) { action in
+                guard item?.id == shown.id else { return false }
+                return dismissal.begin(then: action)
+            } onClosed: {
+                guard item?.id == shown.id else { return }
                 PhonePanels.withoutAnimation { item = nil }
             } spotlight: {
                 spotlight(shown)
             } panel: { close in
-                panel(shown, PanelClose(close: close, keep: { pending = $0 }))
+                panel(shown, close)
             }
             .presentationBackground(.clear)
         }

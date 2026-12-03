@@ -102,6 +102,7 @@ targets:
     sources:
       - path: iPhone/PhoneLibrary.swift
       - path: iPhone/WriteTurns.swift
+      - path: iPhone/PanelDismissal.swift
       - path: iPhone/Logos
       - path: iPhone/Home/HomeGeometry.swift
       - path: iPhone/Home/CubeHit.swift
