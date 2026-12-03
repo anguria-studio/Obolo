@@ -57,6 +57,7 @@ struct Readout: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     /// 128 pt at the default text size, and taller as its figures grow, up to their cap.
+    /// HomeScreen sums it with the rest, so that the chart gives up what it gains.
     static func height(_ size: DynamicTypeSize) -> CGFloat {
         func growth(_ value: CGFloat, _ style: Font.TextStyle) -> CGFloat {
             PhoneTextScale.scaled(value, style, at: size, upTo: PhoneTextScale.figureCap) - value
@@ -406,13 +407,6 @@ struct MonthCard: View, Equatable {
     }
 }
 
-/// Home's one screen: what its parts over and under the chart add to their heights at a
-/// text size, which the chart gives up.
-enum HomeStage {
-    static func growth(_ size: DynamicTypeSize) -> CGFloat {
-        Readout.height(size) - Readout.height(.large) + MonthCard.growth(size)
-    }
-}
 
 /// The card's figures, formatted.
 struct MonthCardFigures: Equatable {

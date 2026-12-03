@@ -137,7 +137,10 @@ extension PhoneTextScale {
     /// further than at `cap`: for frames sized in code, which a cap set on the view's own
     /// subtree does not reach.
     static func scaled(_ value: CGFloat, _ style: Font.TextStyle, at size: DynamicTypeSize, upTo cap: DynamicTypeSize = .accessibility5) -> CGFloat {
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(min(size, cap)))
+        let size = min(size, cap)
+        // The design's own value, exactly, at the default size.
+        guard size != .large else { return value }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
         return UIFontMetrics(forTextStyle: uiStyle(style)).scaledValue(for: value, compatibleWith: traits)
     }
 

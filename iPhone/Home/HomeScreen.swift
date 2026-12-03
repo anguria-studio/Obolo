@@ -85,7 +85,7 @@ struct HomeScreen: View {
             switch stage {
             case .home:
                 GeometryReader { proxy in
-                    let fixed = 44 + 128 + Self.switchHeight + Self.cardHeight + Self.bottomReserve + HomeStage.growth(textSize)
+                    let fixed = 44 + Readout.height(textSize) + Self.switchHeight + Self.cardHeight + MonthCard.growth(textSize) + Self.bottomReserve
                     let chartHeight = min(ChartSpace.height, max(200, proxy.size.height - fixed))
                     VStack(spacing: 0) {
                         HomeTopBar(
