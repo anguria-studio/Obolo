@@ -236,6 +236,94 @@ struct CloudKitSyncServiceTests {
         #expect(state.conflicts.first?.resolution(.local) == .save(.manualRate(currency: "GBP", rate: pound)))
     }
 
+    @Test("Keeping iCloud's rate survives a state file that fails after the library saved: the retry queues every write worked out when the user chose")
+    func pendingChoiceSurvivesFailedStateWrite() throws {
+        let day = Date(timeIntervalSince1970: 1_796_000_000.437)
+        var local = emptyDocument()
+        local.preferences.baseCurrency = "USD"
+        // From Obolo 1.0.1, when the base was the euro: 1 USD = 0.80 EUR, without its currency.
+        let conflict = SyncConflict(
+            recordID: .manualRate("USD"),
+            base: .manualRate(currency: "USD", rate: SyncedManualRate(value: Decimal(string: "0.90")!, updatedAt: day)),
+            local: nil,
+            remote: .manualRate(currency: "USD", rate: SyncedManualRate(value: Decimal(string: "0.80")!, updatedAt: day))
+        )
+        let kept = try #require(conflict.keepingRemoteRate(quotedIn: "EUR", in: local))
+        #expect(Set(kept.changes.map(\.recordID)) == [.manualRate("EUR"), .manualRate("USD")])
+
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CloudSyncStateStore(url: directory.appending(path: "state.json"))
+        var state = CloudSyncStateFile(baseDocument: local)
+        state.initialMergeCompleted = true
+        state.zoneCreated = true
+        state.conflicts = [conflict]
+        // Before the library: the choice, as worked out now.
+        state.pendingChoice = CloudSyncStateFile.PendingChoice(
+            conflict: conflict, changes: kept.changes, cloudChanges: kept.changes, quotedIn: "EUR"
+        )
+        try store.save(state)
+
+        // The library saves it, 1 EUR = 1.25 USD, and reads back with whole seconds.
+        let library = SyncedDocument(document: local.applying(SyncChangeSet(changes: kept.changes))
+            .applying(to: .initial(baseCurrency: "USD")))
+        // Then the state file's write fails.
+        var settled = state
+        settled.settle(
+            conflict,
+            merged: SyncMergeResult(
+                document: library, conflicts: [],
+                changesForLocalStore: SyncChangeSet(changes: []), changesForRemoteStore: SyncChangeSet(changes: [])
+            ),
+            cloudChanges: kept.changes
+        )
+        let folder = directory.path(percentEncoded: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        #expect(throws: (any Error).self) { try store.save(settled) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+
+        // Worked out again, the euro rate the choice saved is already here: only iCloud's
+        // record would go.
+        let again = try #require(conflict.keepingRemoteRate(quotedIn: "EUR", in: library))
+        #expect(again.changes.map(\.recordID) == [.manualRate("USD")])
+
+        // The retry finishes the stored choice instead.
+        var retried = try #require(try store.load())
+        #expect(retried.conflicts == [conflict])
+        let finished = retried.finishPendingChoice(in: library)
+        #expect(finished?.conflict == conflict)
+        #expect(retried.pendingChoice == nil)
+        #expect(retried.conflicts.isEmpty)
+        for change in kept.changes {
+            #expect(retried.pendingChanges.contains(change))
+        }
+        try store.save(retried)
+        #expect(try store.load()?.pendingChoice == nil)
+    }
+
+    @Test("A stored choice that the library never saved is dropped, and its conflict stays")
+    func pendingChoiceWithoutLibraryIsDropped() throws {
+        let day = Date(timeIntervalSince1970: 1_796_000_000)
+        var local = emptyDocument()
+        local.preferences.baseCurrency = "USD"
+        let conflict = SyncConflict(
+            recordID: .manualRate("USD"), base: nil, local: nil,
+            remote: .manualRate(currency: "USD", rate: SyncedManualRate(value: Decimal(string: "0.80")!, updatedAt: day))
+        )
+        let kept = try #require(conflict.keepingRemoteRate(quotedIn: "EUR", in: local))
+        var state = CloudSyncStateFile(baseDocument: local)
+        state.initialMergeCompleted = true
+        state.conflicts = [conflict]
+        state.pendingChoice = CloudSyncStateFile.PendingChoice(
+            conflict: conflict, changes: kept.changes, cloudChanges: kept.changes, quotedIn: "EUR"
+        )
+
+        #expect(state.finishPendingChoice(in: local) == nil)
+        #expect(state.pendingChoice == nil)
+        #expect(state.conflicts == [conflict])
+        #expect(state.pendingChanges.isEmpty)
+    }
+
     @Test("The durable queue repairs duplicate record entries")
     func durableQueueRepairsDuplicates() {
         let original = syncedSubscription(name: "Original")

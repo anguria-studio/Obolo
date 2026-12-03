@@ -65,8 +65,57 @@ struct CloudSyncStateFile: Codable, Sendable {
     var zoneFetchError: Int?
     /// By record name. Nil when there are none, and in a file written before this key.
     var unreadRecords: [String: UnreadRecord]?
+    /// A choice of iCloud's side that the library may have and this file doesn't: saved
+    /// before the library applies it, and gone once `settle` folds it in. Nil in a file
+    /// written before this key.
+    var pendingChoice: PendingChoice?
 
     static let currentVersion = 2
+
+    /// What keeping iCloud's side of `conflict` writes, as worked out when the user chose.
+    ///
+    /// Once the library has it, the same writes can't be worked out again: keeping iCloud's
+    /// rate in a picked currency reads the rates here, and the choice has changed them.
+    struct PendingChoice: Codable, Hashable, Sendable {
+        var conflict: SyncConflict
+        /// What the library applies.
+        var changes: [SyncChange]
+        /// What goes to iCloud besides the merge's (`settle`).
+        var cloudChanges: [SyncChange]
+        /// The currency picked for iCloud's rate, when it came without one.
+        var quotedIn: String?
+
+        /// Whether `library` has `changes`, with dates as the store file keeps them: a
+        /// library read back from disk has whole seconds.
+        func isApplied(in library: SyncedDocument) -> Bool {
+            func stored(_ document: SyncedDocument) -> SyncedDocument {
+                SyncedDocument(document: document.applying(
+                    to: .initial(baseCurrency: document.preferences.baseCurrency)
+                ))
+            }
+            return stored(library.applying(SyncChangeSet(changes: changes))) == stored(library)
+        }
+    }
+
+    /// Finishes `pendingChoice` from the writes stored with it, when `library` has it.
+    /// One the library doesn't have is dropped, and its conflict stays for the user.
+    /// Returns the choice that finished.
+    @discardableResult
+    mutating func finishPendingChoice(in library: SyncedDocument) -> PendingChoice? {
+        guard let choice = pendingChoice else { return nil }
+        pendingChoice = nil
+        guard choice.isApplied(in: library) else { return nil }
+        settle(
+            choice.conflict,
+            merged: SyncMergeResult(
+                document: library, conflicts: [],
+                changesForLocalStore: SyncChangeSet(changes: []),
+                changesForRemoteStore: SyncChangeSet(changes: [])
+            ),
+            cloudChanges: choice.cloudChanges
+        )
+        return choice
+    }
 
     init(baseDocument: SyncedDocument) {
         self.baseDocument = baseDocument
@@ -83,13 +132,15 @@ struct CloudSyncStateFile: Codable, Sendable {
         pendingChanges = latest.keys.sorted().compactMap { latest[$0] }
     }
 
-    /// Folds in iCloud's side of `resolved`, once the library has applied it as `result`.
+    /// Folds in iCloud's side of `resolved`, once the library has applied it as `result`,
+    /// and so ends its `pendingChoice`.
     ///
     /// A newer edit of the same record that came in meanwhile is another question: it stays
     /// for review, and this choice doesn't go to iCloud over it. This device's side of each
     /// conflict left is read again from the library, since keeping one can change another's:
     /// a turned-round rate, for one.
     mutating func settle(_ resolved: SyncConflict, merged result: SyncMergeResult, cloudChanges: [SyncChange]) {
+        pendingChoice = nil
         let recordID = resolved.recordID
         let newerEdit = conflicts.contains { $0.recordID == recordID && $0 != resolved }
         conflicts.removeAll { $0 == resolved }
@@ -874,6 +925,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
     private var firstFetchError: (any Error)?
     private var isRunning = false
     private var lastActiveFetch: Date?
+    private var isResolvingConflict = false
     /// Moves when a session starts, stops or changes account: an engine asked for by an
     /// earlier one is not made.
     private var sessionNumber = 0
@@ -943,6 +995,16 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             }
             // An update may read what the last version could not.
             if var current = state, current.readUnreadRecords() { state = current }
+            // A conflict choice that reached the library and not the state file, before
+            // anything else reads the library against it.
+            if state?.pendingChoice != nil, !isResolvingConflict {
+                do {
+                    try await finishPendingChoice()
+                } catch {
+                    // It stays in the file, and choosing again finishes it.
+                    Self.log.error("Cloud sync cannot finish a conflict choice: \(error.localizedDescription, privacy: .public)")
+                }
+            }
             // A first session refetches before offering even a previously staged review.
             if state?.initialMergeCompleted == true, try await replayRemoteChangesIfNeeded() {
                 try await finishAppliedReplay()
@@ -1067,8 +1129,35 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         await waitForRemoteReplay()
         let recordID = reviewed.recordID
         guard isRunning,
+              !isResolvingConflict,
+              let started = state,
+              started.initialMergeCompleted,
+              !started.accountNeedsApproval
+        else { return false }
+        // One choice at a time: another, while this one waits for the library, would find
+        // this one's `pendingChoice` and not yet the library that has it.
+        isResolvingConflict = true
+        defer { isResolvingConflict = false }
+        if started.pendingChoice != nil {
+            // An earlier choice reached the library and not this file. It finishes as it was
+            // worked out then: the library has changed what working it out again gives.
+            do {
+                let finished = try await finishPendingChoice()
+                if let finished, choice == .remote, finished.conflict == reviewed,
+                   finished.quotedIn == keeping?.quotedIn {
+                    await publishCurrentStatus()
+                    return true
+                }
+            } catch {
+                await publishStatus(
+                    phase: .failed,
+                    message: "Obolo cannot save the conflict choice. \(error.localizedDescription)"
+                )
+                return false
+            }
+        }
+        guard isRunning,
               var state,
-              state.initialMergeCompleted,
               !state.accountNeedsApproval,
               let conflict = state.conflicts.first(where: { $0.recordID == recordID }),
               // A newer edit since makes the choice about something the user didn't see.
@@ -1110,9 +1199,32 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             }
 
         case .remote:
-            guard let local = latestLocalSnapshot?.document,
-                  let receiveRemoteChanges else { return false }
+            guard let receiveRemoteChanges else { return false }
+            let local = localDocument
+            // This file holds the choice before the library does, so a failure between the
+            // two saves loses none of it: a retry or the next start finishes it.
+            let pending = CloudSyncStateFile.PendingChoice(
+                conflict: conflict,
+                changes: changes,
+                // iCloud still has the rate without its currency: it goes back with the one
+                // picked.
+                cloudChanges: conflict.needsQuoteCurrency ? changes : [],
+                quotedIn: conflict.needsQuoteCurrency ? keeping?.quotedIn : nil
+            )
+            state.pendingChoice = pending
+            do {
+                try persist(state)
+                self.state = state
+            } catch {
+                await publishStatus(
+                    phase: .failed,
+                    message: "Obolo cannot save the conflict choice. \(error.localizedDescription)"
+                )
+                return false
+            }
             let selectedRemote = local.applying(SyncChangeSet(changes: changes))
+            // Refused, the library is as it was. The choice stays in this file until the
+            // next one, or the next start, finds the library without it and drops it.
             guard let merge = await receiveRemoteChanges(local, selectedRemote, nil),
                   let latestState = self.state,
                   !latestState.accountNeedsApproval
@@ -1137,12 +1249,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
 
             guard var currentState = self.state,
                   !currentState.accountNeedsApproval else { return false }
-            currentState.settle(
-                conflict, merged: result,
-                // iCloud still has the rate without its currency: it goes back with the one
-                // picked.
-                cloudChanges: conflict.needsQuoteCurrency ? changes : []
-            )
+            currentState.settle(conflict, merged: result, cloudChanges: pending.cloudChanges)
             currentState.localIconFingerprints = iconFingerprints(in: result.document)
             do {
                 try persist(currentState)
@@ -1158,6 +1265,32 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 return false
             }
         }
+    }
+
+    /// Finishes `pendingChoice` from the writes stored with it, with the logo iCloud's side
+    /// brings (`CloudSyncStateFile.finishPendingChoice`). Returns the choice that finished.
+    private func finishPendingChoice() async throws -> CloudSyncStateFile.PendingChoice? {
+        guard let started = state, let pending = started.pendingChoice,
+              let library = latestLocalSnapshot?.document else { return nil }
+        if pending.isApplied(in: library) {
+            try await applyRemoteAssets(
+                from: started,
+                result: SyncMergeResult(
+                    document: library, conflicts: [],
+                    changesForLocalStore: SyncChangeSet(changes: []),
+                    changesForRemoteStore: SyncChangeSet(changes: [])
+                ),
+                changes: pending.changes
+            )
+        }
+        guard var latest = state, latest.pendingChoice == pending,
+              let library = latestLocalSnapshot?.document else { return nil }
+        let finished = latest.finishPendingChoice(in: library)
+        if finished != nil { latest.localIconFingerprints = iconFingerprints(in: library) }
+        try persist(latest)
+        state = latest
+        if latest.canSendRecords { refreshEnginePendingChanges() }
+        return finished
     }
 
     func approveCurrentAccount(localDocument: SyncedDocument) async {
