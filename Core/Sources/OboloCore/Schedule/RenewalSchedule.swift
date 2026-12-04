@@ -109,6 +109,146 @@ public enum RenewalSchedule {
         return dates
     }
 
+    // MARK: - Piecewise schedules (billing-day resets on upgrades)
+
+    /// Builds the ordered schedule anchors from an initial `anchor` and subsequent price-change
+    /// start dates.
+    ///
+    /// A change date that already lands on a scheduled occurrence of the running anchor (for
+    /// example, 28 Feb on a monthly-on-the-31st schedule) keeps the running anchor intact so
+    /// month-end clamping is preserved; any off-cycle change date (such as a mid-cycle upgrade
+    /// moving billing from the 8th to the 17th) starts a new billing cycle from that day.
+    public static func anchors(
+        initial: Date,
+        changes: [Date],
+        cycle: BillingCycle,
+        calendar: Calendar
+    ) -> [Date] {
+        let first = calendar.startOfDay(for: initial)
+        var result = [first]
+        for raw in changes.sorted() {
+            let day = calendar.startOfDay(for: raw)
+            guard day > result.last! else { continue }
+            let scheduled = nextPayment(anchor: result.last!, cycle: cycle, today: day, calendar: calendar)
+            if !calendar.isDate(scheduled, inSameDayAs: day) {
+                result.append(day)
+            }
+        }
+        return result
+    }
+
+    /// Normalizes a caller-supplied list of anchors into strictly ascending start-of-day dates.
+    private static func normalizedAnchors(_ anchors: [Date], calendar: Calendar) -> [Date] {
+        var result = [Date]()
+        for raw in anchors.map({ calendar.startOfDay(for: $0) }).sorted() {
+            if result.last != raw { result.append(raw) }
+        }
+        return result
+    }
+
+    /// Every occurrence inside `[from, to)` across a piecewise sequence of anchors.
+    ///
+    /// Each anchor `anchors[i]` governs `[anchors[i], anchors[i + 1])` (and the last anchor
+    /// governs `[anchors.last!, +∞)`), stepping strictly from `anchors[i]` within its segment.
+    /// With one anchor this matches `occurrences(anchor:cycle:from:to:calendar:)` identically.
+    public static func occurrences(
+        anchors: [Date],
+        cycle: BillingCycle,
+        from: Date,
+        to: Date,
+        calendar: Calendar
+    ) -> [Date] {
+        let sorted = normalizedAnchors(anchors, calendar: calendar)
+        guard !sorted.isEmpty else { return [] }
+        if sorted.count == 1 {
+            return occurrences(anchor: sorted[0], cycle: cycle, from: from, to: to, calendar: calendar)
+        }
+        let fromDay = calendar.startOfDay(for: from)
+        let toDay = calendar.startOfDay(for: to)
+        guard fromDay < toDay else { return [] }
+
+        var dates: [Date] = []
+        for index in sorted.indices {
+            let segStart = sorted[index]
+            guard segStart < toDay else { break }
+            let segEnd = index + 1 < sorted.count ? min(sorted[index + 1], toDay) : toDay
+            let lower = max(fromDay, segStart)
+            guard lower < segEnd else { continue }
+            dates += occurrences(anchor: segStart, cycle: cycle, from: lower, to: segEnd, calendar: calendar)
+        }
+        return dates
+    }
+
+    /// The first occurrence on or after `today` across a piecewise sequence of anchors.
+    public static func nextPayment(
+        anchors: [Date],
+        cycle: BillingCycle,
+        today: Date,
+        calendar: Calendar
+    ) -> Date? {
+        let sorted = normalizedAnchors(anchors, calendar: calendar)
+        guard !sorted.isEmpty else { return nil }
+        if sorted.count == 1 {
+            return nextPayment(anchor: sorted[0], cycle: cycle, today: today, calendar: calendar)
+        }
+        let todayDay = calendar.startOfDay(for: today)
+        for index in sorted.indices {
+            let segStart = sorted[index]
+            let segEnd = index + 1 < sorted.count ? sorted[index + 1] : nil
+            if let segEnd, segEnd <= todayDay { continue }
+            let candidate = nextPayment(anchor: segStart, cycle: cycle, today: max(todayDay, segStart), calendar: calendar)
+            if let segEnd, candidate >= segEnd { continue }
+            return candidate
+        }
+        return sorted.last
+    }
+
+    /// How many charges have landed strictly before `today` across a piecewise sequence of anchors.
+    public static func paymentsMade(
+        anchors: [Date],
+        cycle: BillingCycle,
+        today: Date,
+        calendar: Calendar
+    ) -> Int {
+        let sorted = normalizedAnchors(anchors, calendar: calendar)
+        guard !sorted.isEmpty else { return 0 }
+        if sorted.count == 1 {
+            return paymentsMade(anchor: sorted[0], cycle: cycle, today: today, calendar: calendar)
+        }
+        let todayDay = calendar.startOfDay(for: today)
+        var total = 0
+        for index in sorted.indices {
+            let segStart = sorted[index]
+            guard segStart < todayDay else { break }
+            let segEnd = index + 1 < sorted.count ? min(sorted[index + 1], todayDay) : todayDay
+            guard segStart < segEnd else { continue }
+            total += paymentsMade(anchor: segStart, cycle: cycle, today: segEnd, calendar: calendar)
+        }
+        return total
+    }
+
+    /// The latest occurrence strictly before `today` across a piecewise sequence of anchors.
+    public static func lastPayment(
+        anchors: [Date],
+        cycle: BillingCycle,
+        today: Date,
+        calendar: Calendar
+    ) -> Date? {
+        let sorted = normalizedAnchors(anchors, calendar: calendar)
+        guard !sorted.isEmpty else { return nil }
+        let todayDay = calendar.startOfDay(for: today)
+        for index in sorted.indices.reversed() {
+            let segStart = sorted[index]
+            guard segStart < todayDay else { continue }
+            let segEnd = index + 1 < sorted.count ? min(sorted[index + 1], todayDay) : todayDay
+            let made = paymentsMade(anchor: segStart, cycle: cycle, today: segEnd, calendar: calendar)
+            if made > 0 {
+                return occurrence(index: made - 1, anchor: segStart, cycle: cycle, calendar: calendar)
+            }
+        }
+        return nil
+    }
+
     // MARK: - The sequence
 
     /// The `index`-th occurrence, always measured from the anchor.

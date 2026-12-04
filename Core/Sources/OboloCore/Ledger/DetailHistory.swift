@@ -73,12 +73,13 @@ public struct DetailHistory: Sendable {
         }
         // The rest of this year, after the last payment shown, to 31 December — even if
         // no next payment was found, so a billing plan's year never ends early.
+        let anchors = subscription.scheduleAnchors(calendar: calendar)
         if subscription.status.isBilling,
-           let anchor = subscription.anchorDate?.startOfDay(in: calendar),
+           !anchors.isEmpty,
            let last = items.last,
            let dayAfter = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: last.date)),
            let yearEnd = calendar.date(from: DateComponents(year: currentYear + 1, month: 1, day: 1)) {
-            for date in RenewalSchedule.occurrences(anchor: anchor, cycle: subscription.cycle, from: dayAfter, to: yearEnd, calendar: calendar) {
+            for date in RenewalSchedule.occurrences(anchors: anchors, cycle: subscription.cycle, from: dayAfter, to: yearEnd, calendar: calendar) {
                 let charge = subscription.price(on: date, calendar: calendar)
                 items.append(Item(date: date, amount: charge.price, currency: charge.currency, state: .toCome))
             }

@@ -1676,6 +1676,61 @@ struct LedgerPrefillTests {
         #expect(abs(Fixture.calendar.dateComponents([.day], from: app.startOfDay(in: Fixture.calendar), to: next.startOfDay(in: Fixture.calendar)).day!) <= 3)
     }
 
+    // Tier upgrade that also shifts the billing day by 5 days (e.g. iCloud+ 0.99 € on the 5th →
+    // 2.99 € on the 10th): inside cadence tolerance so the ledger keeps both rates, but outside
+    // `anchorAgreement` (3 days) so `trackingAnchor` lands on the 10th. Prefill must preserve
+    // the full observed price history instead of clipping out the 0.99 € rate.
+    @Test func priceChangePreservedWhenBillingDayShiftsOnUpgrade() throws {
+        let sender = "Apple <no_reply@email.apple.com>"
+        var evidence = Fixture.series("old", from: "2025-11-05", count: 5, sender: sender, name: "iCloud+",
+                                      product: "50 GB", amount: "0.99")
+        evidence += Fixture.series("new", from: "2026-04-10", count: 8, sender: sender, name: "iCloud+",
+                                   product: "200 GB", amount: "2.99")
+        let candidate = try #require(build(evidence).candidates.first)
+        #expect(candidate.priceTimeline.count == 2)
+        #expect(candidate.trackingAnchor == Fixture.day("2026-04-10"))
+        let prefill = candidate.prefill
+        #expect(prefill.priceTimeline.count == 2)
+        #expect(prefill.priceTimeline[0].price == Decimal(string: "0.99"))
+        #expect(prefill.priceTimeline[0].effectiveFrom == day("2025-11-05"))
+        #expect(prefill.priceTimeline[1].price == Decimal(string: "2.99"))
+        #expect(prefill.priceTimeline[1].effectiveFrom == day("2026-04-10"))
+        #expect(prefill.anchorDate == day("2025-11-05"))
+        #expect(prefill.website == "icloud.com")
+    }
+
+    // Real-world Apple iCloud+ mid-cycle upgrade: 0.99 € monthly on the 8th, a prorated 2.26 €
+    // upgrade charge on 17 Aug, then 2.99 € monthly on the 17th (Sep/Oct/Nov). Both tiers stitch
+    // into one series (skipping the single proration) so prefill keeps 0.99 € → 2.99 €.
+    @Test func midCycleProratedUpgradeStitchesPriorPriceTier() throws {
+        let sender = "Apple <no_reply@email.apple.com>"
+        var evidence = Fixture.series("old", from: "2026-06-08", count: 3, sender: sender, name: "iCloud+",
+                                      product: "50 GB", amount: "0.99")
+        evidence.append(Fixture.mail("prorate", "2026-08-17", from: sender, name: "iCloud+",
+                                     product: "200 GB", amount: "2.26"))
+        evidence += Fixture.series("new", from: "2026-09-17", count: 3, sender: sender, name: "iCloud+",
+                                   product: "200 GB", amount: "2.99")
+        let candidate = try #require(build(evidence).candidates.first)
+        #expect(!candidate.priceVaries)
+        #expect(candidate.price == Decimal(string: "2.99"))
+        #expect(candidate.priceTimeline.count == 2)
+        let prefill = candidate.prefill
+        #expect(prefill.priceTimeline.count == 2)
+        #expect(prefill.priceTimeline[0].price == Decimal(string: "0.99"))
+        #expect(prefill.priceTimeline[0].effectiveFrom == day("2026-06-08"))
+        #expect(prefill.priceTimeline[1].price == Decimal(string: "2.99"))
+        #expect(prefill.priceTimeline[1].effectiveFrom == day("2026-09-17"))
+        #expect(prefill.anchorDate == day("2026-06-08"))
+        #expect(prefill.website == "icloud.com")
+        // Saving via SubscriptionDraft re-anchors future renewals on 17 Sep so Obolo schedules the next renewal on 17 Dec (not 8 Dec).
+        let template = Subscription(name: "", categoryID: Category.unknown.id, price: 0, currency: "EUR", cycle: .monthly)
+        let draft = SubscriptionDraft(template, isNew: true, prefill: prefill, calendar: Fixture.calendar)
+        let saved = try #require(draft.subscription())
+        let ledger = Ledger(document: StoreDocument(subscriptions: [saved]),
+                            today: Fixture.day("2026-12-04"), calendar: Fixture.calendar)
+        #expect(ledger.summary(id: saved.id)?.nextPayment == Fixture.day("2026-12-17"))
+    }
+
     @Test func varyingUtilityHasNoAnchor() throws {
         let candidate = try #require(build(LedgerSecondMailboxShapes.utility("")).candidates.first)
         #expect(candidate.priceVaries && candidate.prefill.anchorDate == nil)

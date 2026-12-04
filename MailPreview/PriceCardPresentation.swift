@@ -177,7 +177,8 @@ enum PriceCardPresentation {
                                today: Date, calendar: Calendar) -> Change {
         var draft = draft
         let latest = draft.priceChanges.map(\.date).max() ?? (draft.hasAnchor ? draft.anchorDate : nil)
-        let date = newPriceDate(anchor: draft.anchorDate, cycle: draft.cycle, latest: latest, today: today, calendar: calendar)
+        let date = newPriceDate(anchors: draft.scheduleAnchors(calendar: calendar), cycle: draft.cycle,
+                                latest: latest, today: today, calendar: calendar)
         let row = SubscriptionDraft.PriceChangeRow(date: date, priceText: "", currency: draft.currency)
         draft.priceChanges = ordered(draft.priceChanges + [row])
         return Change(draft: draft, earlierUnpicked: earlierUnpicked, earlierAdded: earlierAdded, focus: .change(row.id))
@@ -233,13 +234,19 @@ enum PriceCardPresentation {
     /// after the latest date already on file.
     static func newPriceDate(anchor: BillingDay, cycle: BillingCycle, latest: BillingDay?,
                              today: Date, calendar: Calendar) -> BillingDay {
+        newPriceDate(anchors: [anchor.startOfDay(in: calendar)], cycle: cycle, latest: latest, today: today, calendar: calendar)
+    }
+
+    /// Piecewise variant of `newPriceDate` following any billing-day resets.
+    static func newPriceDate(anchors: [Date], cycle: BillingCycle, latest: BillingDay?,
+                             today: Date, calendar: Calendar) -> BillingDay {
         var from = calendar.startOfDay(for: today)
         if let latest {
             let dayAfter = calendar.date(byAdding: .day, value: 1, to: latest.startOfDay(in: calendar)) ?? from
             from = max(from, dayAfter)
         }
-        let next = RenewalSchedule.nextPayment(anchor: anchor.startOfDay(in: calendar), cycle: cycle,
-                                               today: from, calendar: calendar)
+        let next = RenewalSchedule.nextPayment(anchors: anchors, cycle: cycle, today: from, calendar: calendar)
+            ?? from
         return BillingDay(next, calendar: calendar)
     }
 

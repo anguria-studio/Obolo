@@ -41,8 +41,11 @@ enum MerchantResolver {
             let words = tokens((clean(name).map { carrierSplit($0).name }) ?? parsed?.name ?? "")
             if label != words.full.joined() && label != words.core.joined() { domain = nil }
         }
-        if let name = clean(name).map({ carrierSplit($0).name }), let identity = named(name, domain: domain), identity.key != via?.key {
-            return identity
+        if let name = clean(name).map({ carrierSplit($0).name }) {
+            let resolvedDomain = domain ?? (via?.channel == .appStore ? appleServiceDomain(for: name) : nil)
+            if let identity = named(name, domain: resolvedDomain), identity.key != via?.key {
+                return identity
+            }
         }
         if let via {
             // Processors often send as "Merchant <receipts@processor>" or "Merchant via Processor".
@@ -363,6 +366,17 @@ enum MerchantResolver {
         "gumroad": "Gumroad", "2checkout": "2Checkout", "2co": "2Checkout", "digitalriver": "Digital River",
         "chargebee": "Chargebee", "recurly": "Recurly", "cleverbridge": "Cleverbridge",
     ]
+
+    /// First-party Apple services billed through `email.apple.com`: unlike third-party App Store
+    /// apps, these belong to Apple itself and have a real domain for websites and logo fetching.
+    private static func appleServiceDomain(for name: String) -> String? {
+        let key = compact(name)
+        if key.hasPrefix("icloud") { return "icloud.com" }
+        let appleKeys: Set<String> = [
+            "appleone", "applemusic", "appletv", "applearcade", "applenews", "applefitness", "applecare",
+        ]
+        return appleKeys.contains(key) ? "apple.com" : nil
+    }
 
     private static let multiPartSuffixes: Set<String> = [
         "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk", "plc.uk", "net.uk", "com.au", "net.au", "org.au",

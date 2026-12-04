@@ -112,10 +112,11 @@ public struct Ledger: Sendable {
 
         // Paused and cancelled items have no next payment: a paused plan is not going to
         // charge, and a cancelled one shows its end date instead.
+        let scheduleAnchors = subscription.scheduleAnchors(calendar: calendar)
         let nextPayment: Date? = {
-            guard isBilling, let anchor = subscription.anchorDate?.startOfDay(in: calendar) else { return nil }
+            guard isBilling, !scheduleAnchors.isEmpty else { return nil }
             return RenewalSchedule.nextPayment(
-                anchor: anchor, cycle: subscription.cycle, today: today, calendar: calendar
+                anchors: scheduleAnchors, cycle: subscription.cycle, today: today, calendar: calendar
             )
         }()
         let daysUntil = nextPayment.map { RenewalSchedule.daysUntil($0, today: today, calendar: calendar) }
@@ -164,7 +165,7 @@ public struct Ledger: Sendable {
         // — inventing a stop date would print months of charges nobody made — so the
         // figure is missing, and the Detail shows `–` for it.
         let paidSoFar: PaidHistory? = {
-            guard let anchor = subscription.anchorDate?.startOfDay(in: calendar) else { return nil }
+            guard let anchor = scheduleAnchors.first else { return nil }
             let paidThrough: Date
             if subscription.status.isBilling {
                 paidThrough = today
@@ -173,7 +174,7 @@ public struct Ledger: Sendable {
                 paidThrough = min(today, stopped)
             }
             let count = RenewalSchedule.paymentsMade(
-                anchor: anchor, cycle: subscription.cycle, today: paidThrough, calendar: calendar
+                anchors: scheduleAnchors, cycle: subscription.cycle, today: paidThrough, calendar: calendar
             )
             guard count > 0 else { return nil }
             guard !subscription.priceChanges.isEmpty else {
@@ -186,7 +187,7 @@ public struct Ledger: Sendable {
             }
             var chargedByCurrency: [String: Decimal] = [:]
             for date in RenewalSchedule.occurrences(
-                anchor: anchor, cycle: subscription.cycle,
+                anchors: scheduleAnchors, cycle: subscription.cycle,
                 from: anchor, to: paidThrough, calendar: calendar
             ) {
                 let charge = subscription.price(on: date, calendar: calendar)
@@ -262,7 +263,8 @@ public struct Ledger: Sendable {
         var rows: [(occurrence: RenewalOccurrence, name: String)] = []
 
         for summary in summaries {
-            guard let anchor = summary.subscription.anchorDate?.startOfDay(in: calendar) else { continue }
+            let anchors = summary.subscription.scheduleAnchors(calendar: calendar)
+            guard !anchors.isEmpty else { continue }
             let upperBound: Date
             if summary.status.isBilling {
                 upperBound = to
@@ -272,7 +274,7 @@ public struct Ledger: Sendable {
             }
             guard from < upperBound else { continue }
             let dates = RenewalSchedule.occurrences(
-                anchor: anchor, cycle: summary.cycle, from: from, to: upperBound, calendar: calendar
+                anchors: anchors, cycle: summary.cycle, from: from, to: upperBound, calendar: calendar
             )
             // A row with no history charged the same amount on every one of those days,
             // so the summary's own figures answer for all of them and the conversion is

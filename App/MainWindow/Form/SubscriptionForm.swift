@@ -89,6 +89,10 @@ struct SubscriptionForm: View {
         if case .add(let prefill) = mode {
             reviewLastPayment = prefill.reviewLastPayment
             _hasConfirmedCycle = State(initialValue: prefill.cycle != nil || (!prefill.reviewLastPayment && !prefill.requiresCycleSelection))
+            if let logo = prefill.logoData {
+                _fetchedLogo = State(initialValue: AppModel.FetchedLogo(logo: logo, dark: prefill.darkLogoData))
+                _fetchedLogoDomain = State(initialValue: Subscription.normalizedDomain(prefill.website))
+            }
         } else {
             reviewLastPayment = false
             _hasConfirmedCycle = State(initialValue: true)
@@ -1762,10 +1766,9 @@ extension SubscriptionForm {
 
     private func priceDatePill(_ row: Prices.Row) -> some View {
         let isFirst = row.source == .first
-        let opens: Bool
-        switch row.source {
-        case .first: opens = openingFocus == .firstPayment
-        case .change(let id): opens = id == autoOpenChange
+        let opens: Bool = switch row.source {
+        case .first: openingFocus == .firstPayment
+        case .change(let id): id == autoOpenChange
         }
         return PriceDatePill(
             date: dateBinding(row.source),

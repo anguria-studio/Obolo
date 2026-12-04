@@ -299,13 +299,25 @@ public struct SubscriptionDraft: Equatable, Sendable {
         }
     }
 
+    /// Schedule anchors implied by the draft so far: `anchorDate`, followed by every off-cycle
+    /// price-change start date after it.
+    public func scheduleAnchors(calendar: Calendar) -> [Date] {
+        RenewalSchedule.anchors(
+            initial: anchorDate.startOfDay(in: calendar),
+            changes: priceChanges.map { $0.date.startOfDay(in: calendar) },
+            cycle: cycle,
+            calendar: calendar
+        )
+    }
+
     /// Where a new price change goes: the plan's first payment after the latest date on file,
-    /// on the plan's own schedule from its first payment. A week on for a weekly plan, and a
-    /// month-end plan keeps its month ends: 31 Jan, then 28 Feb, then 31 Mar.
+    /// on the plan's own schedule (following any billing-day reset on an earlier change).
     public func nextPriceChangeDay(calendar: Calendar) -> BillingDay {
         let last = (priceChanges.map(\.date).max() ?? anchorDate).startOfDay(in: calendar)
         let after = calendar.date(byAdding: .day, value: 1, to: last) ?? last
         let date = RenewalSchedule.nextPayment(
+            anchors: scheduleAnchors(calendar: calendar), cycle: cycle, today: after, calendar: calendar
+        ) ?? RenewalSchedule.nextPayment(
             anchor: anchorDate.startOfDay(in: calendar), cycle: cycle, today: after, calendar: calendar
         )
         return BillingDay(date, calendar: calendar)

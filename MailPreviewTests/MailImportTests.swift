@@ -221,4 +221,24 @@ import Testing
         #expect(host.presentedAddPrefills.isEmpty)
         #expect(mailImport.demoAdded.count == 1 && mailImport.added[candidate.id] == mailImport.demoAdded[0].id)
     }
+
+    @Test func addForwardsPrefetchedLogoIntoDialogPrefill() async throws {
+        // 1x1 PNG bytes so NSImage(data:) succeeds inside MailFinderLogos.
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=")!
+        let host = FakeHost()
+        let mailImport = MailImport()
+        mailImport.finder.reportDirectory = nil
+        mailImport.begin(model: host, store: nil, reportsDirectory: nil,
+                         accounts: InMemoryEmailAccountStore(), resolver: OfflineDNSResolver())
+
+        let candidate = Self.makeCandidate()
+        mailImport.logos.request(MailFinderPresentation.LogoRequests(first: ["loomwise.example"], later: [])) { _ in
+            MailFinderLogoData(logo: png, dark: png)
+        }
+        try await Self.waitUntil { mailImport.logos.logo(for: "loomwise.example") != nil }
+
+        mailImport.add(candidate, model: host)
+        let prefill = try #require(host.presentedAddPrefills.last)
+        #expect(prefill.logoData == png && prefill.darkLogoData == png)
+    }
 }

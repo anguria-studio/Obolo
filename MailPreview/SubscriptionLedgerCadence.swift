@@ -167,10 +167,43 @@ extension SubscriptionLedger {
             return Series(cycle: fit.cycle, members: occurrences, gaps: fit.gaps, partial: false)
         }
         // A fixed fee among irregular extra payments: the equal amounts carry the series.
-        let classes = Dictionary(grouping: occurrences.filter { $0.amount != nil }) { "\($0.currency ?? ""):\($0.amount!)" }
-            .values.filter { $0.count >= 3 }
-            .compactMap { members in bestFit(members.map(\.date)).map { Series(cycle: $0.cycle, members: members, gaps: $0.gaps, partial: false) } }
-        if let series = classes.max(by: { ($0.members.count, $0.members.last!.date) < ($1.members.count, $1.members.last!.date) }) {
+        // When a plan upgrades mid-cycle and shifts the billing day (e.g. 0.99 € on the 8th,
+        // a prorated 2.26 € charge on the 17th, then 2.99 € on the 17th), each tier forms its
+        // own equal-amount class; stitch strictly sequential same-cycle, same-currency tiers
+        // back into one series so the prior price survives as a price change.
+        let byAmount = Dictionary(grouping: occurrences.filter { $0.amount != nil }) { "\($0.currency ?? ""):\($0.amount!)" }
+        let fitted: [(currency: String, series: Series)] = byAmount.values.compactMap { members in
+            guard members.count >= 2, let fit = bestFit(members.map(\.date)) else { return nil }
+            if members.count == 2, (fit.cycle.months ?? 0) >= 12, !similar(members[0], members[1]) { return nil }
+            return (members[0].currency ?? "", Series(cycle: fit.cycle, members: members, gaps: fit.gaps, partial: false))
+        }
+        let primaries = fitted.filter { $0.series.members.count >= 3 }
+        let stitched: [Series] = primaries.map { primary in
+            var tiers = [primary.series]
+            var earliest = primary.series.members.first!.date
+            let maxHandoff = 2 * nominalDays(primary.series.cycle) + tolerance(primary.series.cycle)
+            while tiers.count < 3 {
+                let candidates = fitted.filter { item in
+                    guard item.currency == primary.currency,
+                          item.series.cycle == primary.series.cycle,
+                          let end = item.series.members.last?.date,
+                          end < earliest else { return false }
+                    let gap = days(from: end, to: earliest)
+                    guard gap > 0, gap <= maxHandoff else { return false }
+                    // At most two stray charges (e.g. a mid-cycle proration) may sit in the handoff gap.
+                    let between = occurrences.filter { $0.date > end && $0.date < earliest && $0.amount != nil }.count
+                    return between <= 2
+                }
+                guard let prev = candidates.max(by: { $0.series.members.last!.date < $1.series.members.last!.date }) else { break }
+                tiers.insert(prev.series, at: 0)
+                earliest = prev.series.members.first!.date
+            }
+            guard tiers.count > 1 else { return primary.series }
+            let combined = tiers.flatMap(\.members).sorted { $0.date < $1.date }
+            let totalGaps = tiers.reduce(0) { $0 + $1.gaps }
+            return Series(cycle: primary.series.cycle, members: combined, gaps: totalGaps, partial: false)
+        }
+        if let series = stitched.max(by: { ($0.members.count, $0.members.last!.date) < ($1.members.count, $1.members.last!.date) }) {
             return series
         }
         // A varying bill (or one with an occasional extra payment): a regular chain of at least
@@ -403,12 +436,16 @@ extension SubscriptionCandidate {
             let day = BillingDay(anchor, calendar: calendar)
             prefill.anchorDate = day
             prefill.usesPurchaseEmailDate = anchorFromPurchaseMail
-            // The starting price starts at the first tracked payment: the rate in force there, or the
-            // first rate observed when the earlier payments stated no amount. An earlier start would
-            // show a change before the first payment; a later one a starting price that begins late.
+            // The starting price starts at the first tracked payment, unless a real price change
+            // happened on or before a billing-day shift (e.g. upgrading iCloud+ 0.99 → 2.99 on a
+            // new day of the month): in that case keep the full observed price history so the
+            // prior price is preserved in the Add sheet instead of clipped away.
             let rates = prefill.priceTimeline.sorted { $0.effectiveFrom < $1.effectiveFrom }
             let before = rates.filter { $0.effectiveFrom <= day }, after = rates.filter { $0.effectiveFrom > day }
-            if let opening = before.last ?? after.first {
+            if before.count >= 2 {
+                prefill.anchorDate = rates[0].effectiveFrom
+                prefill.priceTimeline = rates
+            } else if let opening = before.last ?? after.first {
                 prefill.priceTimeline = [PriceChange(effectiveFrom: day, price: opening.price, currency: opening.currency)]
                     + (before.isEmpty ? Array(after.dropFirst()) : after)
             }

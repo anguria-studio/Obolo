@@ -103,7 +103,7 @@ struct DetailAgreementTests {
     func monthlyOnThe31stWithAPriceChange() {
         var plan = Fixed.subscription("Month end, rose", price: "12.00", anchor: Fixed.day(2026, 1, 31))
         plan.priceChanges = [PriceChange(effectiveFrom: Fixed.billingDay(2026, 1, 31), price: Fixed.money("10.00"), currency: "EUR")]
-        plan.currentPriceSince = Fixed.billingDay(2026, 11, 1)
+        plan.currentPriceSince = Fixed.billingDay(2026, 11, 30)
         let day = around(Fixed.day(2026, 11, 30))
         expectAgreement(plan, today: day.before, paid: 10, next: Fixed.day(2026, 11, 30))
         expectAgreement(plan, today: day.end, paid: 10, next: Fixed.day(2026, 11, 30))

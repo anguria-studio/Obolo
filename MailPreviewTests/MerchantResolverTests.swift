@@ -169,4 +169,14 @@ struct MerchantCarrierTagTests {
         #expect(MerchantResolver.displayName(among: ["Lorenzo Gallo Billbook]"]) == "Lorenzo Gallo Billbook")
         #expect(MerchantResolver.displayName(among: ["Lorenzo Gallo (Billbook"]) == "Lorenzo Gallo")
     }
+
+    @Test func appleFirstPartyServicesGetDomainsWhileAppStoreAppsStayDomainless() {
+        let appleSender = "Apple <no_reply@email.apple.com>"
+        #expect(id("iCloud+", appleSender).domain == "icloud.com")
+        #expect(id("Apple One", appleSender).domain == "apple.com")
+        #expect(id("Apple Music", appleSender).domain == "apple.com")
+        #expect(id("Apple TV+", appleSender).domain == "apple.com")
+        #expect(id("Calorix", appleSender).domain == nil)
+        #expect(MerchantResolver.isUnknown(id(nil, appleSender)))
+    }
 }

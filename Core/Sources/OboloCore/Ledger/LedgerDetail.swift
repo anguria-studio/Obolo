@@ -24,10 +24,10 @@ extension Ledger {
     ///
     /// The same window `paidSoFar` counts, so the bars and "Total spent" agree.
     public func payments(for id: Subscription.ID) -> [Payment] {
-        guard let summary = summary(id: id),
-              let anchor = summary.subscription.anchorDate?.startOfDay(in: calendar)
-        else { return [] }
+        guard let summary = summary(id: id) else { return [] }
         let subscription = summary.subscription
+        let anchors = subscription.scheduleAnchors(calendar: calendar)
+        guard let anchor = anchors.first else { return [] }
         let paidThrough: Date
         if subscription.status.isBilling {
             paidThrough = today
@@ -40,7 +40,7 @@ extension Ledger {
         // `occurrences` is half-open at the end: a payment due today is still the next
         // one until the day is over, as in "Total spent" and the top card's "Next payment".
         let dates = RenewalSchedule.occurrences(
-            anchor: anchor, cycle: subscription.cycle,
+            anchors: anchors, cycle: subscription.cycle,
             from: anchor, to: paidThrough, calendar: calendar
         )
         var result: [Payment] = []

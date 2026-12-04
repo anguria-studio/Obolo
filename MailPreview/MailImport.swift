@@ -240,6 +240,13 @@ final class MailImport {
         // A demo opens the same sheet, so Add can be looked at as it really works; what the
         // sheet saves stays out of the library (`keepsDemoRow`).
         guard unavailableReason(model) == nil, !(finder.isDemo && model.isImportFormPresented) else { return }
+        var prefill = prefill
+        if prefill.logoData == nil,
+           let domain = Subscription.normalizedDomain(prefill.website),
+           let logo = logos.logo(for: domain) {
+            prefill.logoData = logo.data.logo
+            prefill.darkLogoData = logo.data.dark
+        }
         model.presentImportAdd(prefill: prefill)
         guard let sheet = model.activeImportSheetID else { return }
         pending = MailFinderPresentation.PendingAdd(candidateID: id, sheetID: sheet)

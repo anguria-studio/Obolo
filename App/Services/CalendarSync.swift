@@ -372,7 +372,8 @@ private struct EventPlan {
 
     init?(subscription: Subscription, settings: Settings, today: Date, calendar: Calendar) {
         self.calendar = calendar
-        guard let day = subscription.anchorDate?.startOfDay(in: calendar) else { return nil }
+        let anchors = subscription.scheduleAnchors(calendar: calendar)
+        guard let day = subscription.activeScheduleAnchor(today: today, calendar: calendar) else { return nil }
 
         // "💳 Netflix · €13.99" — the amount as charged, in its own currency, so the
         // event matches the line that will appear on the statement.
@@ -412,6 +413,8 @@ private struct EventPlan {
         // missed by an hour.
         let occurrence = calendar.startOfDay(
             for: RenewalSchedule.nextPayment(
+                anchors: anchors, cycle: subscription.cycle, today: today, calendar: calendar
+            ) ?? RenewalSchedule.nextPayment(
                 anchor: day, cycle: subscription.cycle, today: today, calendar: calendar
             )
         )

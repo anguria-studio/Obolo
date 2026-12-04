@@ -21,6 +21,10 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
     public var paymentMethod: String?
     /// A reported renewal date for review. It does not set the first payment.
     public var nextRenewalDate: BillingDay?
+    /// Logo bytes already fetched (for example on the Import screen) so the Add dialog shows
+    /// the logo immediately before Save instead of waiting until after Save.
+    public var logoData: Data?
+    public var darkLogoData: Data?
 
     public init(
         name: String? = nil,
@@ -35,7 +39,9 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
         endsOn: BillingDay? = nil,
         billingStoppedOn: BillingDay? = nil,
         paymentMethod: String? = nil,
-        nextRenewalDate: BillingDay? = nil
+        nextRenewalDate: BillingDay? = nil,
+        logoData: Data? = nil,
+        darkLogoData: Data? = nil
     ) {
         self.name = name
         self.price = price
@@ -50,5 +56,7 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
         self.billingStoppedOn = billingStoppedOn
         self.paymentMethod = paymentMethod
         self.nextRenewalDate = nextRenewalDate
+        self.logoData = logoData
+        self.darkLogoData = darkLogoData
     }
 }
