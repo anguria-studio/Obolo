@@ -81,6 +81,30 @@ struct OboloApp: App {
         // Clear in Settings also removes the container's scan reports (`-scanReports`).
         // Saved email accounts live in the Keychain, and lookups ask the system resolver;
         // a demo keeps its own invented accounts in memory and asks no DNS.
+        model.mailImport.dock = ImportDockProgress()
+        model.mailImport.demoLibraryProvider = { MailFinderDemo.library }
+        model.mailImport.isWindowVisible = {
+            guard let window = NSApp.windows.first(where: { $0.identifier == MainWindowIdentityView.identifier }) else { return false }
+            return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        }
+        model.mailImport.postNotice = { state, notice, importOnScreen in
+            let appActive = NSApp.isActive
+            Task {
+                let allowed = NotificationScheduler.allowsNotifications(await NotificationScheduler.authorizationStatus())
+                guard MailFinderPresentation.endNoticeDue(ending: state, isDemo: false, importOnScreen: importOnScreen,
+                                                          appActive: appActive,
+                                                          notificationsAllowed: allowed) else { return }
+                let content = UNMutableNotificationContent()
+                content.title = notice.title
+                content.body = notice.body
+                content.userInfo = [MailFinderPresentation.endNoticeKey: true]
+                let request = UNNotificationRequest(identifier: MailFinderPresentation.endNoticeKey, content: content, trigger: nil)
+                try? await UNUserNotificationCenter.current().add(request)
+            }
+        }
+        model.mailImport.clearDeliveredNotice = {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [MailFinderPresentation.endNoticeKey])
+        }
         model.mailImport.begin(model: model, store: importStore,
                                reportsDirectory: importStore == nil ? nil : try? MailScanReport.defaultDirectory(),
                                accounts: isDemo ? nil : KeychainEmailAccountStore(),
@@ -168,6 +192,11 @@ struct OboloApp: App {
         // own and the taller panes are cut off at the bottom with nothing to scroll.
         .windowResizability(.contentSize)
 
+        Window("Open-Source Licenses", id: OboloWindow.licenses) {
+            ThirdPartyLicensesView()
+        }
+        .defaultSize(width: 760, height: 540)
+
         // The menu bar item is `StatusItemController`: a left click opens the window,
         // a right click shows a menu, which SwiftUI's `MenuBarExtra` cannot do.
     }
@@ -181,6 +210,9 @@ struct OboloApp: App {
         CommandGroup(after: .help) {
             Button("Privacy Policy") {
                 NSWorkspace.shared.open(URL(string: "https://github.com/anguria-studio/Obolo/blob/main/docs/privacy.md")!)
+            }
+            Button("Open-Source Licenses…") {
+                openWindow(id: OboloWindow.licenses)
             }
         }
 

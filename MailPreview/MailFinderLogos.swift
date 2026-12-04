@@ -9,7 +9,7 @@ import OboloCore
 @MainActor @Observable
 final class MailFinderLogos {
     struct Logo {
-        let data: AppModel.FetchedLogo
+        let data: MailFinderLogoData
         let image: NSImage
         let dark: NSImage?
     }
@@ -42,7 +42,7 @@ final class MailFinderLogos {
     /// Queues the requests, suggestions ahead of dismissed merchants, and starts as many as
     /// the limit allows. A queued dismissed domain that became a suggestion moves up.
     func request(_ requests: MailFinderPresentation.LogoRequests,
-                 using fetch: @escaping @MainActor (String) async -> AppModel.FetchedLogo?) {
+                 using fetch: @escaping @MainActor (String) async -> MailFinderLogoData?) {
         for domain in requests.first where !pending.contains(domain) {
             pendingLater.removeAll { $0 == domain }
             pending.append(domain)
@@ -62,7 +62,7 @@ final class MailFinderLogos {
         pendingLater = []
     }
 
-    private func pump(_ fetch: @escaping @MainActor (String) async -> AppModel.FetchedLogo?) {
+    private func pump(_ fetch: @escaping @MainActor (String) async -> MailFinderLogoData?) {
         while running.count < Self.concurrency, !pending.isEmpty || !pendingLater.isEmpty {
             let domain = pending.isEmpty ? pendingLater.removeFirst() : pending.removeFirst()
             running[domain] = Task { [weak self] in

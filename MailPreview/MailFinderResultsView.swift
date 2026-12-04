@@ -57,12 +57,7 @@ struct MailFinderResultsView: View {
     private var state: MailFinderPresentation.ScanState { Self.state(finder.phase) }
 
     static func state(_ phase: MailFinder.Phase) -> MailFinderPresentation.ScanState {
-        switch phase {
-        case .scanning: .scanning
-        case .stopped: .stopped
-        case .incomplete: .incomplete
-        default: .finished
-        }
+        MailFinderPresentation.scanState(phase)
     }
 
     private var groups: MailFinderPresentation.Groups {

@@ -38,16 +38,19 @@ final class MailImport {
 
     // MARK: Library
 
+    /// Demo library provider (wired by the app in `begin`; empty in hostless tests unless injected).
+    @ObservationIgnored var demoLibraryProvider: @MainActor () -> [Subscription] = { [] }
+
     /// The rows suggestions are matched against: the demo's own in a demo.
-    func library(_ model: AppModel) -> [Subscription] {
-        finder.isDemo ? MailFinderDemo.library + demoAdded : model.document.subscriptions
+    func library(_ model: any MailImportHost) -> [Subscription] {
+        finder.isDemo ? demoLibraryProvider() + demoAdded : model.importLibrary
     }
 
     /// Why Add and Open existing are off right now, or nil when they work.
-    func unavailableReason(_ model: AppModel) -> String? {
+    func unavailableReason(_ model: any MailImportHost) -> String? {
         if finder.isDemo { return nil }
-        if !model.isLoaded { return "Your subscriptions are still loading." }
-        if model.isFormPresented { return "Finish the open sheet first." }
+        if !model.isImportLibraryLoaded { return "Your subscriptions are still loading." }
+        if model.isImportFormPresented { return "Finish the open sheet first." }
         return nil
     }
 
@@ -222,25 +225,25 @@ final class MailImport {
 
     /// Opens the New subscription sheet over Import with the ledger's prefill, as the
     /// suggestion is right now.
-    func add(_ candidate: SubscriptionCandidate, model: AppModel) {
+    func add(_ candidate: SubscriptionCandidate, model: any MailImportHost) {
         open(id: candidate.id, prefill: MailFinderPresentation.prefill(candidate),
              foundIn: MailFinderPresentation.foundIn(candidate, now: Date()), model: model)
     }
 
     /// "Add anyway" on a merchant the scan left out: the same sheet, filled in with what its
     /// emails say.
-    func addAnyway(_ item: DismissedMerchant, model: AppModel) {
+    func addAnyway(_ item: DismissedMerchant, model: any MailImportHost) {
         open(id: item.id, prefill: MailFinderPresentation.prefill(item),
              foundIn: MailFinderPresentation.foundIn(item, now: Date()), model: model)
     }
 
     private func open(id: String, prefill: SubscriptionFormPrefill, foundIn: MailFinderPresentation.FoundIn?,
-                      model: AppModel) {
+                      model: any MailImportHost) {
         // A demo opens the same sheet, so Add can be looked at as it really works; what the
         // sheet saves stays out of the library (`keepsDemoRow`).
-        guard unavailableReason(model) == nil, !(finder.isDemo && model.isFormPresented) else { return }
-        model.presentAdd(prefill: prefill)
-        guard let sheet = model.activeSheet?.id else { return }
+        guard unavailableReason(model) == nil, !(finder.isDemo && model.isImportFormPresented) else { return }
+        model.presentImportAdd(prefill: prefill)
+        guard let sheet = model.activeImportSheetID else { return }
         pending = MailFinderPresentation.PendingAdd(candidateID: id, sheetID: sheet)
         sheetFoundIn = foundIn.map { MailFinderPresentation.SheetFoundIn(sheetID: sheet, foundIn: $0) }
     }
@@ -263,7 +266,7 @@ final class MailImport {
     }
 
     /// The sheet `sheetID` stored `subscription`: called by the form as it saves.
-    func sheetSaved(_ subscription: Subscription, sheetID: UUID, model: AppModel) {
+    func sheetSaved(_ subscription: Subscription, sheetID: UUID, model: any MailImportHost) {
         guard case .added(let candidateID, let id) = MailFinderPresentation.outcome(
             of: pending, savedBy: sheetID, saved: subscription.id) else { return }
         pending = nil
@@ -272,9 +275,9 @@ final class MailImport {
         addedThisVisit.insert(candidateID)
         kept.save(finder: finder, added: added)
         // The logo already fetched for the suggestion, unless the sheet stored its own.
-        if let stored = model.subscription(id), stored.icon == .initial,
+        if let stored = model.importSubscription(id), stored.icon == .initial,
            let logo = logos.logo(for: stored.effectiveDomain) {
-            _ = model.applyLogo(logo.data.logo, dark: logo.data.dark, to: id)
+            _ = model.applyImportLogo(logo.data.logo, dark: logo.data.dark, to: id)
         }
     }
 
@@ -286,9 +289,9 @@ final class MailImport {
     }
 
     /// The editor on a stored row: "Open existing…" and "Edit…".
-    func openExisting(_ subscription: Subscription, model: AppModel) {
+    func openExisting(_ subscription: Subscription, model: any MailImportHost) {
         guard !finder.isDemo, unavailableReason(model) == nil else { return }
-        model.presentEdit(subscription.id)
+        model.presentImportEdit(subscription.id)
     }
 
     // MARK: In the background
@@ -299,15 +302,20 @@ final class MailImport {
     var storedEnd: Date? { kept.storedEnd }
     /// A scan ended out of sight and Import has not been looked at since: the done chip.
     var unseen: Bool { kept.unseen }
-    @ObservationIgnored private weak var model: AppModel?
+    @ObservationIgnored private weak var model: (any MailImportHost)?
     /// The finder's phase when last looked at, to see a scan end.
     @ObservationIgnored private var lastPhase: MailFinder.Phase = .connect
-    @ObservationIgnored private let dock = ImportDockProgress()
+    @ObservationIgnored var dock: (any ImportDockSink)?
+    /// Checks whether the main window is currently visible on screen (wired by the app at launch).
+    @ObservationIgnored var isWindowVisible: @MainActor () -> Bool = { false }
+    /// Checks whether notifications are currently allowed and delivers/clears end notices (wired by the app).
+    @ObservationIgnored var postNotice: @MainActor (MailFinderPresentation.ScanState, MailFinderPresentation.EndNotice, Bool) -> Void = { _, _, _ in }
+    @ObservationIgnored var clearDeliveredNotice: @MainActor () -> Void = {}
 
     /// At launch: reads the results kept from the last scan, so Import opens on them, and
     /// starts following the scan for the bottom bar, the Dock and the notification. `store`
     /// is nil in a demo, which never reads or writes it.
-    func begin(model: AppModel, store: ImportResultsStore?, reportsDirectory: URL?,
+    func begin(model: any MailImportHost, store: ImportResultsStore?, reportsDirectory: URL?,
                accounts: (any EmailAccountStore)? = nil, resolver: (any EmailDNSResolver)? = nil) {
         self.model = model
         if let accounts, let resolver { setup.replace(store: accounts, resolver: resolver) }
@@ -340,16 +348,16 @@ final class MailImport {
         let phase = finder.phase
         lastPhase = phase
         if phase == .scanning {
-            dock.show(MailFinderPresentation.fraction(progress(at: Date())))
+            dock?.show(MailFinderPresentation.fraction(progress(at: Date())))
             return
         }
-        dock.clear()
+        dock?.clear()
     }
 
     /// A scan or file read finished, stopped or failed: its results are stored, left unseen
     /// when Import was not on screen, and announced when the user was not looking at Import.
     private func scanEnded(_ outcome: MailFinder.ReadEnded) {
-        dock.clear()
+        dock?.clear()
         if !outcome.files, outcome.ending == .finished || outcome.readCount > 0 {
             setup.markRead(finder.emailAddresses, at: Date())
         }
@@ -365,13 +373,13 @@ final class MailImport {
         guard unseen, MailFinderPresentation.seesResults(importShowing: model?.isShowingImport ?? false,
                                                          windowActive: windowActive) else { return }
         kept.seen(finder: finder, added: added)
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [MailFinderPresentation.endNoticeKey])
+        clearDeliveredNotice()
     }
 
     /// The finder's counts, as Import's footer and tick bar read them.
     func progress(at now: Date) -> MailFinderPresentation.Progress {
         MailFinderPresentation.Progress(
-            state: MailFinderResultsView.state(finder.phase), total: finder.total, checked: finder.checked,
+            state: MailFinderPresentation.scanState(finder.phase), total: finder.total, checked: finder.checked,
             inferred: finder.inferred, planned: finder.readsPlanned, remainingSeries: finder.remainingSeries,
             skipped: finder.skipped, elapsed: finder.elapsed(at: now), modelAvailable: finder.modelAvailable,
             step: finder.step, accounts: finder.scanAccounts.count, skippedAccounts: finder.skippedAccounts.count,
@@ -380,7 +388,7 @@ final class MailImport {
     }
 
     /// The header's "found" (the main list) and "to check".
-    func counts(_ model: AppModel) -> (found: Int, toCheck: Int) {
+    func counts(_ model: any MailImportHost) -> (found: Int, toCheck: Int) {
         let library = library(model)
         let main = MailFinderPresentation.groups(finder.candidates, library: library, addedHere: Set(added.values)).main
         let toCheck = MailFinderPresentation.toCheck(main) {
@@ -390,13 +398,13 @@ final class MailImport {
     }
 
     /// The bottom bar's chip, or nil for its status line.
-    func chip(_ model: AppModel) -> MailFinderPresentation.Chip? {
+    func chip(_ model: any MailImportHost) -> MailFinderPresentation.Chip? {
         let scanning = finder.phase == .scanning
         guard scanning || unseen else { return nil }
         let counts = counts(model)
         let endingPhase = finder.lastReadEnding?.phase ?? finder.phase
         return MailFinderPresentation.chip(scanning ? progress(at: Date()) : nil,
-                                           ending: MailFinderResultsView.state(endingPhase), found: counts.found,
+                                           ending: MailFinderPresentation.scanState(endingPhase), found: counts.found,
                                            toCheck: counts.toCheck, unseen: unseen, files: finder.lastReadWasFiles)
     }
 
@@ -417,33 +425,20 @@ final class MailImport {
 
     /// Import is in the main window, and the window is on screen.
     private var importOnScreen: Bool {
-        guard let model, model.isShowingImport, model.storeRecovery == nil,
-              let window = NSApp.windows.first(where: { $0.identifier == MainWindowIdentityView.identifier }) else { return false }
-        return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        guard let model, model.isShowingImport, !model.hasImportStoreRecovery else { return false }
+        return isWindowVisible()
     }
 
     /// "Email read" ("Files read" after a read of files) when the user is not looking at Import, and only with notifications
     /// already allowed: this never asks for the permission. Clicking it opens Import.
     private func postEndNotice(ending: StoredImportResults.Ending, files: Bool, importOnScreen: Bool) {
-        let state = MailFinderResultsView.state(ending.phase)
+        let state = MailFinderPresentation.scanState(ending.phase)
         guard !finder.isDemo, let model else { return }
         let counts = counts(model)
         guard let notice = MailFinderPresentation.endNotice(ending: state, found: counts.found, toCheck: counts.toCheck,
                                                             files: files)
         else { return }
-        let appActive = NSApp.isActive
-        Task {
-            let allowed = NotificationScheduler.allowsNotifications(await NotificationScheduler.authorizationStatus())
-            guard MailFinderPresentation.endNoticeDue(ending: state, isDemo: false, importOnScreen: importOnScreen,
-                                                      appActive: appActive,
-                                                      notificationsAllowed: allowed) else { return }
-            let content = UNMutableNotificationContent()
-            content.title = notice.title
-            content.body = notice.body
-            content.userInfo = [MailFinderPresentation.endNoticeKey: true]
-            let request = UNNotificationRequest(identifier: MailFinderPresentation.endNoticeKey, content: content, trigger: nil)
-            try? await UNUserNotificationCenter.current().add(request)
-        }
+        postNotice(state, notice, importOnScreen)
     }
 
     /// The demo's done chip (`-finderDemo backgroundDone`).
@@ -455,7 +450,7 @@ final class MailImport {
     // MARK: Logos
 
     /// Every merchant website the scan has surfaced: suggestions on screen, then dismissed.
-    func logoRequests(_ model: AppModel, done: Set<String> = []) -> MailFinderPresentation.LogoRequests {
+    func logoRequests(_ model: any MailImportHost, done: Set<String> = []) -> MailFinderPresentation.LogoRequests {
         let library = library(model)
         let groups = MailFinderPresentation.groups(finder.candidates, library: library, addedHere: Set(added.values))
         return MailFinderPresentation.logoRequests(suggestions: groups.main + groups.inLibrary.map(\.candidate),
@@ -463,10 +458,10 @@ final class MailImport {
     }
 
     /// Asks for the logos not fetched, failed or in flight yet.
-    func fetchLogos(_ model: AppModel) {
+    func fetchLogos(_ model: any MailImportHost) {
         guard !finder.isDemo else { return }
         let requests = logoRequests(model, done: logos.done)
         guard !requests.isEmpty else { return }
-        logos.request(requests) { [model] domain in await model.fetchLogoData(domain: domain) }
+        logos.request(requests) { [model] domain in await model.fetchImportLogo(for: domain) }
     }
 }

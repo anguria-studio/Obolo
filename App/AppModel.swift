@@ -2394,3 +2394,27 @@ final class AppModel {
         Task { await refreshRates() }
     }
 }
+
+#if OBOLO_MAIL_PREVIEW
+extension AppModel: MailImportHost {
+    var importLibrary: [Subscription] { document.subscriptions }
+    var isImportLibraryLoaded: Bool { isLoaded }
+    var isImportFormPresented: Bool { isFormPresented }
+    var activeImportSheetID: UUID? { activeSheet?.id }
+    var hasImportStoreRecovery: Bool { storeRecovery != nil }
+
+    func presentImportAdd(prefill: SubscriptionFormPrefill) { presentAdd(prefill: prefill) }
+    func presentImportEdit(_ id: Subscription.ID) { presentEdit(id) }
+    func importSubscription(_ id: Subscription.ID) -> Subscription? { subscription(id) }
+
+    @discardableResult
+    func applyImportLogo(_ data: Data, dark: Data?, to id: Subscription.ID) -> Bool {
+        applyLogo(data, dark: dark, to: id)
+    }
+
+    func fetchImportLogo(for domain: String) async -> MailFinderLogoData? {
+        guard let fetched = await fetchLogoData(domain: domain) else { return nil }
+        return MailFinderLogoData(logo: fetched.logo, dark: fetched.dark)
+    }
+}
+#endif

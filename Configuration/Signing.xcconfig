@@ -1,0 +1,8 @@
+// Default signing for open-source contributors.
+// Copy Configuration/LocalSigning.xcconfig.example to Configuration/LocalSigning.xcconfig
+// (gitignored) to configure your Apple Development Team ID locally.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+#include? "LocalSigning.xcconfig"

@@ -6,6 +6,9 @@ options:
     iOS: "26.0"
     macOS: "15.0"
   createIntermediateGroups: true
+configFiles:
+  Debug: Configuration/Signing.xcconfig
+  Release: Configuration/Signing.xcconfig
 
 packages:
   OboloCore:
@@ -87,8 +90,6 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
-        CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: L2P2KC4C69
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         Debug:
@@ -162,8 +163,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone.uitests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: OboloiPhone
-        CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: L2P2KC4C69
 
 schemes:
   OboloiPhone:

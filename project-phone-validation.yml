@@ -6,6 +6,9 @@ options:
     iOS: "26.0"
     macOS: "15.0"
   createIntermediateGroups: true
+configFiles:
+  Debug: Configuration/Signing.xcconfig
+  Release: Configuration/Signing.xcconfig
 
 packages:
   OboloCore:
@@ -59,9 +62,6 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
-        CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_IDENTITY: Apple Development
-        DEVELOPMENT_TEAM: L2P2KC4C69
         CODE_SIGN_ENTITLEMENTS: Configuration/PhoneValidation.entitlements
 
   OboloPhoneValidationTests:

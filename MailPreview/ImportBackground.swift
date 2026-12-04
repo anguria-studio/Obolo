@@ -118,7 +118,7 @@ private struct ChipTicks: View {
 /// The app icon in the Dock with a thin progress bar while a scan reads. Cleared the moment
 /// the scan ends, is stopped or fails. Redrawn only when the whole percent changes.
 @MainActor
-final class ImportDockProgress {
+final class ImportDockProgress: ImportDockSink {
     private var view: DockProgressView?
     /// The percent drawn; -1 while the amount of work is unknown.
     private var drawn: Int?
@@ -126,7 +126,9 @@ final class ImportDockProgress {
     func show(_ fraction: Double?) {
         let step = fraction.map { Int(($0 * 100).rounded(.down)) } ?? -1
         guard step != drawn else { return }
-        let view = view ?? DockProgressView(frame: NSRect(x: 0, y: 0, width: 128, height: 128))
+        let size = NSApp.dockTile.size
+        let frame = NSRect(origin: .zero, size: size.width > 0 && size.height > 0 ? size : NSSize(width: 128, height: 128))
+        let view = view ?? DockProgressView(frame: frame)
         if self.view == nil {
             self.view = view
             NSApp.dockTile.contentView = view

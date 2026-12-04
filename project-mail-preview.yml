@@ -2,6 +2,9 @@ name: OboloMailPreview
 options:
   deploymentTarget:
     macOS: "26.0"
+configFiles:
+  Debug: Configuration/Signing.xcconfig
+  Release: Configuration/Signing.xcconfig
 packages:
   OboloCore:
     path: Core
@@ -52,9 +55,9 @@ targets:
         ENABLE_APP_SANDBOX: YES
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_ENTITLEMENTS: MailPreview/Preview.entitlements
-        CODE_SIGN_IDENTITY: "Apple Development"
+        # Manual signing uses the development certificate alone (no provisioning profile needed
+        # for the preview bundle ID); identity and team come from Configuration/Signing.xcconfig.
         CODE_SIGN_STYLE: Manual
-        DEVELOPMENT_TEAM: L2P2KC4C69
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS: YES
@@ -70,11 +73,14 @@ targets:
       - MailPreview/AppleReceipt.swift
       - MailPreview/MailFinder.swift
       - MailPreview/MailFinderPresentation.swift
+      - MailPreview/MailFinderResultsPresentation.swift
+      - MailPreview/MailFinderScanPresentation.swift
       - MailPreview/ImportResultsStore.swift
       - MailPreview/ImportFiles.swift
       - MailPreview/MailScanScope.swift
       - MailPreview/MailReader.swift
       - MailPreview/MailScan.swift
+      - MailPreview/MailScanCompletion.swift
       - MailPreview/MailScanReport.swift
       - MailPreview/EmailMIME.swift
       - MailPreview/IMAPTypes.swift
@@ -86,13 +92,28 @@ targets:
       - MailPreview/EmailAccountStore.swift
       - MailPreview/EmailDiscovery.swift
       - MailPreview/EmailSetup.swift
+      - MailPreview/MailImportHost.swift
+      - MailPreview/MailFinderLogos.swift
+      - MailPreview/MailImport.swift
       - path: MailPreview/MailEvidence.swift
         optional: true
       - path: MailPreview/MerchantResolver.swift
         optional: true
       - path: MailPreview/SubscriptionLedger.swift
         optional: true
+      - path: MailPreview/SubscriptionLedgerCadence.swift
+        optional: true
+      - path: MailPreview/SubscriptionLedgerClassification.swift
+        optional: true
       - path: MailPreview/MailExtraction.swift
+        optional: true
+      - path: MailPreview/MailExtractionModel.swift
+        optional: true
+      - path: MailPreview/MailExtractionRules.swift
+        optional: true
+      - path: MailPreview/MailExtractionOffers.swift
+        optional: true
+      - path: MailPreview/MailExtractionParsing.swift
         optional: true
       - path: MailPreview/MailTriage.swift
         optional: true
