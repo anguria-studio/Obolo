@@ -2588,6 +2588,52 @@ struct MailExtractionTests {
         let unpriced = try await MailExtraction.evidenceForSeriesSibling(in: unpricedSibling, date: ExtractionFixture.messageDate,
                                                                          messageID: "m-unpriced", template: unpricedTemplate)
         #expect(unpriced.count == 1 && unpriced[0].kind == .upcomingCharge && unpriced[0].amount == nil)
+
+        // Variable direct utility bill (3.5x seasonal swing on a single labelled total) settles without the LLM.
+        let utilityTemplate = MailEvidence(
+            messageID: "t4", date: ExtractionFixture.messageDate, channel: .direct,
+            merchant: MerchantResolver.identity(named: "GasCo", sender: "bollette@gasco.example"),
+            kind: .charge, amount: Decimal(string: "40.00"), currency: "EUR", statedCycle: .monthly,
+            subject: "Bolletta GasCo", sender: "GasCo <bollette@gasco.example>"
+        )
+        let winterBill = BillingMessage(
+            subject: "Bolletta GasCo Gennaio", sender: "GasCo <bollette@gasco.example>",
+            body: "Gentile cliente,\nTotale pagato: €140.00\nFornitura gas mensile.",
+            source: ""
+        )
+        let utility = try await MailExtraction.evidenceForSeriesSibling(in: winterBill, date: ExtractionFixture.messageDate,
+                                                                        messageID: "m-util", template: utilityTemplate)
+        #expect(utility.count == 1 && utility[0].amount == 140 && utility[0].currency == "EUR")
+
+        // Unpriced non-billing notice with stray lifecycle words ("expires", "member", "plan") settles as `.other`.
+        let otpNotice = document(
+            "Hi member, your verification link expires in 15 minutes. Plan your visit anytime.",
+            subject: "Verify your sign-in",
+            sender: "Museum <noreply@museum.example>"
+        )
+        guard case .other = MailExtraction.gate(otpNotice) else {
+            Issue.record("Unpriced verification link with stray lifecycle words should settle as other"); return
+        }
+
+        // One-off fast path: non-recurring receipt with cancellation policy and stale (>13m) monthly receipt settle with 0 model calls.
+        let oneOffOrder = BillingMessage(
+            subject: "Receipt #881", sender: "CraftStore <orders@craftstore.example>",
+            body: "Thank you for your order.\nTotal paid: €55.00\nYou may cancel or request a refund within 14 days.",
+            source: ""
+        )
+        let oneOffFound = try await MailExtraction.evidenceForOneOff(in: oneOffOrder, date: ExtractionFixture.messageDate,
+                                                                     messageID: "oo1", asOf: ExtractionFixture.messageDate)
+        #expect(oneOffFound.count == 1 && oneOffFound[0].kind == .charge && oneOffFound[0].amount == 55)
+
+        let staleDate = ExtractionFixture.messageDate.addingTimeInterval(-450 * 86_400)
+        let staleMonthly = BillingMessage(
+            subject: "Your monthly receipt", sender: "OldApp <billing@oldapp.example>",
+            body: "Total paid: €9.99 per month.",
+            source: ""
+        )
+        let staleFound = try await MailExtraction.evidenceForOneOff(in: staleMonthly, date: staleDate,
+                                                                    messageID: "oo2", asOf: ExtractionFixture.messageDate)
+        #expect(staleFound.count == 1 && staleFound[0].amount == 9.99)
         #expect(MailExtraction.stats.modelCalls == 0)
     }
 }

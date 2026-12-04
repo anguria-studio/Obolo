@@ -1234,6 +1234,30 @@ struct MailScanTests {
         // Message-level failure on "missing" was skipped cleanly without aborting the batch.
         #expect(scan.skipped == 1 && scan.failureReasons["missing"] != nil)
         #expect(batchCalls >= 1 && batchCalls <= 3)
+        #expect(scan.pendingBatchFetch == nil)
         #expect(scan.result.candidates.count == 1 && scan.result.candidates[0].merchant.name == "CloudHost")
+    }
+
+    @Test func oneOffClusterRoutesThroughExtractOneOffHook() async throws {
+        let box = Mailbox()
+        box.add("r0", from: "SubCo <billing@subco.test>", "Monthly receipt", monthsAgo: 0, daysAgo: 2,
+                ("SubCo", .charge, "9.99", .monthly))
+        box.add("r1", from: "SubCo <billing@subco.test>", "Monthly receipt", monthsAgo: 1, daysAgo: 2,
+                ("SubCo", .charge, "9.99", .monthly))
+        box.add("solo", from: "Bakery <shop@bakery.test>", "Receipt", monthsAgo: 1, daysAgo: 4,
+                ("Bakery", .charge, "12.00", nil))
+        box.pages = [[["r0", "r1", "solo"]]]
+
+        var source = box.source()
+        var oneOffIDs = [String]()
+        let baseExtract = source.extract
+        source.extractOneOff = { message, date, id, _ in
+            oneOffIDs.append(id)
+            return try await baseExtract(message, date, id)
+        }
+        let scan = MailScan(scopes: [MailScan.Scope(label: "Billing", logName: "billing")], asOf: Mailbox.now)
+        try await scan.run(using: source)
+        #expect(scan.phase == .finished)
+        #expect(oneOffIDs == ["solo"])
     }
 }

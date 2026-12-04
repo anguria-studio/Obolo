@@ -63,6 +63,8 @@ final class MailScan {
         var extract: @MainActor (_ message: BillingMessage, _ date: Date, _ id: String) async throws -> [MailEvidence]
         /// Optional fast-path extraction for completion-pass siblings whose series template is already known.
         var extractCompletion: (@MainActor (_ message: BillingMessage, _ date: Date, _ id: String, _ template: MailEvidence) async throws -> [MailEvidence])? = nil
+        /// Optional fast-path extraction for single-message `.oneOff` clusters from direct senders.
+        var extractOneOff: (@MainActor (_ message: BillingMessage, _ date: Date, _ id: String, _ asOf: Date) async throws -> [MailEvidence])? = nil
         var sourceURL: @MainActor (_ id: String) -> URL?
         /// True for a fetch error that loses one message, not the scan (a deleted message).
         /// Any other fetch error stops the scan so it can resume later. Extraction errors
@@ -272,7 +274,7 @@ final class MailScan {
     /// Messages fetched while an earlier one is being extracted.
     static let fetchAhead = 4
     /// Messages fetched together when the source supports batched fetches (IMAP).
-    static let batchFetchSize = 10
+    static let batchFetchSize = 20
     /// Concurrent header fetches, so network RTT does not stall throughput.
     static let headerConcurrency = 6
     /// Rebuilding the ledger is cheap but not free; while clusters settle it is published at most this often.
@@ -352,6 +354,13 @@ final class MailScan {
     var timings = Timings()
     var lastPublish: SuspendingClock.Instant?
     var published = false
+    /// Background batched prefetch kept alive across consecutive clusters so IMAP I/O overlaps
+    /// seamlessly with extraction instead of stalling between clusters.
+    struct PendingBatchFetch {
+        let ids: Set<String>
+        let task: Task<([String: Result<(BillingMessage, Date), Error>], Double), Error>
+    }
+    var pendingBatchFetch: PendingBatchFetch?
 
     /// Called on every step. `resultChanged` is true when `result` was rebuilt.
     var onUpdate: @MainActor (_ scan: MailScan, _ resultChanged: Bool) -> Void = { _, _ in }
@@ -599,22 +608,29 @@ final class MailScan {
     // MARK: Messages
 
     private func readMessages(_ source: Source) async throws {
-        while clusterIndex < clusters.count {
-            try await settle(clusters[clusterIndex], source)
-            clusterIndex += 1
-            pending = nil
-            rounds = 0
-            beyondSample = false
-            publish(force: false)
-        }
-        if dives == nil {
+        do {
+            while clusterIndex < clusters.count {
+                try await settle(clusters[clusterIndex], source)
+                clusterIndex += 1
+                pending = nil
+                rounds = 0
+                beyondSample = false
+                publish(force: false)
+            }
+            await cancelPendingBatchFetch()
+            if dives == nil {
+                publish(force: true)
+                planDives(source)
+            }
+            try await dive(source)
+            if completion == nil { planCompletion() }
+            try await complete(source)
+            await cancelPendingBatchFetch()
+            phase = .finished
             publish(force: true)
-            planDives(source)
+        } catch {
+            await cancelPendingBatchFetch()
+            throw error
         }
-        try await dive(source)
-        if completion == nil { planCompletion() }
-        try await complete(source)
-        phase = .finished
-        publish(force: true)
     }
 }

@@ -498,9 +498,17 @@ extension MailScan {
         }
     }
 
+    /// Cancels any cross-cluster background prefetch task cleanly before diving, finishing, or aborting.
+    func cancelPendingBatchFetch() async {
+        guard let pending = pendingBatchFetch else { return }
+        pendingBatchFetch = nil
+        pending.task.cancel()
+        _ = try? await pending.task.value
+    }
+
     /// Batched fetch path for IMAP: fetches up to `batchFetchSize` un-prefetched messages in
-    /// grouped IMAP round-trips while overlapping the next batch (or upcoming clusters' look-ahead)
-    /// with on-device extraction of the current batch.
+    /// grouped IMAP round-trips while keeping a single background prefetch task alive across
+    /// clusters so network I/O overlaps seamlessly with on-device extraction.
     private func readRoundBatched(
         _ queue: [String],
         _ source: Source,
@@ -508,8 +516,11 @@ extension MailScan {
         lookAhead: [String]
     ) async throws {
         let queueSet = Set(queue)
-        let needed = queue.filter { prefetched[$0] == nil }
-        let aheadIDs = lookAhead.filter { prefetched[$0] == nil && read[$0] == nil && failureReasons[$0] == nil && !queueSet.contains($0) }
+        let alreadyInFlight = pendingBatchFetch?.ids ?? []
+        let needed = queue.filter { prefetched[$0] == nil && !alreadyInFlight.contains($0) }
+        let aheadIDs = lookAhead.filter {
+            prefetched[$0] == nil && read[$0] == nil && failureReasons[$0] == nil && !queueSet.contains($0) && !alreadyInFlight.contains($0)
+        }
         var batches = [[String]]()
         var cursor = 0
         while cursor < needed.count {
@@ -528,24 +539,28 @@ extension MailScan {
             }
         }
         var nextBatchIndex = 0
-        var inFlight: Task<([String: Result<(BillingMessage, Date), Error>], Double), Error>?
         func startNextBatch() {
-            guard inFlight == nil, nextBatchIndex < batches.count else { return }
-            let ids = batches[nextBatchIndex]
+            guard pendingBatchFetch == nil, nextBatchIndex < batches.count else { return }
+            let ids = batches[nextBatchIndex].filter { prefetched[$0] == nil && read[$0] == nil && failureReasons[$0] == nil }
             nextBatchIndex += 1
+            guard !ids.isEmpty else {
+                startNextBatch()
+                return
+            }
             let requests = ids.map { ($0, readsAllPDFs($0)) }
-            inFlight = Task { @MainActor in
+            let task = Task { @MainActor in
                 let started = SuspendingClock.now
                 let map = try await fetchBatch(requests)
                 return (map, Self.seconds(started.duration(to: .now)))
             }
+            pendingBatchFetch = PendingBatchFetch(ids: Set(ids), task: task)
         }
-        func drainInFlight(forQueue: Bool) async throws -> [String: Error] {
-            guard let task = inFlight else { return [:] }
-            inFlight = nil
+        func drainPending() async throws -> [String: Error] {
+            guard let active = pendingBatchFetch else { return [:] }
+            pendingBatchFetch = nil
             let waited = SuspendingClock.now
-            let (map, seconds) = try await task.value
-            if forQueue { timings.waitingForMessagesSeconds += Self.seconds(waited.duration(to: .now)) }
+            let (map, seconds) = try await active.task.value
+            timings.waitingForMessagesSeconds += Self.seconds(waited.duration(to: .now))
             timings.messageRequestSeconds += seconds
             let perMessage = map.isEmpty ? 0 : seconds / Double(map.count)
             var messageErrors = [String: Error]()
@@ -567,51 +582,30 @@ extension MailScan {
         }
         startNextBatch()
         var batchErrors = [String: Error]()
-        do {
-            for id in queue {
-                try Task.checkCancellation()
-                while prefetched[id] == nil && batchErrors[id] == nil {
-                    guard inFlight != nil else { break }
-                    let errors = try await drainInFlight(forQueue: true)
-                    batchErrors.merge(errors) { _, new in new }
-                    startNextBatch()
-                }
-                // Keep the next batch running in the background while extracting this message.
+        for id in queue {
+            try Task.checkCancellation()
+            while prefetched[id] == nil && batchErrors[id] == nil {
+                if pendingBatchFetch == nil { startNextBatch() }
+                guard pendingBatchFetch != nil else { break }
+                let errors = try await drainPending()
+                batchErrors.merge(errors) { _, new in new }
                 startNextBatch()
-                if let error = batchErrors[id] {
-                    if !Task.isCancelled && !(error is CancellationError) && source.isMessageLevel(error) {
-                        failedReads += 1
-                        skip(id, error)
-                        continue
-                    }
-                    throw error
+            }
+            // Keep the next batch running in the background while extracting this message.
+            startNextBatch()
+            if let error = batchErrors[id] {
+                if !Task.isCancelled && !(error is CancellationError) && source.isMessageLevel(error) {
+                    failedReads += 1
+                    skip(id, error)
+                    continue
                 }
-                guard let fetched = prefetched[id] else { continue }
-                try await extract(id, fetched, source)
+                throw error
             }
-            // If a look-ahead batch finished or is still running, keep its results if done;
-            // otherwise cancel cleanly only on error (let completed prefetches persist across clusters).
-            if let task = inFlight {
-                inFlight = nil
-                if let (map, seconds) = try? await task.value {
-                    timings.messageRequestSeconds += seconds
-                    let perMessage = map.isEmpty ? 0 : seconds / Double(map.count)
-                    for (id, result) in map {
-                        if case .success(let pair) = result {
-                            prefetched[id] = Fetched(message: pair.0, date: pair.1)
-                            if perMessage > 0 { messageTimings[id, default: MessageTiming()].fetchSeconds = perMessage }
-                        }
-                    }
-                }
-                try Task.checkCancellation()
-            }
-        } catch {
-            if let task = inFlight {
-                task.cancel()
-                _ = try? await task.value
-            }
-            throw error
+            guard let fetched = prefetched[id] else { continue }
+            try await extract(id, fetched, source)
         }
+        // Leave any look-ahead batch running in `pendingBatchFetch` for the next cluster instead
+        // of blocking here. `readMessages` cancels it cleanly before diving, finishing, or aborting.
     }
 
     /// Extracts one fetched message and commits its evidence. Throws only on cancellation.
@@ -661,6 +655,11 @@ extension MailScan {
                 : clusterSiblingTemplate(for: id)
             if let template, let fastExtract = source.extractCompletion {
                 found = try await fastExtract(fetched.message, fetched.date, id, template)
+            } else if completion == nil,
+                      priorities.indices.contains(clusterIndex),
+                      priorities[clusterIndex] == .oneOff,
+                      let oneOffExtract = source.extractOneOff {
+                found = try await oneOffExtract(fetched.message, fetched.date, id, asOf)
             } else {
                 found = try await source.extract(fetched.message, fetched.date, id)
             }

@@ -10,8 +10,10 @@ struct EmailScanWindow: Sendable, Equatable {
     let end: Date
     /// Calendar months, newest first; the oldest starts at `start`.
     let months: [Range<Date>]
-    /// Three months each, newest first: the periods Gmail's narrowed searches run over.
+    /// Three months each, newest first.
     let quarters: [Range<Date>]
+    /// Six months each, newest first: the periods Gmail's narrowed searches run over.
+    let halfYears: [Range<Date>]
 
     init(now: Date, calendar: Calendar) {
         let today = calendar.startOfDay(for: now)
@@ -28,6 +30,9 @@ struct EmailScanWindow: Sendable, Equatable {
         self.months = months
         quarters = stride(from: 0, to: months.count, by: 3).map { index in
             months[min(index + 2, months.count - 1)].lowerBound..<months[index].upperBound
+        }
+        halfYears = stride(from: 0, to: months.count, by: 6).map { index in
+            months[min(index + 5, months.count - 1)].lowerBound..<months[index].upperBound
         }
     }
 }
@@ -56,9 +61,9 @@ struct EmailSearch: Sendable, Equatable {
         var searches = [EmailSearch]()
         for (index, account) in accounts.enumerated() {
             if account.narrowed, let folder = account.folders.first {
-                for quarter in window.quarters {
-                    searches.append(EmailSearch(period: quarter, account: index, folder: folder, kind: .gmailBilling))
-                    searches.append(EmailSearch(period: quarter, account: index, folder: folder, kind: .gmailEnrolment))
+                for span in window.halfYears {
+                    searches.append(EmailSearch(period: span, account: index, folder: folder, kind: .gmailBilling))
+                    searches.append(EmailSearch(period: span, account: index, folder: folder, kind: .gmailEnrolment))
                 }
             } else {
                 for month in window.months {
@@ -82,7 +87,11 @@ struct EmailSearch: Sendable, Equatable {
 /// terms. Dates are not part of them: SINCE and BEFORE bound every search.
 enum GmailNarrowing {
     static func queries(_ kind: EmailSearch.Kind) -> [String] {
-        let tail = "-in:sent -in:drafts"
+        let baseTail = "-in:sent -in:drafts"
+        // Exclude Promotions, Social and Forums on keyword/enrolment queries: marketing and social
+        // digests routinely match trial/subscription/welcome terms, while real bills and receipts
+        // land in Primary or Updates. Intermediary sender queries stay unfiltered as a safety net.
+        let filteredTail = "-in:sent -in:drafts -category:promotions -category:social -category:forums"
         func senders(_ channels: Set<MailEvidence.Channel>) -> [String] {
             MerchantResolver.intermediarySenders.filter { channels.contains($0.channel) }.map { "from:" + $0.sender }
         }
@@ -92,13 +101,14 @@ enum GmailNarrowing {
         case .folder:
             return []
         case .gmailBilling:
-            let groups = [Terms.payments, Terms.subscriptions, Terms.lifecycle, Terms.attachments] + Terms.receiptPhrases +
-                [senders([.googlePlay]), senders([.payPal]), senders([.appStore, .processor])]
-            return groups.filter { !$0.isEmpty }.map { "\(anyOf($0)) \(tail)" }
+            let keywordGroups = [Terms.payments, Terms.subscriptions, Terms.lifecycle, Terms.attachments] + Terms.receiptPhrases
+            let senderGroups = [senders([.googlePlay]), senders([.payPal]), senders([.appStore, .processor])]
+            return keywordGroups.filter { !$0.isEmpty }.map { "\(anyOf($0)) \(filteredTail)" } +
+                senderGroups.filter { !$0.isEmpty }.map { "\(anyOf($0)) \(baseTail)" }
         case .gmailEnrolment:
-            return [anyOf(Terms.contractDocuments) + " " + tail] +
-                Terms.cadences.map { "\(anyOf(Terms.welcomeSubjects)) \(anyOf($0)) \(tail)" } +
-                [anyOf(Terms.mandateSubjects) + " " + tail]
+            return [anyOf(Terms.contractDocuments) + " " + filteredTail] +
+                Terms.cadences.map { "\(anyOf(Terms.welcomeSubjects)) \(anyOf($0)) \(filteredTail)" } +
+                [anyOf(Terms.mandateSubjects) + " " + filteredTail]
         }
     }
 
@@ -368,6 +378,9 @@ final class EmailScanSource {
             },
             extractCompletion: { message, date, messageID, template in
                 try await MailExtraction.evidenceForSeriesSibling(in: message, date: date, messageID: messageID, template: template)
+            },
+            extractOneOff: { message, date, messageID, asOf in
+                try await MailExtraction.evidenceForOneOff(in: message, date: date, messageID: messageID, asOf: asOf)
             },
             // Email has no app link to open a message in.
             sourceURL: { _ in nil },

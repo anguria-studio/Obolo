@@ -218,13 +218,15 @@ struct IMAPReaderTests {
         let plan = try await Self.prepare([server])
         defer { Task { await plan.close() } }
         #expect(Set(plan.searches.map(\.folder.label)) == ["Tutti i messaggi"])
-        #expect(plan.searches.count == 18 && Set(plan.scopes.map(\.logName)) == ["gmailBilling", "gmailEnrolment"])
+        #expect(plan.searches.count == 10 && Set(plan.scopes.map(\.logName)) == ["gmailBilling", "gmailEnrolment"])
         #expect(plan.scopes.filter { $0.logName == "gmailEnrolment" }.allSatisfy { $0.readsAllPDFs })
         let billing = try await Self.listAll(plan, Self.index(plan, month: "2026-11", kind: .gmailBilling)).ids
         #expect(Set(billing) == ["o30@brambleport.example", "31.2026-11-09@quillwave.example"])
         let searches = server.commands.filter { $0.hasPrefix("UID SEARCH") }
         #expect(searches.allSatisfy { $0.contains("X-GM-RAW") && $0.contains("RETURN (ALL)") })
         #expect(searches.allSatisfy { $0.contains("-in:sent") })
+        #expect(searches.contains { $0.contains("-category:promotions") && $0.contains("-category:social") && $0.contains("-category:forums") })
+        #expect(searches.contains { $0.contains("from:") && !$0.contains("-category:promotions") })
     }
 
     @Test func gmailFallsBackToPlainListingWhenTheServerRefusesNarrowing() async throws {

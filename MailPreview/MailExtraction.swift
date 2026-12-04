@@ -306,6 +306,9 @@ enum MailExtraction {
     /// due-bill and insurance wording, folded, in the seven supported languages.
     static let lifecycleWording = #"\b(?:subscri\w*|abonn\w*|abbonam\w*|abbonat\w*|suscri\w*|assin\w*|lidmaatschap\w*|lid worden|mitglied\w*|member\w*|tessera|socio|soci[oa]s|adhesion|iscrizion\w*|iscritt\w*|renew\w*|rinnov\w*|renouvel\w*|verlanger\w*|renova\w*|verleng\w*|cancel\w*|annul\w*|disdett\w*|disdic\w*|disdir\w*|resili\w*|kundig\w*|storn\w*|opzeg\w*|opgezegd|trial|prova gratuita|periodo di prova|essai\w*|probe\w*|prueba\w*|proef\w*|teste gratis|periodo de teste|plan|plans|piano|piani|forfait|tarif\w*|abo|abos|contract\w*|contratt\w*|contrat\w*|vertrag\w*|contrato\w*|expir\w*|scad\w*|abgelaufen|ablauf\w*|caduc\w*|vence\w*|vencim\w*|verlop\w*|verval\w*|(?:payment|charge|billing|card|debit|renewal|transaction|transfer|autopay)\w* fail\w*|fail\w* (?:payment|charge|billing|debit|renewal|transaction|to (?:charge|collect|process|bill|debit))|declined|unsuccessful|non (?:e )?(?:stat[oa] )?riusc\w*|non (?:e )?andat[oa] a buon fine|rifiutat\w*|echou\w*|echec|refuse\w*|fehlgeschlagen|abgelehnt|rechazad\w*|fallid\w*|mislukt|geweigerd|recusad\w*|nao conseguimos|refund\w*|rimbors\w*|rembours\w*|erstatt\w*|gutschrift|reembols\w*|devoluci\w*|terugbetal\w*|estorn\w*|price change|new price|nuovo prezzo|nouveau (?:prix|tarif)|neuer preis|preis\w*anpassung|preiserhohung|nuevo precio|nieuwe prijs|prijswijziging|novo preco|reajuste|welcome|benvenut\w*|bienvenue|willkommen|bienvenid\w*|welkom|bem-vind\w*|mandat\w*|direct debit|sepa|lastschrift\w*|domicilia\w*|incasso|debito direto|prelevement\w*|addebito diretto|recurring|ricorrent\w*|recurrent\w*|wiederkehrend\w*|terugkerend\w*|recorrente|auto-?renew\w*|automatic(?:ally)? (?:renew\w*|charg\w*|debit\w*|bill\w*|pay\w*|deduct\w*)|rinnov\w* automatic\w*|addebit\w* automatic\w*|prelevement\w* automatique\w*|renouvellement\w* automatique\w*|automatisch\w* (?:verlanger\w*|abbuch\w*|abgebucht|einzug|eingezogen|verleng\w*|afgeschreven|incasso)|renovaci\w* automatic\w*|cargo automatic\w*|renovacao automatica|cobranca automatica|debito automatico|(?:payment|balance|total|bill|invoice|amount|premium|renewal) due|is due|due (?:date|on|by)|scadenza|da pagare|a payer|echeance|fallig\w*|zu zahlen|zahlbar|a pagar|te betalen|valor a pagar|(?:your |monthly |new |latest |current |utility |electricity |gas |water |phone |internet |energy )bills?|bill (?:is |has |for |due|ready|available|statement|period|summary|amount|total)|bolletta|bollette|abschlag\w*|canone|quota|cuota\w*|mensualite\w*|mensalidade|premium|premio|prime|polizz\w*|(?:insurance |health |car |home |life |travel |auto |your |new |active |motor |pet |rental )polic(?:y|ies)|polic(?:y|ies) (?:number|no|#|holder|renewal|schedule|document|premium|period|start|end|expir)|poliza\w*|police d'assurance|apolice|versicherung\w*|seguro|verzekering\w*|insurance|assicuraz\w*|assurance)\b"#
 
+    /// Payment failure, mandate, or price-change wording that matters even in an unpriced message.
+    static let unpricedCriticalWording = #"\b(?:(?:payment|charge|billing|card|debit|renewal|transaction|transfer|autopay)\w* fail\w*|fail\w* (?:payment|charge|billing|debit|renewal|transaction|to (?:charge|collect|process|bill|debit))|declined|unsuccessful|non (?:e )?(?:stat[oa] )?riusc\w*|non (?:e )?andat[oa] a buon fine|rifiutat\w*|echou\w*|echec|refuse\w*|fehlgeschlagen|abgelehnt|rechazad\w*|fallid\w*|mislukt|geweigerd|recusad\w*|nao conseguimos|price change|new price|nuovo prezzo|nouveau (?:prix|tarif)|neuer preis|preis\w*anpassung|preiserhohung|nuevo precio|nieuwe prijs|prijswijziging|novo preco|reajuste|mandat\w*|direct debit|sepa|lastschrift\w*|domicilia\w*|incasso|debito direto|prelevement\w*|addebito diretto)\b"#
+
     /// Mails whose reading does not depend on the model: money paid to the reader, editorial content,
     /// and an invoice notice that states its due date in the subject and its amount only in an attachment.
     static func deterministicNotice(_ document: Document) -> GateDecision? {
@@ -370,14 +373,25 @@ enum MailExtraction {
             }
         }
         if issuesBill(document) || statesSettledPurchase(document) || statesIssuedPolicy(document) || enrolsContract(document) || statesSignedContract(document) { return .model }
+        let priced = hasPricedAmount ||
+            document.lines.contains { line in rangedMoney(in: line, allowBare: false, keepUnits: true).contains { $0.money.hasMarker } }
+        let unsigned = statesPaid(document.subject + "\n" + document.text) && document.allOccurrences.contains { $0.money.hasDecimals }
+        // Unpriced notices with no subscription wording, no cycle, no status cue, and no payment failure /
+        // mandate / price-change wording settle as `.other` without invoking the LLM (avoiding stray words
+        // like "welcome", "plan", "member", or "expires" in newsletters and account notifications).
+        if !priced, !unsigned, !statesSettled(document), !renewalComesDue(document),
+           !announcesReadySubscription(document.subject), !statesDuePayment(text), !statesCompletedOwnPayment(document),
+           subjectStatus(document.subject) == nil,
+           ![.started, .upcomingCharge, .priceChange, .authorization, .paymentFailed].contains(subjectKind(document.subject)),
+           !statesSubscription(document), cycleCues(in: text).isEmpty, servicePeriodCues(in: document).isEmpty,
+           !text.matchesRegex(unpricedCriticalWording) {
+            let found = fallback(for: document)
+            if found.count == 1, found[0].kind == .other { return .other(found) }
+        }
         if text.matchesRegex(lifecycleWording) { return .model }
         if !cycleCues(in: text).isEmpty || !servicePeriodCues(in: document).isEmpty || statesDuePayment(text) { return .model }
-        let priced = document.allOccurrences.contains { $0.money.hasMarker } ||
-            document.lines.contains { line in rangedMoney(in: line, allowBare: false, keepUnits: true).contains { $0.money.hasMarker } }
         let found = fallback(for: document)
         guard found.count == 1, let only = found.first else { return .model }
-        // "Votre paiement a bien été effectué … 20,00": a paid amount without its sign is the model's to read.
-        let unsigned = statesPaid(document.subject + "\n" + document.text) && document.allOccurrences.contains { $0.money.hasDecimals }
         // An amountless completed payment is settled here; one with an unsigned amount is the model's to read.
         if !priced, !unsigned, only.kind == .charge, only.amount == nil, statesCompletedOwnPayment(document) { return .receipt(found) }
         if !priced { return only.kind == .other && !unsigned ? .other(found) : .model }
@@ -470,8 +484,9 @@ enum MailExtraction {
                 !(offerValues.contains(occ.money.value) && !isTotalLine(occ.label))
         }
         let totals = kept.filter { $0.money.hasMarker && $0.money.value > 0 && isTotalLine($0.label) && !isSecondaryLine($0.label) }
+        let unambiguousTotal = Set(totals.map(\.money.value)).count == 1
         var chosen: Occurrence?
-        if Set(totals.map(\.money.value)).count == 1 {
+        if unambiguousTotal {
             chosen = totals.first
         } else if let templateAmount = template.amount, templateAmount > 0,
                   let matchedTotal = totals.first(where: {
@@ -515,7 +530,11 @@ enum MailExtraction {
             }
             if (kind == .charge || kind == .upcomingCharge), let templateAmount = template.amount, templateAmount > 0 {
                 let ratio = NSDecimalNumber(decimal: chosen.money.value / templateAmount).doubleValue
-                if ratio < 0.5 || ratio > 2.0 {
+                // Direct recurring utility/usage bills with a single unambiguous labelled total can
+                // legitimately fluctuate seasonally (e.g. winter vs summer energy); keep the tighter
+                // 0.5x–2.0x guard for processors or non-total fallback amounts.
+                let bounds: ClosedRange<Double> = (channel == .direct && unambiguousTotal) ? 0.15...6.0 : 0.5...2.0
+                if !bounds.contains(ratio) {
                     return try await extract(document).evidence
                 }
             }
@@ -554,6 +573,63 @@ enum MailExtraction {
                                  statedCycle: cycle, nextChargeDate: future,
                                  subscriptionReference: contractReference(in: document.lines),
                                  excerpt: excerpt([document.subject]), subject: document.subject, sender: document.sender)]
+        }
+        return try await extract(document).evidence
+    }
+
+    /// Fast extraction for a `.oneOff` cluster (a single email from a direct sender that wrote
+    /// nothing else in the scan window). `SubscriptionLedger` can only turn a one-email direct
+    /// sender into a candidate if the email carries recurring/subscription/contract/future-charge
+    /// terms (and past 13 months, only yearly/multi-year terms, contracts, or a future date).
+    /// Emails without those signals settle deterministically without invoking the LLM.
+    static func evidenceForOneOff(in message: BillingMessage, date: Date, messageID: String,
+                                  asOf: Date) async throws -> [MailEvidence] {
+        try Task.checkCancellation()
+        let channel = MerchantResolver.channel(forSender: message.sender)
+        if channel != .direct {
+            return try await evidence(in: message, date: date, messageID: messageID)
+        }
+        let document = Document(message, date: date, messageID: messageID, channel: channel)
+        if let decided = deterministicNotice(document) {
+            switch decided {
+            case .other(let found):
+                count(.noModelOther)
+                return found
+            case .receipt(let found):
+                count(.noModelReceipt)
+                return found
+            case .model:
+                break
+            }
+        }
+        if let structured = structuredSubscriptionReceipt(document) {
+            count(.noModelReceipt)
+            return structured
+        }
+        let cues = cycleCues(in: billingText(document)).union(servicePeriodCues(in: document))
+        let hasRecurringSignal = statesSubscription(document) || !cues.isEmpty || renewalComesDue(document) ||
+            statesIssuedPolicy(document) || enrolsContract(document) || statesSignedContract(document) ||
+            announcesReadySubscription(document.subject) || statedChargeDate(in: document) != nil ||
+            statedFutureDebit(in: document) != nil ||
+            [.started, .upcomingCharge, .priceChange, .authorization].contains(subjectKind(document.subject))
+        if !hasRecurringSignal {
+            let found = fallback(for: document)
+            let isOther = found.allSatisfy { $0.kind == .other }
+            count(isOther ? .noModelOther : .noModelReceipt)
+            return found
+        }
+        if asOf.timeIntervalSince(date) > 396 * 86_400 {
+            let hasLongTermSignal = cues.contains(.yearly) || cues.contains(.everyTwoYears) ||
+                statesIssuedPolicy(document) || enrolsContract(document) || statesSignedContract(document) ||
+                (statedChargeDate(in: document).map { $0 > asOf } ?? false) ||
+                (statedFutureDebit(in: document).map { $0 > asOf } ?? false) ||
+                (statedExpiry(in: document).map { $0 > asOf } ?? false)
+            if !hasLongTermSignal {
+                let found = fallback(for: document)
+                let isOther = found.allSatisfy { $0.kind == .other }
+                count(isOther ? .noModelOther : .noModelReceipt)
+                return found
+            }
         }
         return try await extract(document).evidence
     }
