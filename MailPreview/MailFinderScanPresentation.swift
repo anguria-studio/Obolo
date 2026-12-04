@@ -111,12 +111,11 @@ extension MailFinderPresentation {
     /// Every real merchant website the scan has surfaced so far, once, in list order, leaving
     /// out `done` (fetched, failed or in flight). A domain both suggested and dismissed is a
     /// suggestion's. An unnamed merchant behind an intermediary has no website of its own.
-    /// `source`: the source row's provider logo (`sourceLogoDomain`), asked for ahead of all.
+    /// The source row's provider logo is not here: it is the account's (`accountLogoRequests`).
     static func logoRequests(suggestions: [SubscriptionCandidate], dismissed: [DismissedMerchant],
-                             done: Set<String> = [], source: String? = nil) -> LogoRequests {
+                             done: Set<String> = []) -> LogoRequests {
         var seen = done
         var requests = LogoRequests()
-        if let source, seen.insert(source).inserted { requests.first.append(source) }
         for domain in suggestions.compactMap({ logoDomain($0.merchant) }) where seen.insert(domain).inserted {
             requests.first.append(domain)
         }
@@ -203,36 +202,46 @@ extension MailFinderPresentation {
         return (title, lines)
     }
 
-    /// The footer's two lines. `main`: while a scan reads, that it keeps going; after it,
-    /// what was read and how long it took ("141 emails and 2 files read in 18 min").
-    /// `details`, only when there are some: messages that could not be read ("3 not read")
-    /// and accounts left out (only in results kept from the reader before email). They go on
-    /// a line of their own: beside the buttons there is no room for both on one.
-    static func footerLines(_ progress: Progress) -> (main: String, details: [String]) {
-        if progress.state == .scanning, let reading = progress.filesReading { return (filesReading(reading), []) }
-        var details: [String] = []
-        if progress.skipped > 0 { details.append("\(progress.skipped) not read") }
-        if progress.skippedAccounts > 0 {
-            details.append(progress.skippedAccounts == 1 ? "1 account skipped" : "\(progress.skippedAccounts) accounts skipped")
-        }
+    /// Characters the footer has beside "Add files…" and "Done" before it would be cut.
+    static let footerBudget = 48
+
+    /// The footer, one line of short facts joined with " · ". While a scan reads, that it
+    /// keeps going (or which file it is on). After it, what was read and how long it took:
+    /// "141 emails · 2 files · 18 min", then "3 not read" when some could not be read.
+    static func footer(_ progress: Progress) -> String {
+        let notRead = progress.skipped > 0 ? "\(progress.skipped) not read" : nil
         if progress.state == .scanning {
             // Leaving Import never stops the scan; quitting the app does.
-            return ("Keeps reading until you quit Obolo", details)
+            let sentence = progress.filesReading.map(filesReading) ?? "Keeps reading until you quit Obolo"
+            return notRead.map { fitted([sentence, $0], droppable: 1) } ?? sentence
         }
         let files = progress.files > 0 ? self.files(progress.files) : nil
-        let took = progress.elapsed > 0 ? " in \(duration(progress.elapsed))" : ""
-        guard progress.mail else { return (files.map { "\($0) read\(took)" } ?? "No files read", []) }
-        guard progress.checked > 0 else {
-            return (files.map { "\($0) read\(took)" } ?? "No emails read", details)
+        let duration = progress.elapsed > 0 ? self.duration(progress.elapsed) : nil
+        var facts: [String]
+        if !progress.mail {
+            guard let files else { return "No files read" }
+            facts = [files]
+        } else if progress.checked > 0 {
+            facts = [emails(progress.checked)] + (files.map { [$0] } ?? [])
+        } else if let files {
+            facts = [files]
+        } else {
+            return (["No emails read"] + (notRead.map { [$0] } ?? [])).joined(separator: " · ")
         }
-        let read = files.map { "\(emails(progress.checked)) and \($0) read" } ?? "\(emails(progress.checked)) read"
-        return ("\(read) in \(duration(progress.elapsed))", details)
+        let durationIndex = duration.map { _ in facts.count }
+        if let duration { facts.append(duration) }
+        if progress.mail, let notRead { facts.append(notRead) }
+        return fitted(facts, droppable: durationIndex)
     }
 
-    /// The footer as one string, its parts joined with " · ".
-    static func footer(_ progress: Progress) -> String {
-        let lines = footerLines(progress)
-        return ([lines.main] + lines.details).joined(separator: " · ")
+    /// `parts` joined with " · ", leaving out the part at `droppable` when the whole line
+    /// would be longer than `budget`.
+    static func fitted(_ parts: [String], droppable: Int?, budget: Int = footerBudget) -> String {
+        let line = parts.joined(separator: " · ")
+        guard line.count > budget, let droppable, parts.indices.contains(droppable) else { return line }
+        var kept = parts
+        kept.remove(at: droppable)
+        return kept.joined(separator: " · ")
     }
 
     /// Under the empty list of a scan that listed nothing at all.
@@ -253,23 +262,6 @@ extension MailFinderPresentation {
     /// "Reading 2 of 5 files": the file being read now, while chosen files are read.
     static func filesReading(_ reading: FilesReading) -> String {
         reading.total == 1 ? "Reading 1 file" : "Reading \(min(reading.done + 1, reading.total)) of \(reading.total) files"
-    }
-
-    /// The footer of results read back from disk ends with the day their scan ended, so old
-    /// results say how old they are: "… · read 2 Dec". The day is the Mac's own, not GMT.
-    static func footer(_ progress: Progress, storedEnd: Date?, now: Date, locale: Locale = .current,
-                       timeZone: TimeZone = .current) -> String {
-        let lines = footerLines(progress, storedEnd: storedEnd, now: now, locale: locale, timeZone: timeZone)
-        return ([lines.main] + lines.details).joined(separator: " · ")
-    }
-
-    /// The footer's two lines, the day the results were read ("read 2 Dec") last among the details.
-    static func footerLines(_ progress: Progress, storedEnd: Date?, now: Date, locale: Locale = .current,
-                            timeZone: TimeZone = .current) -> (main: String, details: [String]) {
-        var lines = footerLines(progress)
-        guard let storedEnd, progress.state != .scanning else { return lines }
-        lines.details.append("read " + readDay(storedEnd, now: now, locale: locale, timeZone: timeZone))
-        return lines
     }
 
     /// "2 Dec" within the year of `now`, else "2 Dec 2025", in `timeZone`.

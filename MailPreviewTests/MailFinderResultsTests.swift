@@ -121,6 +121,94 @@ import Testing
         #expect(lines.allSatisfy { $0.sourceURL == nil })
     }
 
+    // MARK: Source pills
+
+    static func saved(_ address: String, _ provider: EmailProvider.ID?, host: String = "imap.example.com") -> SavedEmailAccount {
+        SavedEmailAccount(address: address, providerID: provider, host: host, port: 993, userName: address,
+                          added: T.now, lastRead: nil)
+    }
+
+    @Test func gmailLinkFindsTheMessageByItsMessageID() throws {
+        let plain = try #require(P.gmailMessageURL(account: "you@gmail.com", messageID: "abc123@mail.example"))
+        #expect(plain.absoluteString == "https://mail.google.com/mail/u/you@gmail.com/#search/rfc822msgid%3Aabc123%40mail.example")
+        let odd = try #require(P.gmailMessageURL(account: "you@gmail.com", messageID: "<a+b/c=d%e@mail.example>"))
+        #expect(odd.absoluteString == "https://mail.google.com/mail/u/you@gmail.com/#search/rfc822msgid%3Aa%2Bb%2Fc%3Dd%25e%40mail.example")
+        // The address is one path component.
+        let tagged = try #require(P.gmailMessageURL(account: "pat/x@example.com", messageID: "<id@mail.example>"))
+        #expect(tagged.absoluteString == "https://mail.google.com/mail/u/pat%2Fx@example.com/#search/rfc822msgid%3Aid%40mail.example")
+        #expect(tagged.host() == "mail.google.com")
+        #expect(P.gmailMessageURL(account: "you@gmail.com", messageID: "<>") == nil)
+    }
+
+    @Test func noMessageIDMeansNoPill() {
+        #expect(P.hasMessageID("abc123@mail.example"))
+        #expect(!P.hasMessageID("nomsgid-0f3a"))
+        #expect(!P.hasMessageID("local-1-2-3"))
+        #expect(!P.hasMessageID(""))
+        let line = P.mailLines([Self.mail(T.date(2026, 11, 1), id: "nomsgid-0f3a")], now: T.now, locale: T.locale,
+                               gmailAccount: "you@gmail.com")
+        #expect(line.first?.link == nil)
+    }
+
+    @Test func oneGmailAccountOpensMessagesInGmail() throws {
+        let gmail = Self.saved("you@gmail.com", .gmail)
+        #expect(P.certainGmailAccount(addresses: ["you@gmail.com"], saved: [gmail]) == "you@gmail.com")
+        // Unsaved, recognised by its domain; a Google-hosted domain by its saved provider or host.
+        #expect(P.certainGmailAccount(addresses: ["you@gmail.com"], saved: []) == "you@gmail.com")
+        #expect(P.certainGmailAccount(addresses: ["pat@example.com"], saved: [Self.saved("pat@example.com", .googleWorkspace)])
+                == "pat@example.com")
+        #expect(P.certainGmailAccount(addresses: ["pat@example.com"],
+                                      saved: [Self.saved("pat@example.com", nil, host: "imap.gmail.com")]) == "pat@example.com")
+        let line = try #require(P.mailLines([Self.mail(T.date(2026, 11, 1), id: "<abc@mail.example>")], now: T.now,
+                                            locale: T.locale, gmailAccount: "you@gmail.com").first)
+        #expect(line.link == .gmail(try #require(URL(string: "https://mail.google.com/mail/u/you@gmail.com/#search/rfc822msgid%3Aabc%40mail.example"))))
+        #expect(line.linkTitle == "View")
+    }
+
+    @Test func otherwiseViewShowsWhatObolokept() throws {
+        let gmail = Self.saved("you@gmail.com", .gmail)
+        // Two accounts, another provider, an unknown server, a removed account's placeholder.
+        #expect(P.certainGmailAccount(addresses: ["you@gmail.com", "pat@example.com"], saved: [gmail]) == nil)
+        #expect(P.certainGmailAccount(addresses: ["you@icloud.com"], saved: [Self.saved("you@icloud.com", .icloud)]) == nil)
+        #expect(P.certainGmailAccount(addresses: ["pat@example.com"], saved: [Self.saved("pat@example.com", nil)]) == nil)
+        #expect(P.certainGmailAccount(addresses: [EmailSetupPresentation.forgottenAccount], saved: [gmail]) == nil)
+        #expect(P.certainGmailAccount(addresses: [], saved: [gmail]) == nil)
+        let line = try #require(P.mailLines([Self.mail(T.date(2026, 11, 1), id: "abc@mail.example")], now: T.now,
+                                            locale: T.locale, gmailAccount: nil).first)
+        #expect(line.link == .kept)
+        #expect(line.linkTitle == "View")
+        #expect(line.sourceURL == nil)
+    }
+
+    @Test func filesKeepOpen() throws {
+        let url = URL(fileURLWithPath: "/tmp/fernhill-july.pdf")
+        var file = MailEvidence(messageID: "file:f", date: T.date(2026, 7, 1), channel: .direct, merchant: T.merchant,
+                                kind: .charge, file: FileSource(name: "fernhill-july.pdf"))
+        file.sourceURL = url
+        let line = try #require(P.mailLines([file], now: T.now, locale: T.locale, gmailAccount: "you@gmail.com").first)
+        #expect(line.link == .file(url))
+        #expect(line.linkTitle == "Open")
+    }
+
+    @Test func keptPopoverSaysWhatWasRead() throws {
+        let evidence = MailEvidence(messageID: "r1@mail.example", date: T.date(2026, 10, 29), channel: .direct,
+                                    merchant: T.merchant, product: "Max", kind: .charge, amount: 18, currency: "EUR",
+                                    statedCycle: .monthly, nextChargeDate: T.date(2026, 11, 29),
+                                    excerpt: "Your plan renews monthly.", subject: "Your Tidewave Music receipt",
+                                    sender: "billing@tidewave.example")
+        let line = try #require(P.mailLines([evidence], now: T.now, locale: T.locale).first)
+        let kept = P.keptMessage(line)
+        #expect(kept.subject == "Your Tidewave Music receipt")
+        #expect(kept.sender == "billing@tidewave.example")
+        #expect(kept.date == "29 Oct 2026")
+        #expect(kept.facts == "Monthly · Next charge 29 Nov 2026 · Max")
+        #expect(kept.excerpt == "“Your plan renews monthly.”")
+        let bare = P.keptMessage(try #require(P.mailLines([Self.mail(T.date(2026, 11, 1), id: "b@mail.example", amount: nil)],
+                                                          now: T.now, locale: T.locale).first))
+        #expect(bare.facts == nil)
+        #expect(bare.excerpt == nil)
+    }
+
     // MARK: Show more
 
     @Test func showMoreCountsWhatIsHidden() {
@@ -206,12 +294,12 @@ import Testing
     @Test func theFooterSaysHowManyMessagesWereNotRead() {
         #expect(P.footer(.init(state: .scanning, skipped: 2)) == "Keeps reading until you quit Obolo · 2 not read")
         #expect(P.footer(.init(state: .scanning, skipped: 1, skippedAccounts: 1))
-            == "Keeps reading until you quit Obolo · 1 not read · 1 account skipped")
+            == "Keeps reading until you quit Obolo · 1 not read")
         // No "matched" count: only what could not be read follows.
         #expect(P.footer(.init(state: .finished, checked: 141, inferred: 23, skipped: 3, elapsed: 742, skippedAccounts: 2))
-            == "141 emails read in 12 min · 3 not read · 2 accounts skipped")
+            == "141 emails · 12 min · 3 not read")
         #expect(P.footer(.init(state: .incomplete, skipped: 4)) == "No emails read · 4 not read")
         // None skipped: nothing added.
-        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742)) == "141 emails read in 12 min")
+        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742)) == "141 emails · 12 min")
     }
 }

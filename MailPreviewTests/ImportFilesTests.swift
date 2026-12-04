@@ -581,12 +581,12 @@ import Testing
 
     @Test func footerCountsFilesWithMessages() {
         let mail = P.Progress(state: .finished, checked: 141, inferred: 3, elapsed: 720, files: 2)
-        #expect(P.footer(mail) == "141 emails and 2 files read in 12 min")
-        #expect(P.footer(P.Progress(state: .finished, checked: 1, elapsed: 30, files: 1)) == "1 email and 1 file read in 30 s")
-        #expect(P.footer(P.Progress(state: .finished, files: 2, mail: false)) == "2 files read")
-        #expect(P.footer(P.Progress(state: .finished, elapsed: 75, files: 2, mail: false)) == "2 files read in 1 min")
+        #expect(P.footer(mail) == "141 emails · 2 files · 12 min")
+        #expect(P.footer(P.Progress(state: .finished, checked: 1, elapsed: 30, files: 1)) == "1 email · 1 file · 30 s")
+        #expect(P.footer(P.Progress(state: .finished, files: 2, mail: false)) == "2 files")
+        #expect(P.footer(P.Progress(state: .finished, elapsed: 75, files: 2, mail: false)) == "2 files · 1 min")
         #expect(P.footer(P.Progress(state: .finished, files: 0, mail: false)) == "No files read")
-        #expect(P.footer(P.Progress(state: .finished, checked: 141, elapsed: 720)) == "141 emails read in 12 min")
+        #expect(P.footer(P.Progress(state: .finished, checked: 141, elapsed: 720)) == "141 emails · 12 min")
         let reading = P.Progress(state: .scanning, files: 0, mail: false, filesReading: .init(done: 1, total: 5))
         #expect(P.footer(reading) == "Reading 2 of 5 files")
         #expect(P.footer(P.Progress(state: .scanning, filesReading: .init(done: 0, total: 1))) == "Reading 1 file")

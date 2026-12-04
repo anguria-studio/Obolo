@@ -100,7 +100,14 @@ struct FinderPillStyle: ButtonStyle {
     }
 }
 
-/// "Open ↗": opens a file chosen this session in its default app. (Emails have no link.)
+extension EnvironmentValues {
+    /// The Gmail account that holds every email in the results
+    /// (`MailFinderPresentation.certainGmailAccount`): VIEW ↗ opens a message there.
+    @Entry var finderGmailAccount: String? = nil
+}
+
+/// "Open ↗" on a file chosen this session, in its default app; "View ↗" on an email in
+/// Gmail, in the default browser.
 struct ViewMailLink: View {
     let url: URL
     let subject: String

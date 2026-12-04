@@ -191,9 +191,9 @@ struct DataPane: View {
 
             ForEach(accounts) { account in
                 PrefRow(account.address, EmailSetupPresentation.settingsAccountDescription(account)) {
-                    Button("Remove…", role: .destructive) { removingAccount = account }
+                    Button(EmailSetupPresentation.removeButton, role: .destructive) { removingAccount = account }
                         .prefButton(destructive: true)
-                        .accessibilityLabel("Remove \(account.address)…")
+                        .accessibilityLabel(EmailSetupPresentation.removeLabel(account))
                 }
             }
 

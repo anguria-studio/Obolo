@@ -30,8 +30,14 @@ struct MailFinderResultsView: View {
     let unavailableReason: String?
     /// The logo fetched for a suggestion, if any.
     let logo: (MerchantIdentity) -> (logo: NSImage, dark: NSImage?)?
-    /// The provider logo of the one email account read, once fetched; nil shows the envelope.
+    /// What the source row's tile shows (`MailFinderPresentation.sourceTile`).
+    var sourceTile: MailFinderPresentation.SourceTile = .envelope
+    /// The provider logo of the one email account read, for `.logo`.
     var sourceLogo: (logo: NSImage, dark: NSImage?)? = nil
+    /// The day the results on screen were read, when they were read back from disk.
+    var storedEnd: Date? = nil
+    /// The Gmail account VIEW ↗ opens emails in; nil: VIEW ↗ shows what Obolo kept.
+    var gmailAccount: String? = nil
     /// A stored row's category.
     var category: (Subscription) -> OboloCore.Category? = { _ in nil }
     let actions: MailFinderActions
@@ -106,6 +112,7 @@ struct MailFinderResultsView: View {
             }
             .scrollIndicators(.automatic)
         }
+        .environment(\.finderGmailAccount, gmailAccount)
     }
 
     // MARK: Header
@@ -114,7 +121,7 @@ struct MailFinderResultsView: View {
     /// and the status, then, while reading, the time so far just left of Stop.
     private func header(found: Int, toCheck: Int, added: Int) -> some View {
         HStack(spacing: 12) {
-            sourceTile
+            sourceTileView
             VStack(alignment: .leading, spacing: 0) {
                 sourceTitle
                     .font(DSFonts.font(DSFonts.sansRegular, size: 14))
@@ -138,19 +145,22 @@ struct MailFinderResultsView: View {
     }
 
     @ViewBuilder
-    private var sourceTile: some View {
-        if let sourceLogo {
+    private var sourceTileView: some View {
+        switch sourceTile {
+        case .logo:
             CandidateTile(name: "Email", logo: sourceLogo, size: 34)
-        } else if finder.hasMail {
+        case .envelope:
             MailSourceTile(size: 34, cornerRadius: 8, glyph: 17)
-        } else {
+        case .files:
             FileSourceTile(size: 34, cornerRadius: 8, glyph: 17)
         }
     }
 
     private var sourceTitle: some View {
         let source = MailFinderPresentation.sourceTitle(addresses: finder.scanAccounts.map(\.account.name),
-                                                        files: finder.filesRead, mail: finder.hasMail)
+                                                        files: finder.filesRead, mail: finder.hasMail,
+                                                        skippedAccounts: finder.skippedAccounts.count,
+                                                        storedEnd: state == .scanning ? nil : storedEnd)
         return Group {
             if source.detail.isEmpty {
                 Text(source.name)

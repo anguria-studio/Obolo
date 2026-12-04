@@ -29,6 +29,8 @@ final class MailImport {
     @ObservationIgnored private var pending: MailFinderPresentation.PendingAdd?
     /// Logos fetched for suggestions before anything is added.
     let logos = MailFinderLogos()
+    /// The email accounts' provider logos, kept on this Mac with the saved accounts.
+    let accountLogos = AccountLogos()
     /// Rows "added" in a demo: kept here, never in the library.
     private(set) var demoAdded: [Subscription] = []
 
@@ -100,7 +102,9 @@ final class MailImport {
         guard let form = setup.form, let account = EmailSetupPresentation.account(form) else { return }
         setup.formError = nil
         beginScan([account], onReady: { [weak self] in
-            self?.setup.signedIn(form, account: account, now: Date())
+            guard let self else { return }
+            setup.signedIn(form, account: account, now: Date())
+            accountLogos.sync(keeping: MailFinderPresentation.keptLogoDomains(setup.accounts))
         }, onFailure: { [weak self] failure in
             guard let self, setup.form != nil else { return }
             showsStart = true
@@ -130,9 +134,11 @@ final class MailImport {
         setup.closeForm()
     }
 
-    /// Settings › Data's Remove…: the Keychain item, and the address in memory and kept results.
+    /// Remove… in Settings › Data and on Start: the Keychain item, its provider's logo when
+    /// no other saved account uses it, and the address in memory and kept results.
     func removeAccount(_ account: SavedEmailAccount) {
         setup.remove(account)
+        accountLogos.sync(keeping: MailFinderPresentation.keptLogoDomains(setup.accounts))
         finder.forgetAccount(address: account.address, placeholder: EmailSetupPresentation.forgottenAccount)
         kept.forget(accountName: account.address, placeholder: EmailSetupPresentation.forgottenAccount)
     }
@@ -297,10 +303,13 @@ final class MailImport {
     /// At launch: reads the results kept from the last scan, so Import opens on them, and
     /// starts following the scan for the bottom bar, the Dock and the notification. `store`
     /// is nil in a demo, which never reads or writes it.
+    /// `logoStore` keeps the accounts' provider logos; nil in a demo, which fetches none.
     func begin(model: any MailImportHost, store: ImportResultsStore?, reportsDirectory: URL?,
-               accounts: (any EmailAccountStore)? = nil, resolver: (any EmailDNSResolver)? = nil) {
+               accounts: (any EmailAccountStore)? = nil, resolver: (any EmailDNSResolver)? = nil,
+               logoStore: AccountLogoStore? = nil) {
         self.model = model
         if let accounts, let resolver { setup.replace(store: accounts, resolver: resolver) }
+        accountLogos.load(logoStore)
         kept = ImportKeptResults(store: store, reportsDirectory: reportsDirectory)
         kept.storedAccountName = { [weak setup] name in
             EmailSetupPresentation.storedAccountName(name, saved: setup?.isSaved(name) ?? false)
@@ -430,13 +439,12 @@ final class MailImport {
 
     // MARK: Logos
 
-    /// The source row's provider logo first, then every merchant website the scan has
-    /// surfaced: suggestions on screen, then dismissed.
+    /// Every merchant website the scan has surfaced: suggestions on screen, then dismissed.
     func logoRequests(_ model: any MailImportHost, done: Set<String> = []) -> MailFinderPresentation.LogoRequests {
         let library = library(model)
         let groups = MailFinderPresentation.groups(finder.candidates, library: library, addedHere: Set(added.values))
         return MailFinderPresentation.logoRequests(suggestions: groups.main + groups.inLibrary.map(\.candidate),
-                                                   dismissed: finder.dismissed, done: done, source: sourceLogoDomain)
+                                                   dismissed: finder.dismissed, done: done)
     }
 
     /// The providers of the accounts the results read, in order: the one saved with the
@@ -449,9 +457,23 @@ final class MailImport {
         }
     }
 
-    /// The provider's own public domain whose logo the source row shows, or nil for the envelope.
+    /// The provider's own public domain whose logo the source row shows (from `accountLogos`),
+    /// or nil for the envelope.
     var sourceLogoDomain: String? {
         MailFinderPresentation.sourceLogoDomain(providers: sourceProviders, files: finder.filesRead, mail: finder.hasMail)
+    }
+
+    /// The Gmail account VIEW ↗ opens emails in, when it certainly holds them all. Never in a
+    /// demo, whose messages are invented.
+    var gmailAccount: String? {
+        guard !finder.isDemo else { return nil }
+        return MailFinderPresentation.certainGmailAccount(addresses: finder.scanAccounts.map(\.account.name),
+                                                          saved: setup.accounts)
+    }
+
+    /// The source row's tile: the provider's logo once held, else the envelope or the document.
+    var sourceTile: MailFinderPresentation.SourceTile {
+        MailFinderPresentation.sourceTile(logoDomain: sourceLogoDomain, held: accountLogos.held, mail: finder.hasMail)
     }
 
     /// Asks for the logos not fetched, failed or in flight yet.
@@ -460,5 +482,22 @@ final class MailImport {
         let requests = logoRequests(model, done: logos.done)
         guard !requests.isEmpty else { return }
         logos.request(requests) { [model] domain in await model.fetchImportLogo(for: domain) }
+    }
+
+    /// The account logos still to fetch: the saved accounts' providers, then the source row's.
+    /// `done`: what to leave out (held, or asked for since launch).
+    func accountLogoRequests(done: Set<String>) -> [String] {
+        MailFinderPresentation.accountLogoRequests(saved: setup.accounts, source: sourceLogoDomain, done: done,
+                                                   isDemo: finder.isDemo)
+    }
+
+    /// Asks once for each account logo not on this Mac yet; a found one is kept on disk
+    /// while a saved account uses its provider.
+    func fetchAccountLogos(_ model: any MailImportHost) {
+        let requests = accountLogoRequests(done: accountLogos.done)
+        guard !requests.isEmpty else { return }
+        accountLogos.request(requests, keep: { [weak self] in
+            MailFinderPresentation.keptLogoDomains(self?.setup.accounts ?? [])
+        }) { [model] domain in await model.fetchImportLogo(for: domain) }
     }
 }

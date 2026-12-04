@@ -95,6 +95,7 @@ targets:
       - MailPreview/EmailSetup.swift
       - MailPreview/MailImportHost.swift
       - MailPreview/MailFinderLogos.swift
+      - MailPreview/AccountLogos.swift
       - MailPreview/MailImport.swift
       - MailPreview/PriceCardPresentation.swift
       - path: MailPreview/MailEvidence.swift

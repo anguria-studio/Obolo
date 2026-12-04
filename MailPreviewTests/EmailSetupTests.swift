@@ -339,8 +339,28 @@ import Testing
         #expect(P.settingsAccountDescription(other) == "imap.example.com · password in Keychain. Removing it deletes the password from this Mac.")
         #expect(P.settingsAccountDescription(gmx) == "GMX · password in Keychain. Removing it deletes the password from this Mac.")
         #expect(P.removeTitle(gmail) == "Remove you@gmail.com?")
-        #expect(P.removeMessage(gmail).hasSuffix("Revoke the password at Google too."))
-        #expect(!P.removeMessage(other).contains("Revoke"))
+        #expect(P.removeButton == "Remove…")
+        #expect(P.removeLabel(gmail) == "Remove you@gmail.com…")
+        #expect(P.removeMessage(gmail) == P.removeMessage(EmailProvider.gmail))
+        #expect(P.removeMessage(other) == "Obolo deletes its saved password from Keychain.")
+    }
+
+    @Test func removeMessageFollowsTheProvider() {
+        let first = "Obolo deletes its saved password from Keychain."
+        #expect(P.removeMessage(EmailProvider.gmail)
+                == first + " To stop it working entirely, revoke the app password in your Google account.")
+        #expect(P.removeMessage(EmailProvider.googleWorkspace)
+                == first + " To stop it working entirely, revoke the app password in your Google account.")
+        #expect(P.removeMessage(EmailProvider.icloud)
+                == first + " To stop it working entirely, revoke the app-specific password in your Apple Account.")
+        #expect(P.removeMessage(EmailProvider.fastmail)
+                == first + " To stop it working entirely, revoke the app password in your Fastmail account.")
+        #expect(P.removeMessage(EmailProvider.yahoo)
+                == first + " To stop it working entirely, revoke the app password in your Yahoo account.")
+        // Nothing to revoke: a mailbox password, or a server the user typed.
+        #expect(P.removeMessage(EmailProvider.gmxNet) == first)
+        #expect(P.removeMessage(EmailProvider.libero) == first)
+        #expect(P.removeMessage(nil as EmailProvider?) == first)
     }
 
     @Test func keptResultsKeepAnAddressOnlyWhileItsAccountIsSaved() {

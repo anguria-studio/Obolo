@@ -354,13 +354,11 @@ import Testing
         #expect(P.footer(.init(state: .scanning)) == "Keeps reading until you quit Obolo")
         #expect(P.footer(.init(state: .scanning, modelAvailable: false)) == "Keeps reading until you quit Obolo")
         #expect(P.footer(.init(state: .scanning, skipped: 2)) == "Keeps reading until you quit Obolo · 2 not read")
-        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742)) == "141 emails read in 12 min")
-        #expect(P.footer(.init(state: .stopped, checked: 1, inferred: 3, elapsed: 40)) == "1 email read in 40 s")
+        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742)) == "141 emails · 12 min")
+        #expect(P.footer(.init(state: .stopped, checked: 1, inferred: 3, elapsed: 40)) == "1 email · 40 s")
         #expect(P.footer(.init(state: .incomplete)) == "No emails read")
-        // An account whose folders Mail could not list is said, whatever the state.
-        #expect(P.footer(.init(state: .scanning, skippedAccounts: 1)) == "Keeps reading until you quit Obolo · 1 account skipped")
-        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742, accounts: 2, skippedAccounts: 2))
-                == "141 emails read in 12 min · 2 accounts skipped")
+        // An account whose folders Mail could not list is said on the source row, not here.
+        #expect(P.footer(.init(state: .scanning, skippedAccounts: 1)) == "Keeps reading until you quit Obolo")
         #expect(P.mailSourceDescription == "Every email account you add, all received mail of the last 2 years, read-only over IMAP: Obolo can’t send, delete, move or mark anything as read.")
         #expect(P.clock(247) == "4:07")
         #expect(P.clock(0) == "0:00")

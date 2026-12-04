@@ -95,6 +95,8 @@ struct EmailStartCard: View {
     typealias P = EmailSetupPresentation
     let mailImport: MailImport
     @FocusState private var fieldFocused: Bool
+    /// The saved account whose Remove… asks for confirmation.
+    @State private var removing: SavedEmailAccount?
 
     private var setup: EmailSetup { mailImport.setup }
     private var finder: MailFinder { mailImport.finder }
@@ -114,11 +116,23 @@ struct EmailStartCard: View {
             }
             addRow(hasAccounts: !accounts.isEmpty)
         }
+        // As Settings › Data asks; the results on screen stay.
+        .confirmationDialog(
+            removing.map(P.removeTitle) ?? "",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            titleVisibility: .visible,
+            presenting: removing
+        ) { account in
+            Button("Remove", role: .destructive) { mailImport.removeAccount(account) }
+            Button("Cancel", role: .cancel) {}
+        } message: { account in
+            Text(P.removeMessage(account))
+        }
     }
 
     private func savedRow(_ account: SavedEmailAccount, showsScan: Bool) -> some View {
         HStack(spacing: 14) {
-            EmailMarkTile(mark: P.mark(account.provider))
+            accountTile(account)
             VStack(alignment: .leading, spacing: 3) {
                 Text(account.address)
                     .font(DSFonts.font(DSFonts.sansRegular, size: 14))
@@ -133,10 +147,30 @@ struct EmailStartCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
+            Button(P.removeButton) { removing = account }
+                .buttonStyle(QuietRemoveButtonStyle())
+                .dsFocusRing(Capsule())
+                .padding(.trailing, -6)
+                .disabled(finder.phase == .connecting)
+                .accessibilityLabel(P.removeLabel(account))
+                .accessibilityIdentifier("import.emailRemove")
             if showsScan { scanButton("Scan", label: "Scan \(account.address)") }
         }
         .frame(minHeight: 64)
         .padding(.vertical, 12)
+    }
+
+    /// The provider's logo kept with the account, else its letter.
+    @ViewBuilder
+    private func accountTile(_ account: SavedEmailAccount) -> some View {
+        switch MailFinderPresentation.accountTile(account.providerID, held: mailImport.accountLogos.held) {
+        case .logo(let domain):
+            CandidateTile(name: account.provider?.name ?? account.address,
+                          logo: mailImport.accountLogos.images(for: domain), size: 36)
+                .accessibilityHidden(true)
+        case .mark(let mark):
+            EmailMarkTile(mark: mark)
+        }
     }
 
     private func scanAllRow(_ accounts: [SavedEmailAccount]) -> some View {
@@ -519,5 +553,31 @@ struct EmailAccountFooter: View {
         .padding(.leading, 22)
         .padding(.trailing, 12)
         .frame(height: DS.Size.bottomBar)
+    }
+}
+
+/// A quiet text button for removing: `inkMuted` with no border, `danger` on a `bg300`
+/// capsule while the pointer is over it.
+struct QuietRemoveButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label(configuration: configuration)
+    }
+
+    private struct Label: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovering = false
+
+        var body: some View {
+            let lit = isEnabled && (isHovering || configuration.isPressed)
+            configuration.label
+                .font(DSFonts.font(DSFonts.sansRegular, size: 14))
+                .foregroundStyle(!isEnabled ? DS.Palette.inkDisabled : lit ? DS.Palette.danger : DS.Palette.inkMuted)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Capsule().fill(lit ? DS.Palette.bg300 : .clear))
+                .contentShape(Capsule())
+                .onHover { isHovering = $0 }
+        }
     }
 }

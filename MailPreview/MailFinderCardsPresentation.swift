@@ -191,6 +191,9 @@ extension MailFinderPresentation {
         }
     }
 
+    /// Every domain a provider logo can come from: the known table's, and nothing else.
+    nonisolated static let providerLogoDomains = Set(EmailProvider.ID.allCases.map(logoDomain))
+
     /// The provider of a scanned account: the one saved with it (found by its domain or by
     /// DNS when it was set up), else the one its address's domain names in the known table.
     /// Nil for any other domain.
@@ -208,11 +211,76 @@ extension MailFinderPresentation {
     }
 
     /// The source row's title: the address for one email account and no files, else what
-    /// `source` says ("Email · 2 accounts and 2 files").
-    static func sourceTitle(addresses: [String], files: Int, mail: Bool) -> (name: String, detail: String) {
+    /// `source` says ("Email · 2 accounts and 2 files"). Accounts left out follow the account
+    /// count ("· 3 accounts · 1 skipped · 2 files"), and results read back from disk end with
+    /// the day they were read ("· read 2 Dec"); for one account these alone make the detail.
+    static func sourceTitle(addresses: [String], files: Int, mail: Bool, skippedAccounts: Int = 0,
+                            storedEnd: Date? = nil, now: Date = Date(), locale: Locale = .current,
+                            timeZone: TimeZone = .current) -> (name: String, detail: String) {
+        let read = storedEnd.map { "read " + readDay($0, now: now, locale: locale, timeZone: timeZone) }
         if mail, files == 0, addresses.count == 1, EmailProviders.isValidAddress(addresses[0]) {
-            return (addresses[0], "")
+            let skipped = skippedAccounts == 1 ? "1 account skipped" : "\(skippedAccounts) accounts skipped"
+            let parts = (skippedAccounts > 0 ? [skipped] : []) + (read.map { [$0] } ?? [])
+            return (addresses[0], parts.isEmpty ? "" : "· " + parts.joined(separator: " · "))
         }
-        return source(accounts: addresses.count, files: files, mail: mail)
+        var source = source(accounts: addresses.count, files: files, mail: mail)
+        if mail, skippedAccounts > 0 {
+            // "and 2 files" after "1 skipped" would read as files skipped.
+            source.detail = sourceDetail(accounts: addresses.count) + " · \(skippedAccounts) skipped"
+                + (files > 0 ? " · " + self.files(files) : "")
+        }
+        if let read { source.detail += " · " + read }
+        return source
+    }
+
+    // MARK: - Account logos
+
+    /// The logo a saved account shows: its provider's own public domain; nil for a server
+    /// the user typed or Obolo looked up, which keeps its letter tile and asks for nothing.
+    static func accountLogoDomain(_ provider: EmailProvider.ID?) -> String? {
+        provider.map(logoDomain)
+    }
+
+    /// The provider logos kept on this Mac: one per provider of the saved accounts. A logo
+    /// no saved account uses is deleted from disk.
+    static func keptLogoDomains(_ accounts: [SavedEmailAccount]) -> Set<String> {
+        Set(accounts.compactMap { accountLogoDomain($0.providerID) })
+    }
+
+    /// The provider logos to fetch: the saved accounts' providers, oldest first, then the
+    /// source row's (`sourceLogoDomain`, for an account read without being saved), once each,
+    /// leaving out `done` (held, or asked for since launch). Only domains of the known table;
+    /// nothing at all in a demo.
+    static func accountLogoRequests(saved: [SavedEmailAccount], source: String?, done: Set<String>,
+                                    isDemo: Bool) -> [String] {
+        guard !isDemo else { return [] }
+        var seen = done
+        return (saved.compactMap { accountLogoDomain($0.providerID) } + (source.map { [$0] } ?? []))
+            .filter { providerLogoDomains.contains($0) && seen.insert($0).inserted }
+    }
+
+    /// A saved account's tile on Start: its provider's logo once held, else the letter.
+    enum AccountTile: Equatable, Sendable {
+        case logo(domain: String)
+        case mark(String)
+    }
+
+    static func accountTile(_ provider: EmailProvider.ID?, held: Set<String>) -> AccountTile {
+        if let domain = accountLogoDomain(provider), held.contains(domain) { return .logo(domain: domain) }
+        return .mark(EmailSetupPresentation.mark(provider.map(EmailProvider.with)))
+    }
+
+    /// The source row's tile while reading and after: the provider's logo (one email account,
+    /// no files, a known provider, its logo held), else the envelope, or the document for
+    /// files read on their own.
+    enum SourceTile: Equatable, Sendable {
+        case logo(domain: String)
+        case envelope
+        case files
+    }
+
+    static func sourceTile(logoDomain: String?, held: Set<String>, mail: Bool) -> SourceTile {
+        if let logoDomain, held.contains(logoDomain) { return .logo(domain: logoDomain) }
+        return mail ? .envelope : .files
     }
 }

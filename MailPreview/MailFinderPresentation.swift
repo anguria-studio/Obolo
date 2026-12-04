@@ -306,14 +306,102 @@ enum MailFinderPresentation {
         /// Introductory price, next charge, access until, how it was found.
         let details: [String]
         let excerpt: String
-        /// Mail's message, or for a file chosen this session the file itself.
-        let sourceURL: URL?
-        /// "Open" for a file (its default app). An email has no link.
-        var linkTitle = "View"
+        /// What the row's pill opens; nil: no pill.
+        let link: SourceLink?
+        /// The sender and the full day, for the popover of what Obolo kept.
+        var sender = ""
+        var fullDate = ""
+        var isFile = false
+
+        /// The pill: "Open" for a file (its default app), "View" for an email.
+        var linkTitle: String { isFile ? "Open" : "View" }
+        /// The file chosen this session, or the message in Gmail.
+        var sourceURL: URL? {
+            switch link {
+            case .file(let url), .gmail(let url): url
+            case .kept, nil: nil
+            }
+        }
     }
 
-    /// The evidence, newest first.
-    static func mailLines(_ evidence: [MailEvidence], now: Date, locale: Locale = .current) -> [MailLine] {
+    /// How a source row's pill opens its source.
+    enum SourceLink: Equatable, Sendable {
+        /// OPEN ↗: a file chosen this session, in its default app.
+        case file(URL)
+        /// VIEW ↗: the message in Gmail, in the default browser.
+        case gmail(URL)
+        /// VIEW ↗: a popover with what Obolo kept of the message.
+        case kept
+    }
+
+    /// Whether a scan id is the message's own Message-ID. Without one, IMAP gives a digest
+    /// ("nomsgid-…", `IMAPEnvelope.scanID`) and Apple Mail a local id ("local-…"); a file's
+    /// id starts "file:".
+    static func hasMessageID(_ id: String) -> Bool {
+        !id.isEmpty && !["nomsgid-", "local-", "file:"].contains { id.hasPrefix($0) }
+    }
+
+    /// The pill of one source: a file chosen this session opens; an email with a Message-ID
+    /// opens in Gmail when `gmailAccount` (`certainGmailAccount`) holds it, else shows what
+    /// Obolo kept; anything else has none.
+    static func sourceLink(_ item: MailEvidence, gmailAccount: String?) -> SourceLink? {
+        if item.file != nil { return item.sourceURL.map(SourceLink.file) }
+        guard hasMessageID(item.messageID) else { return nil }
+        if let gmailAccount, let url = gmailMessageURL(account: gmailAccount, messageID: item.messageID) {
+            return .gmail(url)
+        }
+        return .kept
+    }
+
+    /// The one Gmail account that certainly holds every email in the results: exactly one
+    /// email account was read, it is Gmail (Google Workspace too) by its saved provider, the
+    /// known table, or its saved IMAP host, and its address is known (not the placeholder of
+    /// a removed account). Nil otherwise: which account holds a message is not kept.
+    static func certainGmailAccount(addresses: [String], saved: [SavedEmailAccount]) -> String? {
+        guard addresses.count == 1, let address = addresses.first,
+              address != EmailSetupPresentation.forgottenAccount, EmailProviders.isValidAddress(address) else { return nil }
+        let account = saved.first { $0.id == SavedEmailAccount.id(for: address) }
+        let provider = sourceProvider(address: address, saved: account?.providerID)
+        let google = provider == .gmail || provider == .googleWorkspace
+            || account?.host.lowercased() == EmailProvider.gmail.host
+        return google ? address : nil
+    }
+
+    /// The message in Gmail's web app, in `account`, found by its Message-ID:
+    /// "https://mail.google.com/mail/u/you@gmail.com/#search/rfc822msgid%3Aabc%40mail.example".
+    /// Angle brackets are stripped; everything but unreserved characters is percent-encoded.
+    static func gmailMessageURL(account: String, messageID: String) -> URL? {
+        var id = messageID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id.hasPrefix("<") { id.removeFirst() }
+        if id.hasSuffix(">") { id.removeLast() }
+        var pathAllowed = CharacterSet.urlPathAllowed
+        pathAllowed.remove(charactersIn: "/?#%")
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        guard !id.isEmpty, let user = account.addingPercentEncoding(withAllowedCharacters: pathAllowed),
+              let search = id.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
+        return URL(string: "https://mail.google.com/mail/u/\(user)/#search/rfc822msgid%3A\(search)")
+    }
+
+    /// The popover of what Obolo kept of an email.
+    struct KeptMessage: Equatable, Sendable {
+        let subject: String
+        let sender: String
+        let date: String
+        /// "Monthly · Next charge 29 Nov 2026 · Pro"; nil with none.
+        let facts: String?
+        /// The excerpt in quotes; nil with none.
+        let excerpt: String?
+    }
+
+    static func keptMessage(_ line: MailLine) -> KeptMessage {
+        KeptMessage(subject: line.subject, sender: line.sender, date: line.fullDate,
+                    facts: line.details.isEmpty ? nil : line.details.joined(separator: " · "),
+                    excerpt: line.excerpt.isEmpty ? nil : "“\(line.excerpt)”")
+    }
+
+    /// The evidence, newest first. `gmailAccount`: see `sourceLink`.
+    static func mailLines(_ evidence: [MailEvidence], now: Date, locale: Locale = .current,
+                          gmailAccount: String? = nil) -> [MailLine] {
         evidence.sorted { $0.date > $1.date }.map { item in
             var details: [String] = []
             if item.isIntroductoryAmount { details.append("Introductory price") }
@@ -329,9 +417,8 @@ enum MailFinderPresentation {
                             notable: [.priceChange, .paymentFailed, .refund].contains(item.kind),
                             subject: file.map(fileTitle) ?? (item.subject.isEmpty ? "(no subject)" : item.subject), amount: amount,
                             inferred: item.certainty == .inferred, details: details, excerpt: item.excerpt,
-                            // Email has no app link to open a message in: only a file opens.
-                            sourceURL: file == nil ? nil : item.sourceURL,
-                            linkTitle: file == nil ? "View" : "Open")
+                            link: sourceLink(item, gmailAccount: gmailAccount), sender: item.sender,
+                            fullDate: day(item.date, locale: locale), isFile: file != nil)
         }
     }
 

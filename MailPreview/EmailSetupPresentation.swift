@@ -435,9 +435,25 @@ enum EmailSetupPresentation {
 
     static func removeTitle(_ account: SavedEmailAccount) -> String { "Remove \(account.address)?" }
 
-    static func removeMessage(_ account: SavedEmailAccount) -> String {
-        let base = "Obolo deletes the password from the Keychain and forgets this account on this Mac."
-        guard let provider = account.provider, provider.revoke != nil else { return base }
-        return base + " Revoke the password at \(provider.company) too."
+    /// Remove… on a saved account's row, and what VoiceOver reads for it.
+    static let removeButton = "Remove…"
+    static func removeLabel(_ account: SavedEmailAccount) -> String { "Remove \(account.address)…" }
+
+    /// Remove…'s message, the same in Settings › Data and on Import's Start.
+    static func removeMessage(_ account: SavedEmailAccount) -> String { removeMessage(account.provider) }
+
+    /// "Obolo deletes its saved password from Keychain. To stop it working entirely, revoke the
+    /// app password in your Google account." Only the first sentence for a provider whose
+    /// pages say nothing about revoking, and for a server the user typed.
+    static func removeMessage(_ provider: EmailProvider?) -> String {
+        let base = "Obolo deletes its saved password from Keychain."
+        guard let provider, provider.revoke != nil else { return base }
+        let kind = provider.usesAppPassword ? provider.fieldLabel.lowercased() : "password"
+        return base + " To stop it working entirely, revoke the \(kind) in your \(revokePlace(provider))."
+    }
+
+    /// Where the provider's passwords are revoked: "Google account", "Apple Account" for iCloud (Apple’s own name for it).
+    static func revokePlace(_ provider: EmailProvider) -> String {
+        provider.company == "Apple" ? "Apple Account" : "\(provider.company) account"
     }
 }

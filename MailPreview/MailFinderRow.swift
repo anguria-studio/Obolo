@@ -3,7 +3,7 @@ import SwiftUI
 import OboloCore
 
 /// One row of a results card: a 60pt accordion row (chevron, 32pt icon, name, a mono meta
-/// line, the price and a 96pt action column) that opens on its evidence. The found rows,
+/// line, the price and a 64pt action column) that opens on its evidence. The found rows,
 /// "Already added" and "Not subscriptions" all use it, so they look and open alike.
 struct FinderCardRow<Action: View, Details: View>: View {
     let name: String
@@ -73,8 +73,10 @@ struct FinderCardRow<Action: View, Details: View>: View {
                 .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
                 .accessibilityHint(isOpen ? "Hides the \(sources)" : "Shows the \(sources) behind this row")
 
+                // The same width on every row and card, so the prices line up in one column,
+                // 10pt before it.
                 action()
-                    .frame(width: 96, alignment: .trailing)
+                    .frame(width: 64, alignment: .trailing)
                     .padding(.trailing, 14)
             }
             .finderRowHover()
@@ -167,7 +169,7 @@ struct AlreadyAddedRow: View {
             hue: category?.tint, price: MailFinderPresentation.price(candidate), isOpen: isOpen,
             sources: MailFinderPresentation.sourceNoun(candidate.evidence), onToggle: onToggle
         ) {
-            OpenExistingButton(existing: match.matches, title: "Open", onOpen: onOpenExisting)
+            OpenExistingButton(existing: match.matches, title: "Open", inActionColumn: true, onOpen: onOpenExisting)
                 .disabled(unavailableReason != nil)
                 .help(unavailableReason ?? "Opens it in Obolo")
         } details: {
@@ -273,10 +275,10 @@ struct FinderRowDetails<Trailing: View>: View {
     @ViewBuilder let trailing: () -> Trailing
 
     @State private var showsAll = false
-    @State private var openMail: String?
+    @Environment(\.finderGmailAccount) private var gmailAccount
 
     var body: some View {
-        let mails = MailFinderPresentation.mailLines(evidence, now: now)
+        let mails = MailFinderPresentation.mailLines(evidence, now: now, gmailAccount: gmailAccount)
         let shown = showsAll ? mails : Array(mails.prefix(MailFinderPresentation.mailsShown))
         VStack(alignment: .leading, spacing: 0) {
             Text(basis)
@@ -317,9 +319,7 @@ struct FinderRowDetails<Trailing: View>: View {
             VStack(spacing: 0) {
                 FinderDivider()
                 ForEach(shown) { mail in
-                    MailFinderMailRow(mail: mail, isOpen: openMail == mail.id) {
-                        openMail = openMail == mail.id ? nil : mail.id
-                    }
+                    MailFinderMailRow(mail: mail)
                     FinderDivider()
                 }
             }
@@ -350,12 +350,19 @@ struct FinderRowDetails<Trailing: View>: View {
 struct OpenExistingButton: View {
     let existing: [Subscription]
     var title = "Open existing…"
+    /// In a row's 64pt action column: 12pt at the sides so "Open" fits, and no menu arrow,
+    /// so the pill is the same width with one match or several.
+    var inActionColumn = false
     let onOpen: (Subscription) -> Void
+
+    private var style: DSSecondaryButtonStyle {
+        DSSecondaryButtonStyle(height: 28, sidePadding: inActionColumn ? 12 : nil)
+    }
 
     var body: some View {
         if existing.count == 1, let match = existing.first {
             Button(title) { onOpen(match) }
-                .buttonStyle(DSSecondaryButtonStyle(height: 28))
+                .buttonStyle(style)
                 .dsFocusRing(Capsule())
                 .accessibilityLabel("\(title.hasSuffix("…") ? String(title.dropLast()) : title) \(match.name)")
         } else if existing.count > 1 {
@@ -365,61 +372,53 @@ struct OpenExistingButton: View {
                 }
             }
             .menuStyle(.button)
-            .buttonStyle(DSSecondaryButtonStyle(height: 28))
+            .menuIndicator(inActionColumn ? .hidden : .automatic)
+            .buttonStyle(style)
             .fixedSize()
         }
     }
 }
 
-/// One email behind a suggestion. Clicking it shows what was read from it and the excerpt.
+/// One email or file behind a suggestion, on one 48pt row: date, kind, subject, amount, and
+/// its pill (`MailFinderPresentation.SourceLink`): OPEN ↗ for a file, VIEW ↗ for an email,
+/// which opens it in Gmail or shows what Obolo kept. No pill without a Message-ID.
 struct MailFinderMailRow: View {
     let mail: MailFinderPresentation.MailLine
-    let isOpen: Bool
-    let onToggle: () -> Void
+    @State private var showsKept = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                Button(action: onToggle) { summary }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
-                    .dsFocusRing(Rectangle())
-                    .accessibilityLabel([mail.date, mail.kind, mail.subject, mail.amount, mail.inferred ? "matched, not opened" : nil]
-                        .compactMap { $0 }.joined(separator: ", "))
-                    .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
-                    .accessibilityHint(mail.linkTitle == "Open" ? "Shows what was read from this file" : "Shows what was read from this email")
-                if let url = mail.sourceURL {
-                    ViewMailLink(url: url, subject: mail.subject, title: mail.linkTitle)
-                }
-            }
-            .frame(minHeight: 36)
-            .finderRowHover()
-
-            if isOpen {
-                VStack(alignment: .leading, spacing: 4) {
-                    if !mail.details.isEmpty {
-                        Text(mail.details.joined(separator: " · "))
-                            .dsStyle(.labelSmall)
-                            .foregroundStyle(DS.Palette.inkMuted)
-                    }
-                    Text(mail.subject)
-                        .font(DSFonts.font(DSFonts.sansRegular, size: 13))
-                        .foregroundStyle(DS.Palette.ink)
-                    if !mail.excerpt.isEmpty {
-                        Text("“\(mail.excerpt)”")
-                            .dsStyle(.bodySmall)
-                            .foregroundStyle(DS.Palette.inkMuted)
+        HStack(spacing: 12) {
+            summary
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel([mail.date, mail.kind, mail.subject, mail.amount, mail.inferred ? "matched, not opened" : nil]
+                    .compactMap { $0 }.joined(separator: ", "))
+            switch mail.link {
+            case .file(let url), .gmail(let url):
+                ViewMailLink(url: url, subject: mail.subject, title: mail.linkTitle)
+            case .kept:
+                Button { showsKept.toggle() } label: {
+                    HStack(spacing: 3) {
+                        Text(mail.linkTitle)
+                        Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .semibold))
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.leading, 96)
+                .buttonStyle(FinderPillStyle())
+                .dsFocusRing(Capsule())
+                .help(mail.subject)
+                .accessibilityLabel("\(mail.linkTitle) email: \(mail.subject)")
+                .accessibilityHint("Shows what Obolo kept of this email")
+                .popover(isPresented: $showsKept, arrowEdge: .bottom) {
+                    KeptMessageView(message: MailFinderPresentation.keptMessage(mail))
+                }
+            case nil:
+                EmptyView()
             }
         }
-        .padding(.vertical, 6)
+        .frame(height: 48)
+        .finderRowHover()
     }
 
-    /// Date, kind, subject and amount: the part of the row that opens it.
+    /// Date, kind, subject and amount.
     private var summary: some View {
         HStack(spacing: 12) {
             HStack(spacing: 4) {
@@ -454,9 +453,42 @@ struct MailFinderMailRow: View {
     }
 }
 
+/// VIEW ↗'s popover for an email Obolo cannot open: the subject, sender and day, then what
+/// was read from it and the excerpt.
+struct KeptMessageView: View {
+    let message: MailFinderPresentation.KeptMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message.subject)
+                .font(DSFonts.font(DSFonts.sansMedium, size: 13))
+                .foregroundStyle(DS.Palette.ink)
+            Text([message.sender, message.date].filter { !$0.isEmpty }.joined(separator: " · "))
+                .dsStyle(.labelSmall)
+                .foregroundStyle(DS.Palette.inkMuted)
+            if let facts = message.facts {
+                Text(facts)
+                    .dsStyle(.labelSmall)
+                    .foregroundStyle(DS.Palette.inkMuted)
+                    .padding(.top, 4)
+            }
+            if let excerpt = message.excerpt {
+                Text(excerpt)
+                    .dsStyle(.bodySmall)
+                    .foregroundStyle(DS.Palette.inkMuted)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+        .frame(width: 320, alignment: .leading)
+        .dsPopoverPanel(padding: 14)
+    }
+}
+
 
 /// "✓ Added", which turns into "Edit…" under the pointer and opens the stored row in the
-/// editor with one click.
+/// editor with one click. No padding at its sides: its frame and its click area are the
+/// text, so it fits the 64pt action column and stays out of the gap before it.
 struct AddedButton: View {
     let isEnabled: Bool
     let action: () -> Void
@@ -471,12 +503,11 @@ struct AddedButton: View {
             .dsStyle(.label)
             .font(DSFonts.font(DSFonts.monoMedium, size: 11))
             .foregroundStyle(isHovering && isEnabled ? DS.Palette.ink : DS.Palette.positive)
-            .padding(.horizontal, 8)
             .frame(height: 28)
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .dsFocusRing(Capsule())
+        .dsFocusRing(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .disabled(!isEnabled)
         .onHover { isHovering = $0 }
         .help("Edit in Obolo")

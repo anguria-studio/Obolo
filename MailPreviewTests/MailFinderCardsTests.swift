@@ -110,27 +110,39 @@ import Testing
 
     // MARK: Footer
 
-    @Test func footerKeepsWhatWasNotReadOnASecondLine() {
-        let clean = P.footerLines(.init(state: .finished, checked: 141, elapsed: 1_080, files: 2))
-        #expect(clean.main == "141 emails and 2 files read in 18 min")
-        #expect(clean.details.isEmpty)
-
-        let partial = P.footerLines(.init(state: .finished, checked: 141, skipped: 3, elapsed: 720,
-                                          skippedAccounts: 1, files: 2))
-        #expect(partial.main == "141 emails and 2 files read in 12 min")
-        #expect(partial.details == ["3 not read", "1 account skipped"])
-
-        let reading = P.footerLines(.init(state: .scanning, checked: 87, skipped: 2))
-        #expect(reading.main == "Keeps reading until you quit Obolo")
-        #expect(reading.details == ["2 not read"])
+    @Test func footerIsOneLineOfShortFacts() {
+        // Email and files, email only, files only.
+        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 1_080, files: 2)) == "141 emails · 2 files · 18 min")
+        #expect(P.footer(.init(state: .finished, checked: 564, inferred: 40, elapsed: 1_080)) == "564 emails · 18 min")
+        #expect(P.footer(.init(state: .finished, elapsed: 60, files: 2, mail: false)) == "2 files · 1 min")
+        #expect(P.footer(.init(state: .scanning, checked: 87)) == "Keeps reading until you quit Obolo")
     }
 
-    @Test func resultsFooterSaysWhatWasReadAndHowLong() {
-        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 1_080, files: 2)) == "141 emails and 2 files read in 18 min")
-        #expect(P.footer(.init(state: .finished, checked: 564, inferred: 40, elapsed: 1_080)) == "564 emails read in 18 min")
-        #expect(P.footer(.init(state: .finished, checked: 564, skipped: 3, elapsed: 1_080)) == "564 emails read in 18 min · 3 not read")
-        #expect(P.footer(.init(state: .finished, elapsed: 1_080, files: 2, mail: false)) == "2 files read in 18 min")
-        #expect(P.footer(.init(state: .scanning, checked: 87)) == "Keeps reading until you quit Obolo")
+    @Test func footerSaysNotReadOnlyWhenSomeWereNot() {
+        #expect(P.footer(.init(state: .finished, checked: 141, skipped: 3, elapsed: 1_080, files: 2))
+                == "141 emails · 2 files · 18 min · 3 not read")
+        #expect(!P.footer(.init(state: .finished, checked: 141, skipped: 0, elapsed: 1_080)).contains("not read"))
+        // Accounts left out are on the source row now, not here.
+        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742, accounts: 2, skippedAccounts: 2))
+                == "141 emails · 12 min")
+    }
+
+    @Test func footerDropsTheDurationFirstPastItsBudget() {
+        #expect(P.footerBudget == 48)
+        let long = P.Progress(state: .finished, checked: 12_345, skipped: 1_234, elapsed: 3_900, files: 12)
+        #expect(P.footer(long) == "12345 emails · 12 files · 1234 not read")
+        #expect(P.footer(long).count <= P.footerBudget)
+        // At the budget it all stays.
+        #expect(P.fitted(["abcd", "ef"], droppable: 1, budget: 9) == "abcd · ef")
+        #expect(P.fitted(["abcd", "ef"], droppable: 1, budget: 8) == "abcd")
+        #expect(P.fitted(["abcd", "ef"], droppable: nil, budget: 8) == "abcd · ef")
+    }
+
+    @Test func readingFooterAddsNotReadOnlyWhenItFits() {
+        #expect(P.footer(.init(state: .scanning, skipped: 2)) == "Keeps reading until you quit Obolo · 2 not read")
+        #expect(P.footer(.init(state: .scanning, skipped: 100)) == "Keeps reading until you quit Obolo")
+        let files = P.Progress(state: .scanning, skipped: 3, files: 0, filesReading: .init(done: 1, total: 5))
+        #expect(P.footer(files) == "Reading 2 of 5 files · 3 not read")
     }
 
     @Test func timeSoFarCountsUpPastAnHour() {
@@ -180,10 +192,94 @@ import Testing
         #expect(P.sourceTitle(addresses: [], files: 2, mail: false) == (name: "Files", detail: "· 2 files"))
     }
 
-    @Test func providerLogoIsAskedForFirstAndOnce() {
-        let requests = P.logoRequests(suggestions: [T.candidate()], dismissed: [], source: "gmail.com")
-        #expect(requests.first == ["gmail.com", "tinfoil.example"])
-        #expect(P.logoRequests(suggestions: [], dismissed: [], done: ["gmail.com"], source: "gmail.com").isEmpty)
+    @Test func sourceRowSaysAccountsSkippedAndTheDayRead() throws {
+        let gmt = try #require(TimeZone(identifier: "GMT"))
+        let read = T.date(2026, 12, 2, hour: 9)
+        func title(_ addresses: [String], files: Int = 0, mail: Bool = true, skipped: Int = 0, end: Date? = nil) -> (name: String, detail: String) {
+            P.sourceTitle(addresses: addresses, files: files, mail: mail, skippedAccounts: skipped, storedEnd: end,
+                          now: T.now, locale: T.locale, timeZone: gmt)
+        }
+        let two = ["you@gmail.com", "pat@example.com"]
+        #expect(title(two, skipped: 1).detail == "· 2 accounts · 1 skipped")
+        #expect(title(two, files: 2, skipped: 1).detail == "· 2 accounts · 1 skipped · 2 files")
+        #expect(title(two, files: 2, end: read).detail == "· 2 accounts and 2 files · read 2 Dec")
+        #expect(title(two, skipped: 1, end: read).detail == "· 2 accounts · 1 skipped · read 2 Dec")
+        #expect(title([], files: 2, mail: false, end: T.date(2025, 11, 30)).detail == "· 2 files · read 30 Nov 2025")
+        // One account: the address, and only these as its detail.
+        #expect(title(["you@gmail.com"]).name == "you@gmail.com")
+        #expect(title(["you@gmail.com"]).detail == "")
+        #expect(title(["you@gmail.com"], end: read).detail == "· read 2 Dec")
+        #expect(title(["you@gmail.com"], skipped: 1, end: read).detail == "· 1 account skipped · read 2 Dec")
+    }
+
+    @Test func merchantLogoRequestsLeaveTheProviderToTheAccount() {
         #expect(P.logoRequests(suggestions: [T.candidate()], dismissed: []).first == ["tinfoil.example"])
+    }
+
+    // MARK: Account logos
+
+    static func saved(_ address: String, _ provider: EmailProvider.ID?, added: Int = 0) -> SavedEmailAccount {
+        SavedEmailAccount(address: address, providerID: provider, host: "imap.example.com", port: 993,
+                          userName: address, added: Date(timeIntervalSince1970: TimeInterval(added)), lastRead: nil)
+    }
+
+    @Test func accountLogosComeOnlyFromTheKnownTable() {
+        #expect(P.providerLogoDomains.contains("gmail.com"))
+        #expect(P.providerLogoDomains.contains("icloud.com"))
+        #expect(!P.providerLogoDomains.contains("example.com"))
+        let gmail = Self.saved("you@gmail.com", .gmail)
+        let workspace = Self.saved("pat@example.com", .googleWorkspace, added: 1)
+        let icloud = Self.saved("you@icloud.com", .icloud, added: 2)
+        // Gmail and a Google-hosted domain share Gmail's logo: asked for once.
+        #expect(P.accountLogoRequests(saved: [gmail, workspace, icloud], source: nil, done: [], isDemo: false)
+                == ["gmail.com", "icloud.com"])
+        #expect(P.accountLogoRequests(saved: [gmail, icloud], source: nil, done: ["gmail.com"], isDemo: false)
+                == ["icloud.com"])
+        #expect(P.keptLogoDomains([gmail, workspace, icloud]) == ["gmail.com", "icloud.com"])
+    }
+
+    @Test func customDomainAsksForNoLogo() {
+        let custom = Self.saved("pat@example.com", nil)
+        #expect(P.accountLogoDomain(nil) == nil)
+        #expect(P.accountLogoRequests(saved: [custom], source: nil, done: [], isDemo: false).isEmpty)
+        #expect(P.keptLogoDomains([custom]).isEmpty)
+        // An unknown domain read without a saved provider makes no source request either.
+        let source = P.sourceLogoDomain(providers: [P.sourceProvider(address: "pat@example.com", saved: nil)],
+                                        files: 0, mail: true)
+        #expect(source == nil)
+        // Only the table's domains are ever asked for, whatever is passed in.
+        #expect(P.accountLogoRequests(saved: [], source: "example.com", done: [], isDemo: false).isEmpty)
+    }
+
+    @Test func demoAsksForNoLogo() {
+        let gmail = Self.saved("you@gmail.com", .gmail)
+        #expect(P.accountLogoRequests(saved: [gmail], source: "gmail.com", done: [], isDemo: true).isEmpty)
+    }
+
+    @Test func accountReadWithoutBeingSavedAsksForItsProviderLast() {
+        let icloud = Self.saved("you@icloud.com", .icloud)
+        #expect(P.accountLogoRequests(saved: [icloud], source: "gmail.com", done: [], isDemo: false)
+                == ["icloud.com", "gmail.com"])
+        #expect(P.accountLogoRequests(saved: [], source: "gmail.com", done: [], isDemo: false) == ["gmail.com"])
+        // Kept on disk only while a saved account uses it.
+        #expect(!P.keptLogoDomains([icloud]).contains("gmail.com"))
+    }
+
+    @Test func tilesFallBackToTheLetterAndTheEnvelope() {
+        #expect(P.accountTile(.gmail, held: ["gmail.com"]) == .logo(domain: "gmail.com"))
+        #expect(P.accountTile(.googleWorkspace, held: ["gmail.com"]) == .logo(domain: "gmail.com"))
+        #expect(P.accountTile(.gmail, held: []) == .mark("G"))
+        #expect(P.accountTile(.icloud, held: ["gmail.com"]) == .mark("i"))
+        #expect(P.accountTile(nil, held: ["gmail.com"]) == .mark("@"))
+
+        #expect(P.sourceTile(logoDomain: "gmail.com", held: ["gmail.com"], mail: true) == .logo(domain: "gmail.com"))
+        #expect(P.sourceTile(logoDomain: "gmail.com", held: [], mail: true) == .envelope)
+        #expect(P.sourceTile(logoDomain: nil, held: ["gmail.com"], mail: true) == .envelope)
+        #expect(P.sourceTile(logoDomain: nil, held: [], mail: false) == .files)
+        // Two accounts, or files too: no provider logo, so the envelope.
+        let two = P.sourceLogoDomain(providers: [.gmail, .icloud], files: 0, mail: true)
+        #expect(P.sourceTile(logoDomain: two, held: ["gmail.com", "icloud.com"], mail: true) == .envelope)
+        let withFiles = P.sourceLogoDomain(providers: [.gmail], files: 1, mail: true)
+        #expect(P.sourceTile(logoDomain: withFiles, held: ["gmail.com"], mail: true) == .envelope)
     }
 }

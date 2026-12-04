@@ -27,6 +27,10 @@ struct ImportScreen: View {
         }
         // As soon as the scan surfaces a merchant's website, suggested or dismissed.
         .onChange(of: mailImport.logoRequests(model), initial: true) { _, _ in mailImport.fetchLogos(model) }
+        // The accounts' provider logos: on first show, and as an account is saved or read.
+        .onChange(of: mailImport.accountLogoRequests(done: mailImport.accountLogos.held), initial: true) { _, _ in
+            mailImport.fetchAccountLogos(model)
+        }
         // Looked at, a scan's results are seen: the bottom bar's done chip goes. On appear,
         // and when the window comes forward again (un-minimised, uncovered, the app back in
         // front) with Import still showing; also when a scan ends while it is in front.
@@ -51,7 +55,10 @@ struct ImportScreen: View {
                 addedThisVisit: mailImport.addedThisVisit,
                 unavailableReason: mailImport.unavailableReason(model),
                 logo: { mailImport.logos.images(for: MailFinderPresentation.logoDomain($0)) },
-                sourceLogo: mailImport.logos.images(for: mailImport.sourceLogoDomain),
+                sourceTile: mailImport.sourceTile,
+                sourceLogo: mailImport.accountLogos.images(for: mailImport.sourceLogoDomain),
+                storedEnd: mailImport.storedEnd,
+                gmailAccount: mailImport.gmailAccount,
                 category: { model.category($0.categoryID) },
                 actions: MailFinderActions(
                     add: { mailImport.add($0, model: model) },
@@ -64,9 +71,9 @@ struct ImportScreen: View {
     }
 }
 
-/// Import's 60pt footer: what was read on the left (with the day it was read, for results
-/// kept from an earlier launch), then Add files… on the results, and Done on the right,
-/// "Run in background" while a scan reads: leaving Import never stops it.
+/// Import's 60pt footer: what was read on the left, on one line, then Add files… on the
+/// results, and Done on the right, "Run in background" while a scan reads: leaving Import
+/// never stops it.
 private struct ImportFooter: View {
     let model: AppModel
 
@@ -76,14 +83,7 @@ private struct ImportFooter: View {
     var body: some View {
         HStack(spacing: 10) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                let lines = MailFinderPresentation.footerLines(model.mailImport.progress(at: context.date),
-                                                               storedEnd: model.mailImport.storedEnd, now: context.date)
-                // What was read, then on its own line what was not: one line has no room for both.
-                VStack(alignment: .leading, spacing: 2) {
-                    footerLine(lines.main)
-                    if !lines.details.isEmpty { footerLine(lines.details.joined(separator: " · ")) }
-                }
-                .accessibilityElement(children: .combine)
+                footerLine(MailFinderPresentation.footer(model.mailImport.progress(at: context.date)))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(onResults ? 1 : 0)

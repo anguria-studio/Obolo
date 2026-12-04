@@ -108,7 +108,8 @@ struct OboloApp: App {
         model.mailImport.begin(model: model, store: importStore,
                                reportsDirectory: importStore == nil ? nil : try? MailScanReport.defaultDirectory(),
                                accounts: isDemo ? nil : KeychainEmailAccountStore(),
-                               resolver: isDemo ? nil : SystemDNSResolver())
+                               resolver: isDemo ? nil : SystemDNSResolver(),
+                               logoStore: isDemo ? nil : (try? AccountLogoStore.defaultDirectory()).map(AccountLogoStore.init(directory:)))
         // `-finderDemo <state>`: the main window opens on Import, in that state, on synthetic data.
         if let demo = MailFinderDemo.requested {
             MailFinderDemo.start(demo, in: model.mailImport, model: model)
