@@ -57,6 +57,9 @@ final class MailScan {
         var list: @MainActor (_ scope: Int, _ pageToken: String?) async throws -> Page
         var header: @MainActor (_ id: String) async throws -> Header
         var message: @MainActor (_ id: String, _ readAllPDFs: Bool) async throws -> (BillingMessage, Date)
+        /// Optional batched message fetcher (IMAP): fetches up to `batchFetchSize` messages in
+        /// grouped round-trips, returning per-ID results so one missing message does not fail the batch.
+        var fetchMessages: (@MainActor (_ requests: [(id: String, readAllPDFs: Bool)]) async throws -> [String: Result<(BillingMessage, Date), Error>])? = nil
         var extract: @MainActor (_ message: BillingMessage, _ date: Date, _ id: String) async throws -> [MailEvidence]
         /// Optional fast-path extraction for completion-pass siblings whose series template is already known.
         var extractCompletion: (@MainActor (_ message: BillingMessage, _ date: Date, _ id: String, _ template: MailEvidence) async throws -> [MailEvidence])? = nil
@@ -268,6 +271,8 @@ final class MailScan {
     }
     /// Messages fetched while an earlier one is being extracted.
     static let fetchAhead = 4
+    /// Messages fetched together when the source supports batched fetches (IMAP).
+    static let batchFetchSize = 10
     /// Concurrent header fetches, so network RTT does not stall throughput.
     static let headerConcurrency = 6
     /// Rebuilding the ledger is cheap but not free; while clusters settle it is published at most this often.

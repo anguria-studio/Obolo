@@ -186,10 +186,13 @@ struct IMAPReaderTests {
         #expect(inbox.count == 2 && Set(inbox) == Set(receipts))
         #expect(inbox.contains("shared-1@quillwave.example") && inbox.contains { $0.hasPrefix("nomsgid-") })
 
-        // A whole scan reads each of them once.
+        // A whole scan reads each of them once, batched in a single BODYSTRUCTURE round-trip,
+        // without ever fetching the duplicate UIDs (801, 802) in Receipts.
         let scan = try await Self.scan(plan)
-        #expect(scan.found == 2)
-        #expect(server.commands.filter { $0.hasPrefix("UID FETCH") && $0.contains("BODYSTRUCTURE") }.count == 2)
+        #expect(scan.found == 2 && scan.fullReads == 2)
+        let bodyFetches = server.commands.filter { $0.hasPrefix("UID FETCH") && $0.contains("BODYSTRUCTURE") }
+        #expect(bodyFetches.count == 1)
+        #expect(bodyFetches.allSatisfy { !$0.contains("801") && !$0.contains("802") })
     }
 
     // MARK: Gmail
@@ -617,5 +620,27 @@ struct IMAPReaderTests {
             _ = try await session2.content(inbox2, uid: 1, uidValidity: status2.uidValidity, readAllPDFs: false)
         }
         await session2.close()
+    }
+
+    @Test func batchedContentGroupsStructuresAndPartsAndSkipsExpunged() async throws {
+        let m1 = Self.receipt(1, "2026-11-04", brand: "Quillwave", amount: "9.99")
+        let m2 = Self.receipt(2, "2026-11-05", brand: "Brambleport", amount: "4.50")
+        let m3 = Self.receipt(3, "2026-11-06", brand: "Vanished", amount: "7.00")
+        let server = try Self.serve(.init(folders: [TestFolder(name: "INBOX", mails: [m1, m2, m3])],
+                                          expungeBeforeBodyFetch: [3]))
+        defer { server.shutdown() }
+        let session = IMAPAccountSession(account: server.account(), timeouts: Self.quick)
+        let inbox = try #require(try await session.folders().first)
+        let status = try await session.status(inbox)
+
+        let batch = try await session.contents(inbox, requests: [(1, false), (2, false), (3, false)],
+                                               uidValidity: status.uidValidity)
+        #expect(Set(batch.keys) == [1, 2])
+        #expect(batch[1]?.texts.isEmpty == false && batch[2]?.texts.isEmpty == false)
+        // One BODYSTRUCTURE fetch for all 3 UIDs + one grouped BODY.PEEK fetch for the shared section plan.
+        let structFetches = server.commands.filter { $0.hasPrefix("UID FETCH") && $0.contains("BODYSTRUCTURE") }
+        let bodyFetches = server.commands.filter { $0.hasPrefix("UID FETCH") && $0.contains("BODY.PEEK") }
+        #expect(structFetches.count == 1 && bodyFetches.count == 1)
+        await session.close()
     }
 }

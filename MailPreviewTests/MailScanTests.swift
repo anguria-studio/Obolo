@@ -1186,4 +1186,54 @@ struct MailScanTests {
         // Sample reads r0, r1, r5 (3); oldest-first completion keeps r4 (month 12) and skips r3 (3 days later) and r2 (3 days from r1).
         #expect(scan.completion == ["r4"])
     }
+
+    @Test func triageUsesSiblingFastPathAndBatchedFetchIsolatesFailures() async throws {
+        let box = Mailbox()
+        let sender = "CloudHost <billing@cloudhost.test>"
+        for month in 0..<5 {
+            box.add("c\(month)", from: sender, "Your monthly CloudHost receipt", monthsAgo: month, daysAgo: 2,
+                    ("CloudHost", .charge, "19.99", .monthly))
+        }
+        box.add("missing", from: "Other <hello@other.test>", "One-off receipt", monthsAgo: 1, daysAgo: 3,
+                ("Other", .charge, "5.00", nil))
+        box.pages = [[["c0", "c1", "c2", "c3", "c4", "missing"]]]
+
+        var source = box.source()
+        var fullExtracts = [String]()
+        var fastExtracts = [String]()
+        var batchCalls = 0
+        let baseMessage = source.message
+        let baseExtract = source.extract
+        source.extract = { message, date, id in
+            fullExtracts.append(id)
+            return try await baseExtract(message, date, id)
+        }
+        source.extractCompletion = { message, date, id, _ in
+            fastExtracts.append(id)
+            return try await baseExtract(message, date, id)
+        }
+        source.fetchMessages = { requests in
+            batchCalls += 1
+            var out = [String: Result<(BillingMessage, Date), Error>]()
+            for req in requests {
+                if req.id == "missing" {
+                    out[req.id] = .failure(Missing())
+                } else {
+                    out[req.id] = .success(try await baseMessage(req.id, req.readAllPDFs))
+                }
+            }
+            return out
+        }
+
+        let scan = MailScan(scopes: [MailScan.Scope(label: "Billing", logName: "billing")], asOf: Mailbox.now)
+        try await scan.run(using: source)
+        #expect(scan.phase == .finished)
+        // c0 (newest) ran full extract; sibling sample reads (c1, c4) + completion siblings (c2, c3) used the fast path.
+        #expect(fullExtracts == ["c0"])
+        #expect(Set(fastExtracts) == ["c1", "c2", "c3", "c4"])
+        // Message-level failure on "missing" was skipped cleanly without aborting the batch.
+        #expect(scan.skipped == 1 && scan.failureReasons["missing"] != nil)
+        #expect(batchCalls >= 1 && batchCalls <= 3)
+        #expect(scan.result.candidates.count == 1 && scan.result.candidates[0].merchant.name == "CloudHost")
+    }
 }

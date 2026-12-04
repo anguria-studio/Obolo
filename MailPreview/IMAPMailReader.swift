@@ -513,6 +513,145 @@ actor IMAPAccountSession {
         let pdfs: [String: Data]
     }
 
+    /// Maximum cumulative planned body bytes per grouped `UID FETCH` command so a single large
+    /// PDF does not stall smaller sibling messages.
+    static let maxBatchFetchBytes = 2_000_000
+
+    /// Reads a batch of messages in the same folder: one `UID FETCH BODYSTRUCTURE` for the whole
+    /// batch, then grouped `UID FETCH BODY.PEEK[...]` commands for UIDs sharing the same section
+    /// plan. Missing or expunged UIDs are omitted from the returned dictionary; scan-stopping
+    /// transport/session errors throw as usual.
+    func contents(_ folder: IMAPFolder, requests: [(uid: UInt32, readAllPDFs: Bool)],
+                  uidValidity: UInt32) async throws -> [UInt32: Content] {
+        guard !requests.isEmpty else { return [:] }
+        if requests.count == 1 {
+            let only = requests[0]
+            do {
+                return [only.uid: try await content(folder, uid: only.uid, uidValidity: uidValidity, readAllPDFs: only.readAllPDFs)]
+            } catch EmailError.messageUnavailable {
+                return [:]
+            }
+        }
+        var readAllByUID = [UInt32: Bool]()
+        var orderedUIDs = [UInt32]()
+        for request in requests {
+            if let existing = readAllByUID[request.uid] {
+                readAllByUID[request.uid] = existing || request.readAllPDFs
+            } else {
+                readAllByUID[request.uid] = request.readAllPDFs
+                orderedUIDs.append(request.uid)
+            }
+        }
+        struct Planned {
+            let uid: UInt32
+            let root: EmailMIME.Part
+            let plan: EmailMIME.Plan
+            let signature: String
+            let attributes: [FetchAttribute]
+            let bytes: Int
+        }
+        do {
+            return try await exclusive { link in
+                guard try await examine(folder, link) == uidValidity else { return [:] }
+                guard let set = Self.uidSet(orderedUIDs) else { return [:] }
+                let first = try await link.run(.uidFetch(set, [.uid, .bodyStructure(extensions: true)], []), timeout: timeouts.command)
+                guard first.isOK else { throw EmailError.commandRejected }
+                var structures = [UInt32: BodyStructure]()
+                for message in first.messages {
+                    guard let uid = message.uid, structures[uid] == nil else { continue }
+                    if let body = message.attributes.lazy.compactMap({ attribute -> BodyStructure? in
+                        if case .body(.valid(let body), _) = attribute { return body }
+                        return nil
+                    }).first {
+                        structures[uid] = body
+                    }
+                }
+                var results = [UInt32: Content]()
+                var grouped = [String: [Planned]]()
+                var groupOrder = [String]()
+                for uid in orderedUIDs {
+                    guard let structure = structures[uid] else { continue }
+                    let root = Self.part(structure, path: [])
+                    let plan = EmailMIME.plan(root, readAllPDFs: readAllByUID[uid] ?? false)
+                    let wanted = plan.texts.map { ($0, true) } + plan.pdfs.map { ($0, false) }
+                    guard !wanted.isEmpty else {
+                        results[uid] = Content(structure: root, plan: plan, texts: [:], pdfs: [:])
+                        continue
+                    }
+                    var attributes = [FetchAttribute]([.uid])
+                    var signatureParts = [String]()
+                    var bytes = 0
+                    for (part, isText) in wanted {
+                        let section = SectionSpecifier(part: SectionSpecifier.Part(part.section), kind: .complete)
+                        if isText && part.size > EmailMIME.maxTextBytes {
+                            attributes.append(.bodySection(peek: true, section, 0...UInt32(EmailMIME.maxTextBytes - 1)))
+                            signatureParts.append("\(part.sectionText):p\(EmailMIME.maxTextBytes)")
+                            bytes += EmailMIME.maxTextBytes
+                        } else {
+                            attributes.append(.bodySection(peek: true, section, nil))
+                            signatureParts.append("\(part.sectionText):f")
+                            bytes += part.size
+                        }
+                    }
+                    let signature = signatureParts.joined(separator: ",")
+                    if grouped[signature] == nil { groupOrder.append(signature) }
+                    grouped[signature, default: []].append(Planned(uid: uid, root: root, plan: plan,
+                                                                   signature: signature, attributes: attributes, bytes: bytes))
+                }
+                for signature in groupOrder {
+                    guard let items = grouped[signature], !items.isEmpty else { continue }
+                    var chunks = [[Planned]]()
+                    var current = [Planned]()
+                    var currentBytes = 0
+                    for item in items {
+                        if !current.isEmpty && currentBytes + item.bytes > Self.maxBatchFetchBytes {
+                            chunks.append(current)
+                            current = [item]
+                            currentBytes = item.bytes
+                        } else {
+                            current.append(item)
+                            currentBytes += item.bytes
+                        }
+                    }
+                    if !current.isEmpty { chunks.append(current) }
+                    for chunk in chunks {
+                        guard let chunkSet = Self.uidSet(chunk.map(\.uid)) else { continue }
+                        let totalBytes = chunk.reduce(0) { $0 + $1.bytes }
+                        let timeout = timeouts.command + timeouts.perMegabyte * (totalBytes / 1_000_000 + 1)
+                        let reply = try await link.run(.uidFetch(chunkSet, chunk[0].attributes, []), timeout: timeout)
+                        guard reply.isOK else { continue }
+                        var sectionsByUID = [UInt32: [String: Data]]()
+                        let singleUID = chunk.count == 1 ? chunk[0].uid : nil
+                        for message in reply.messages {
+                            guard let uid = message.uid ?? singleUID else { continue }
+                            sectionsByUID[uid, default: [:]].merge(message.sections) { first, _ in first }
+                        }
+                        for item in chunk {
+                            guard let sections = sectionsByUID[item.uid], !sections.isEmpty else { continue }
+                            let texts = sections.filter { key, _ in item.plan.texts.contains { $0.sectionText == key } }
+                            let pdfs = sections.filter { key, _ in item.plan.pdfs.contains { $0.sectionText == key } }
+                            results[item.uid] = Content(structure: item.root, plan: item.plan, texts: texts, pdfs: pdfs)
+                        }
+                    }
+                }
+                return results
+            }
+        } catch EmailError.unreadableResponse, EmailError.commandRejected {
+            // Fall back to per-message reads if a server rejected the multi-UID batch.
+            var fallback = [UInt32: Content]()
+            for uid in orderedUIDs {
+                try Task.checkCancellation()
+                do {
+                    fallback[uid] = try await content(folder, uid: uid, uidValidity: uidValidity,
+                                                      readAllPDFs: readAllByUID[uid] ?? false)
+                } catch EmailError.messageUnavailable {
+                    continue
+                }
+            }
+            return fallback
+        }
+    }
+
     /// Reads one message: BODYSTRUCTURE, then BODY.PEEK of the planned parts only.
     func content(_ folder: IMAPFolder, uid: UInt32, uidValidity: UInt32, readAllPDFs: Bool) async throws -> Content {
         do {

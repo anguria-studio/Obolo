@@ -304,7 +304,7 @@ enum MailExtraction {
 
     /// Subscription, renewal, cancellation, trial, membership, plan, expiry, failure, refund, price, mandate,
     /// due-bill and insurance wording, folded, in the seven supported languages.
-    static let lifecycleWording = #"\b(?:subscri\w*|abonn\w*|abbonam\w*|abbonat\w*|suscri\w*|assin\w*|lidmaatschap\w*|lid worden|mitglied\w*|member\w*|tessera|socio|soci[oa]s|adhesion|iscrizion\w*|iscritt\w*|renew\w*|rinnov\w*|renouvel\w*|verlanger\w*|renova\w*|verleng\w*|cancel\w*|annul\w*|disdett\w*|disdic\w*|disdir\w*|resili\w*|kundig\w*|storn\w*|opzeg\w*|opgezegd|trial|prova gratuita|periodo di prova|essai\w*|probe\w*|prueba\w*|proef\w*|teste gratis|periodo de teste|plan|plans|piano|piani|forfait|tarif\w*|abo|abos|contract\w*|contratt\w*|contrat\w*|vertrag\w*|contrato\w*|expir\w*|scad\w*|abgelaufen|ablauf\w*|caduc\w*|vence\w*|vencim\w*|verlop\w*|verval\w*|fail\w*|declined|unsuccessful|non (?:e )?(?:stat[oa] )?riusc\w*|non (?:e )?andat[oa] a buon fine|rifiutat\w*|echou\w*|echec|refuse\w*|fehlgeschlagen|abgelehnt|rechazad\w*|fallid\w*|mislukt|geweigerd|recusad\w*|nao conseguimos|refund\w*|rimbors\w*|rembours\w*|erstatt\w*|gutschrift|reembols\w*|devoluci\w*|terugbetal\w*|estorn\w*|price change|new price|nuovo prezzo|nouveau (?:prix|tarif)|neuer preis|preis\w*anpassung|preiserhohung|nuevo precio|nieuwe prijs|prijswijziging|novo preco|reajuste|welcome|benvenut\w*|bienvenue|willkommen|bienvenid\w*|welkom|bem-vind\w*|mandat\w*|direct debit|sepa|lastschrift\w*|domicilia\w*|incasso|debito direto|prelevement\w*|addebito diretto|recurring|ricorrent\w*|recurrent\w*|wiederkehrend\w*|terugkerend\w*|recorrente|automatic\w*|automatica\w*|automatique\w*|automatisch\w*|due|due date|amount due|scadenza|da pagare|a payer|echeance|fallig\w*|zu zahlen|zahlbar|a pagar|te betalen|valor a pagar|bill|bills|bolletta|bollette|abschlag\w*|canone|quota|cuota\w*|mensualite\w*|mensalidade|premium|premio|prime|polizz\w*|polic\w*|apolice|versicherung\w*|seguro|verzekering\w*|insurance|assicuraz\w*|assurance)\b"#
+    static let lifecycleWording = #"\b(?:subscri\w*|abonn\w*|abbonam\w*|abbonat\w*|suscri\w*|assin\w*|lidmaatschap\w*|lid worden|mitglied\w*|member\w*|tessera|socio|soci[oa]s|adhesion|iscrizion\w*|iscritt\w*|renew\w*|rinnov\w*|renouvel\w*|verlanger\w*|renova\w*|verleng\w*|cancel\w*|annul\w*|disdett\w*|disdic\w*|disdir\w*|resili\w*|kundig\w*|storn\w*|opzeg\w*|opgezegd|trial|prova gratuita|periodo di prova|essai\w*|probe\w*|prueba\w*|proef\w*|teste gratis|periodo de teste|plan|plans|piano|piani|forfait|tarif\w*|abo|abos|contract\w*|contratt\w*|contrat\w*|vertrag\w*|contrato\w*|expir\w*|scad\w*|abgelaufen|ablauf\w*|caduc\w*|vence\w*|vencim\w*|verlop\w*|verval\w*|(?:payment|charge|billing|card|debit|renewal|transaction|transfer|autopay)\w* fail\w*|fail\w* (?:payment|charge|billing|debit|renewal|transaction|to (?:charge|collect|process|bill|debit))|declined|unsuccessful|non (?:e )?(?:stat[oa] )?riusc\w*|non (?:e )?andat[oa] a buon fine|rifiutat\w*|echou\w*|echec|refuse\w*|fehlgeschlagen|abgelehnt|rechazad\w*|fallid\w*|mislukt|geweigerd|recusad\w*|nao conseguimos|refund\w*|rimbors\w*|rembours\w*|erstatt\w*|gutschrift|reembols\w*|devoluci\w*|terugbetal\w*|estorn\w*|price change|new price|nuovo prezzo|nouveau (?:prix|tarif)|neuer preis|preis\w*anpassung|preiserhohung|nuevo precio|nieuwe prijs|prijswijziging|novo preco|reajuste|welcome|benvenut\w*|bienvenue|willkommen|bienvenid\w*|welkom|bem-vind\w*|mandat\w*|direct debit|sepa|lastschrift\w*|domicilia\w*|incasso|debito direto|prelevement\w*|addebito diretto|recurring|ricorrent\w*|recurrent\w*|wiederkehrend\w*|terugkerend\w*|recorrente|auto-?renew\w*|automatic(?:ally)? (?:renew\w*|charg\w*|debit\w*|bill\w*|pay\w*|deduct\w*)|rinnov\w* automatic\w*|addebit\w* automatic\w*|prelevement\w* automatique\w*|renouvellement\w* automatique\w*|automatisch\w* (?:verlanger\w*|abbuch\w*|abgebucht|einzug|eingezogen|verleng\w*|afgeschreven|incasso)|renovaci\w* automatic\w*|cargo automatic\w*|renovacao automatica|cobranca automatica|debito automatico|(?:payment|balance|total|bill|invoice|amount|premium|renewal) due|is due|due (?:date|on|by)|scadenza|da pagare|a payer|echeance|fallig\w*|zu zahlen|zahlbar|a pagar|te betalen|valor a pagar|(?:your |monthly |new |latest |current |utility |electricity |gas |water |phone |internet |energy )bills?|bill (?:is |has |for |due|ready|available|statement|period|summary|amount|total)|bolletta|bollette|abschlag\w*|canone|quota|cuota\w*|mensualite\w*|mensalidade|premium|premio|prime|polizz\w*|(?:insurance |health |car |home |life |travel |auto |your |new |active |motor |pet |rental )polic(?:y|ies)|polic(?:y|ies) (?:number|no|#|holder|renewal|schedule|document|premium|period|start|end|expir)|poliza\w*|police d'assurance|apolice|versicherung\w*|seguro|verzekering\w*|insurance|assicuraz\w*|assurance)\b"#
 
     /// Mails whose reading does not depend on the model: money paid to the reader, editorial content,
     /// and an invoice notice that states its due date in the subject and its amount only in an attachment.
@@ -425,10 +425,18 @@ enum MailExtraction {
                                          template: MailEvidence) async throws -> [MailEvidence] {
         try Task.checkCancellation()
         let channel = MerchantResolver.channel(forSender: message.sender)
-        if channel == .payPal || channel == .googlePlay || channel == .appStore || channel == .processor {
+        if channel == .payPal || channel == .googlePlay || channel == .appStore {
             return try await evidence(in: message, date: date, messageID: messageID)
         }
         let document = Document(message, date: date, messageID: messageID, channel: channel)
+        // A payment processor (Stripe, Paddle, etc.) sends receipts for many unrelated merchants:
+        // only trust the sibling template when this message actually prints the template's merchant.
+        if channel == .processor {
+            let needle = fold(template.merchant.name)
+            let matchesMerchant = needle.count >= 2 && (document.foldedSubject.contains(needle) ||
+                document.foldedLines.indices.contains { !document.footerIndices.contains($0) && document.foldedLines[$0].contains(needle) })
+            guard matchesMerchant else { return try await extract(document).evidence }
+        }
         if let decided = deterministicNotice(document) {
             switch decided {
             case .other(let found):
@@ -465,12 +473,24 @@ enum MailExtraction {
         var chosen: Occurrence?
         if Set(totals.map(\.money.value)).count == 1 {
             chosen = totals.first
+        } else if let templateAmount = template.amount, templateAmount > 0,
+                  let matchedTotal = totals.first(where: {
+                      $0.money.value == templateAmount &&
+                          (template.currency == nil || compatible($0.money.currency, template.currency))
+                  }) {
+            chosen = matchedTotal
         } else if renewalDue, let term = renewalTerm(all: all, kept: kept, document: document) {
             chosen = term.price
         } else {
             let priced = kept.filter { $0.money.hasMarker && $0.money.value > 0 && !isSecondaryLine($0.label) }
             if Set(priced.map(\.money.value)).count == 1 {
                 chosen = priced.first
+            } else if let templateAmount = template.amount, templateAmount > 0,
+                      let matchedPriced = priced.first(where: {
+                          $0.money.value == templateAmount &&
+                              (template.currency == nil || compatible($0.money.currency, template.currency))
+                      }) {
+                chosen = matchedPriced
             } else if let premium = attachmentPremium(document, excluding: offerValues) {
                 chosen = premium
             }
@@ -518,9 +538,9 @@ enum MailExtraction {
                                                 document: document, occurrences: kept),
                                  subject: document.subject, sender: document.sender)]
         }
-        // Unpriced series (e.g. renewal reminders that never state an amount) can also settle without the LLM
-        // when this sibling has no amounts at all and states a matching due date or cycle.
-        if template.amount == nil, kept.allSatisfy({ !$0.money.hasMarker }), (future != nil || cycle != nil) {
+        // Unpriced series (e.g. renewal reminders or "invoice available" notices that never state an
+        // amount) can also settle without the LLM when this sibling has no amounts at all.
+        if template.amount == nil, kept.allSatisfy({ !$0.money.hasMarker }) {
             let identity = template.channel == .direct
                 ? MerchantResolver.identity(named: template.merchant.name, sender: document.sender)
                 : template.merchant

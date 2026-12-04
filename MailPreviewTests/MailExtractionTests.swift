@@ -2518,4 +2518,76 @@ struct MailExtractionTests {
                                                                           messageID: "m2", template: template)
         #expect(extracted.count == 1 && extracted[0].product == nil)
     }
+
+    @Test func gateRejectsFalsePositiveLifecycleWordsAndSiblingHandlesProcessorMultiAmountAndUnpriced() async throws {
+        // Automated-email notice, privacy/return policy, "due to", billing address, and login failure do not trigger the LLM.
+        let orderWithPolicies = document(
+            "This is an automated email.\nBilling address: 12 Oak St\nTotal paid: €42.00\nSee our return policy and privacy policy. Delivery may delay due to weather.",
+            subject: "Order confirmation #9921",
+            sender: "BookShop <orders@bookshop.example>"
+        )
+        guard case .receipt(let foundOrder) = MailExtraction.gate(orderWithPolicies) else {
+            Issue.record("Order with automated/policy/due-to wording should settle without the model"); return
+        }
+        #expect(foundOrder.first?.kind == .charge && foundOrder.first?.amount == 42)
+
+        let securityAlert = document(
+            "A sign-in attempt failed from a new browser. This is an automated security notification.",
+            subject: "Security alert",
+            sender: "Acme Cloud <security@acmecloud.example>"
+        )
+        guard case .other = MailExtraction.gate(securityAlert) else {
+            Issue.record("Unpriced login-failed automated alert should settle as other"); return
+        }
+
+        // Sibling fast path: multi-amount invoice matching template.amount settles with 0 model calls.
+        MailExtraction.resetStats()
+        let directTemplate = MailEvidence(
+            messageID: "t1", date: ExtractionFixture.messageDate, channel: .direct,
+            merchant: MerchantResolver.identity(named: "CloudHost", sender: "billing@cloudhost.example"),
+            kind: .charge, amount: Decimal(string: "19.99"), currency: "EUR", statedCycle: .monthly,
+            subject: "Your CloudHost invoice", sender: "CloudHost <billing@cloudhost.example>"
+        )
+        let multiAmountSibling = BillingMessage(
+            subject: "Your CloudHost invoice #5502", sender: "CloudHost <billing@cloudhost.example>",
+            body: "Previous balance: €0.00\nUsage line: €16.39\nTotal paid: €19.99\nBilled monthly.",
+            source: ""
+        )
+        let multi = try await MailExtraction.evidenceForSeriesSibling(in: multiAmountSibling, date: ExtractionFixture.messageDate,
+                                                                      messageID: "m-multi", template: directTemplate)
+        #expect(multi.count == 1 && multi[0].amount == Decimal(string: "19.99") && multi[0].currency == "EUR")
+
+        // Sibling fast path: matching processor merchant settles with 0 model calls.
+        let processorTemplate = MailEvidence(
+            messageID: "t2", date: ExtractionFixture.messageDate, channel: .processor,
+            merchant: MerchantResolver.identity(named: "Linear", sender: "invoice+statements@stripe.com"),
+            kind: .charge, amount: Decimal(string: "10.00"), currency: "USD", statedCycle: .monthly,
+            subject: "Your receipt from Linear", sender: "Stripe <invoice+statements@stripe.com>"
+        )
+        let processorSibling = BillingMessage(
+            subject: "Your receipt from Linear #1082", sender: "Stripe <invoice+statements@stripe.com>",
+            body: "Receipt from Linear\nTotal paid: $10.00\nBilled monthly.",
+            source: ""
+        )
+        let proc = try await MailExtraction.evidenceForSeriesSibling(in: processorSibling, date: ExtractionFixture.messageDate,
+                                                                     messageID: "m-proc", template: processorTemplate)
+        #expect(proc.count == 1 && proc[0].merchant.name == "Linear" && proc[0].amount == 10 && proc[0].currency == "USD")
+
+        // Sibling fast path: unpriced sibling in an unpriced series settles with 0 model calls.
+        let unpricedTemplate = MailEvidence(
+            messageID: "t3", date: ExtractionFixture.messageDate, channel: .direct,
+            merchant: MerchantResolver.identity(named: "FiberTel", sender: "noreply@fibertel.example"),
+            kind: .upcomingCharge, statedCycle: .monthly,
+            subject: "Your FiberTel invoice is ready", sender: "FiberTel <noreply@fibertel.example>"
+        )
+        let unpricedSibling = BillingMessage(
+            subject: "Your FiberTel invoice is ready", sender: "FiberTel <noreply@fibertel.example>",
+            body: "Log in to your customer portal to view your latest bill.",
+            source: ""
+        )
+        let unpriced = try await MailExtraction.evidenceForSeriesSibling(in: unpricedSibling, date: ExtractionFixture.messageDate,
+                                                                         messageID: "m-unpriced", template: unpricedTemplate)
+        #expect(unpriced.count == 1 && unpriced[0].kind == .upcomingCharge && unpriced[0].amount == nil)
+        #expect(MailExtraction.stats.modelCalls == 0)
+    }
 }

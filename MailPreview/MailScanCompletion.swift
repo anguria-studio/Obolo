@@ -270,11 +270,12 @@ extension MailScan {
             }
             guard !ids.isEmpty else { continue }
             touched += 1
+            let fallbackTemplate = stated.max(by: { $0.date < $1.date })
             let cap = Self.completionCapPerSuggestion
             let picked = ids.count > cap ? Array(ids.prefix(Self.completionEarliest) + ids.suffix(cap - Self.completionEarliest)) : ids
             for id in picked where queued.insert(id).inserted {
                 queue.append(id)
-                if let cluster = clusterOf[id], let template = templateByCluster[cluster] {
+                if let template = clusterOf[id].flatMap({ templateByCluster[$0] }) ?? fallbackTemplate {
                     completionTemplates[id] = template
                 }
             }
@@ -333,7 +334,8 @@ extension MailScan {
             }
             try Task.checkCancellation()
             let batch = (pending ?? []).filter { read[$0] == nil && failureReasons[$0] == nil }
-            let lookAhead = upcomingSampleIDs(excluding: Set(batch), limit: Self.fetchAhead)
+            let lookAhead = upcomingSampleIDs(excluding: Set(batch),
+                                              limit: source.fetchMessages != nil ? Self.batchFetchSize : Self.fetchAhead)
             try await readRound(batch, source, lookAhead: lookAhead)
             pending = nil
         }
@@ -389,6 +391,10 @@ extension MailScan {
     /// interruption at any point repeats neither a fetch that finished nor an extraction that did.
     private func readRound(_ queue: [String], _ source: Source, lookAhead: [String] = []) async throws {
         guard !queue.isEmpty else { return }
+        if let fetchBatch = source.fetchMessages {
+            try await readRoundBatched(queue, source, fetchBatch: fetchBatch, lookAhead: lookAhead)
+            return
+        }
         let fetch = source.message
         // Fetched by an interrupted run or prior look-ahead; nothing else adds to it for these ids until fetched here.
         let kept = queue.map { prefetched[$0] }
@@ -492,6 +498,122 @@ extension MailScan {
         }
     }
 
+    /// Batched fetch path for IMAP: fetches up to `batchFetchSize` un-prefetched messages in
+    /// grouped IMAP round-trips while overlapping the next batch (or upcoming clusters' look-ahead)
+    /// with on-device extraction of the current batch.
+    private func readRoundBatched(
+        _ queue: [String],
+        _ source: Source,
+        fetchBatch: @escaping @MainActor (_ requests: [(id: String, readAllPDFs: Bool)]) async throws -> [String: Result<(BillingMessage, Date), Error>],
+        lookAhead: [String]
+    ) async throws {
+        let queueSet = Set(queue)
+        let needed = queue.filter { prefetched[$0] == nil }
+        let aheadIDs = lookAhead.filter { prefetched[$0] == nil && read[$0] == nil && failureReasons[$0] == nil && !queueSet.contains($0) }
+        var batches = [[String]]()
+        var cursor = 0
+        while cursor < needed.count {
+            let end = min(cursor + Self.batchFetchSize, needed.count)
+            batches.append(Array(needed[cursor..<end]))
+            cursor = end
+        }
+        if !aheadIDs.isEmpty {
+            if let lastCount = batches.last?.count, lastCount < Self.batchFetchSize {
+                let room = Self.batchFetchSize - lastCount
+                batches[batches.count - 1].append(contentsOf: aheadIDs.prefix(room))
+                let leftover = Array(aheadIDs.dropFirst(room))
+                if !leftover.isEmpty { batches.append(leftover) }
+            } else {
+                batches.append(Array(aheadIDs.prefix(Self.batchFetchSize)))
+            }
+        }
+        var nextBatchIndex = 0
+        var inFlight: Task<([String: Result<(BillingMessage, Date), Error>], Double), Error>?
+        func startNextBatch() {
+            guard inFlight == nil, nextBatchIndex < batches.count else { return }
+            let ids = batches[nextBatchIndex]
+            nextBatchIndex += 1
+            let requests = ids.map { ($0, readsAllPDFs($0)) }
+            inFlight = Task { @MainActor in
+                let started = SuspendingClock.now
+                let map = try await fetchBatch(requests)
+                return (map, Self.seconds(started.duration(to: .now)))
+            }
+        }
+        func drainInFlight(forQueue: Bool) async throws -> [String: Error] {
+            guard let task = inFlight else { return [:] }
+            inFlight = nil
+            let waited = SuspendingClock.now
+            let (map, seconds) = try await task.value
+            if forQueue { timings.waitingForMessagesSeconds += Self.seconds(waited.duration(to: .now)) }
+            timings.messageRequestSeconds += seconds
+            let perMessage = map.isEmpty ? 0 : seconds / Double(map.count)
+            var messageErrors = [String: Error]()
+            for (id, result) in map {
+                switch result {
+                case .success(let pair):
+                    prefetched[id] = Fetched(message: pair.0, date: pair.1)
+                    if perMessage > 0 { messageTimings[id, default: MessageTiming()].fetchSeconds = perMessage }
+                case .failure(let error):
+                    if queueSet.contains(id) {
+                        messageErrors[id] = error
+                        if perMessage > 0 { messageTimings[id, default: MessageTiming()].fetchSeconds = perMessage }
+                    } else if !Task.isCancelled && !(error is CancellationError) && !source.isMessageLevel(error) {
+                        throw error
+                    }
+                }
+            }
+            return messageErrors
+        }
+        startNextBatch()
+        var batchErrors = [String: Error]()
+        do {
+            for id in queue {
+                try Task.checkCancellation()
+                while prefetched[id] == nil && batchErrors[id] == nil {
+                    guard inFlight != nil else { break }
+                    let errors = try await drainInFlight(forQueue: true)
+                    batchErrors.merge(errors) { _, new in new }
+                    startNextBatch()
+                }
+                // Keep the next batch running in the background while extracting this message.
+                startNextBatch()
+                if let error = batchErrors[id] {
+                    if !Task.isCancelled && !(error is CancellationError) && source.isMessageLevel(error) {
+                        failedReads += 1
+                        skip(id, error)
+                        continue
+                    }
+                    throw error
+                }
+                guard let fetched = prefetched[id] else { continue }
+                try await extract(id, fetched, source)
+            }
+            // If a look-ahead batch finished or is still running, keep its results if done;
+            // otherwise cancel cleanly only on error (let completed prefetches persist across clusters).
+            if let task = inFlight {
+                inFlight = nil
+                if let (map, seconds) = try? await task.value {
+                    timings.messageRequestSeconds += seconds
+                    let perMessage = map.isEmpty ? 0 : seconds / Double(map.count)
+                    for (id, result) in map {
+                        if case .success(let pair) = result {
+                            prefetched[id] = Fetched(message: pair.0, date: pair.1)
+                            if perMessage > 0 { messageTimings[id, default: MessageTiming()].fetchSeconds = perMessage }
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+            }
+        } catch {
+            if let task = inFlight {
+                task.cancel()
+                _ = try? await task.value
+            }
+            throw error
+        }
+    }
+
     /// Extracts one fetched message and commits its evidence. Throws only on cancellation.
     private func extract(_ id: String, _ fetched: Fetched, _ source: Source) async throws {
         onUpdate(self, false)
@@ -534,7 +656,10 @@ extension MailScan {
         }
         do {
             let found: [MailEvidence]
-            if completion != nil, let template = completionTemplates[id], let fastExtract = source.extractCompletion {
+            let template: MailEvidence? = completion != nil
+                ? completionTemplates[id]
+                : clusterSiblingTemplate(for: id)
+            if let template, let fastExtract = source.extractCompletion {
                 found = try await fastExtract(fetched.message, fetched.date, id, template)
             } else {
                 found = try await source.extract(fetched.message, fetched.date, id)
@@ -550,6 +675,30 @@ extension MailScan {
             failedReads += 1
             skip(id, error)
         }
+    }
+
+    /// During triage, once an earlier message in the same cluster has cleanly settled a single
+    /// inferable billing event (known merchant, `.charge` or `.upcomingCharge`), later sample
+    /// siblings of that same cluster can try the deterministic sibling fast path (which falls back
+    /// to full extraction on any status change, currency mismatch, or sharp price divergence).
+    private func clusterSiblingTemplate(for id: String) -> MailEvidence? {
+        guard clusters.indices.contains(clusterIndex) else { return nil }
+        let cluster = clusters[clusterIndex]
+        guard cluster.headers.contains(where: { $0.id == id }) else { return nil }
+        var template: MailEvidence?
+        for header in cluster.headers where header.id != id {
+            guard let items = read[header.id] else { continue }
+            guard items.count == 1, let only = items.first,
+                  MailTriage.inferableKinds.contains(only.kind),
+                  !MerchantResolver.isUnknown(only.merchant) else { return nil }
+            if let existing = template {
+                guard MerchantResolver.isSame(existing.merchant, only.merchant),
+                      existing.channel == only.channel else { return nil }
+            } else {
+                template = only
+            }
+        }
+        return template
     }
 
     /// Evidence that names the mailbox owner as the merchant (a receipt addressed "Dear Ana Lima"

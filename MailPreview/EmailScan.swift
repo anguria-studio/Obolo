@@ -362,6 +362,7 @@ final class EmailScanSource {
                 return entry.header
             },
             message: { [self] id, readAllPDFs in try await message(id, readAllPDFs: readAllPDFs) },
+            fetchMessages: { [self] requests in try await fetchMessages(requests) },
             extract: { message, date, messageID in
                 try await MailExtraction.evidence(in: message, date: date, messageID: messageID)
             },
@@ -596,5 +597,67 @@ final class EmailScanSource {
                               subject: header.subject, sender: header.sender, recipient: header.to, messageID: messageID)
         }.value
         return (message, header.date)
+    }
+
+    /// Fetches a batch of messages by grouping requests per (account, folder, uidValidity),
+    /// running batched IMAP BODYSTRUCTURE + BODY.PEEK fetches, and decoding MIME/PDF off-main.
+    func fetchMessages(_ requests: [(id: String, readAllPDFs: Bool)]) async throws -> [String: Result<(BillingMessage, Date), Error>] {
+        guard !requests.isEmpty else { return [:] }
+        struct GroupKey: Hashable {
+            let account: Int
+            let folderName: [UInt8]
+            let uidValidity: UInt32
+        }
+        struct GroupItem {
+            let id: String
+            let entry: Located
+            let readAllPDFs: Bool
+        }
+        var results = [String: Result<(BillingMessage, Date), Error>]()
+        var groups = [GroupKey: (folder: IMAPFolder, items: [GroupItem])]()
+        var groupOrder = [GroupKey]()
+        for request in requests {
+            guard let entry = located[request.id] else {
+                results[request.id] = .failure(EmailError.messageUnavailable)
+                continue
+            }
+            let key = GroupKey(account: entry.account, folderName: entry.folder.name, uidValidity: entry.uidValidity)
+            if groups[key] == nil {
+                groupOrder.append(key)
+                groups[key] = (entry.folder, [])
+            }
+            groups[key]!.items.append(GroupItem(id: request.id, entry: entry, readAllPDFs: request.readAllPDFs))
+        }
+        for key in groupOrder {
+            try Task.checkCancellation()
+            guard let group = groups[key] else { continue }
+            let session = sessions[key.account]
+            let fetched = try await session.contents(group.folder,
+                                                     requests: group.items.map { ($0.entry.uid, $0.readAllPDFs) },
+                                                     uidValidity: key.uidValidity)
+            let toDecode: [(id: String, content: IMAPAccountSession.Content, header: MailTriage.Header, messageID: String?)] =
+                group.items.compactMap { item in
+                    guard let content = fetched[item.entry.uid] else {
+                        results[item.id] = .failure(EmailError.messageUnavailable)
+                        return nil
+                    }
+                    return (item.id, content, item.entry.header, item.entry.hasMessageID ? item.id : nil)
+                }
+            if !toDecode.isEmpty {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    toDecode.map { item -> (String, BillingMessage, Date) in
+                        let message = EmailMIME.message(structure: item.content.structure, plan: item.content.plan,
+                                                        texts: item.content.texts, pdfs: item.content.pdfs,
+                                                        subject: item.header.subject, sender: item.header.sender,
+                                                        recipient: item.header.to, messageID: item.messageID)
+                        return (item.id, message, item.header.date)
+                    }
+                }.value
+                for (id, message, date) in decoded {
+                    results[id] = .success((message, date))
+                }
+            }
+        }
+        return results
     }
 }
