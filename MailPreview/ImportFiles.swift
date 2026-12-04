@@ -98,6 +98,8 @@ struct ImportFileReader: Sendable {
     var normalizeMerchants: StatementMerchantNormalizer.BatchNormalizer? = nil
     /// Fallback ISO 4217 currency for CSV statements that omit currency codes/symbols.
     var defaultCurrency: String? = nil
+    /// Curated service catalog used to enrich CSV merchants with websites and logos.
+    var catalog: ServiceCatalog = .bundled
 
     /// The reader the app uses: on-device extraction for PDFs and on-device merchant
     /// normalization fallback for cryptic bank CSV descriptors.
@@ -171,6 +173,7 @@ struct ImportFileReader: Sendable {
                 fileKey: key,
                 fileName: name,
                 sourceURL: url,
+                catalog: catalog,
                 batchNormalizer: normalizeMerchants
             )
         } catch {

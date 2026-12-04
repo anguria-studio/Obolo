@@ -97,9 +97,15 @@ actor LogoFetcher: LogoFetching {
         guard let host = Subscription.normalizedDomain(domain) else { return (nil, nil) }
 
         let page = await iconLinkCandidates(forHost: host)
-        let logo = await bestLogo(host: host, pageLinks: page.regular, allowGoogleFallback: allowGoogleFallback)
-        guard logo != nil else { return (nil, nil) }
-        return (logo, await bestDarkImage(page.dark))
+        guard var logo = await bestLogo(host: host, pageLinks: page.regular, allowGoogleFallback: allowGoogleFallback) else {
+            return (nil, nil)
+        }
+        var dark = await bestDarkImage(page.dark)
+        if let split = AdaptiveSVG.split(logo) {
+            logo = split.light
+            if dark == nil { dark = split.dark }
+        }
+        return (logo, dark)
     }
 
     /// Only the site's own dark-mode icon, for a logo already on disk: one home-page

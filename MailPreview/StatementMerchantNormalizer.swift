@@ -60,8 +60,10 @@ enum StatementMerchantNormalizer {
         "LS", "CRV", "PP", "SDD", "SEPA", "POS", "EFT", "ACH", "WEB", "MOB",
     ]
 
-    /// Deterministically cleans one bank descriptor (and optional secondary detail column).
-    static func clean(_ raw: String, details: String? = nil) -> CleanedDescriptor {
+    /// Deterministically cleans one bank descriptor (and optional secondary detail column),
+    /// reconciling against `catalog` so well-known services pick up their website domain and
+    /// skip unnecessary LLM calls.
+    static func clean(_ raw: String, details: String? = nil, catalog: ServiceCatalog = .bundled) -> CleanedDescriptor {
         let primary = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let secondary = details?.trimmingCharacters(in: .whitespacesAndNewlines)
         let chosen: String
@@ -130,13 +132,16 @@ enum StatementMerchantNormalizer {
             text = primary
         }
 
-        let senderHint = extractedDomain.map { "billing@\($0)" } ?? ""
+        let catalogHit = catalog.reconcile(name: text, existingDomain: extractedDomain)
+        let catalogDomain = catalogHit.domain
+        let senderHint = catalogDomain.map { "billing@\($0)" } ?? ""
         let resolved = MerchantResolver.identity(named: text, sender: senderHint)
         let displayName = MerchantResolver.readable(resolved.name)
         let finalName = displayName.isEmpty ? text : displayName
-        let merchant = MerchantIdentity(name: finalName, key: resolved.key, domain: resolved.domain ?? extractedDomain)
+        let finalDomain = resolved.domain ?? catalogDomain
+        let merchant = MerchantIdentity(name: finalName, key: resolved.key, domain: finalDomain)
 
-        let needsLLM = extractedDomain == nil && looksCryptic(text: text, original: chosen)
+        let needsLLM = finalDomain == nil && catalogHit.service == nil && looksCryptic(text: text, original: chosen)
         return CleanedDescriptor(merchant: merchant, channel: channel, product: nil, needsLLM: needsLLM)
     }
 
@@ -149,15 +154,25 @@ enum StatementMerchantNormalizer {
         fileKey: String,
         fileName: String,
         sourceURL: URL?,
+        catalog: ServiceCatalog = .bundled,
         batchNormalizer: BatchNormalizer? = nil
     ) async throws -> [MailEvidence] {
         guard !statement.transactions.isEmpty else { return [] }
 
-        // Step 1: deterministic clean for every transaction.
+        // Step 1: deterministic clean + catalog reconciliation, memoized per unique raw descriptor.
         var cleaned: [(tx: StatementCSVParser.Transaction, result: CleanedDescriptor)] = []
         cleaned.reserveCapacity(statement.transactions.count)
+        var cleanCache: [String: CleanedDescriptor] = [:]
         for tx in statement.transactions {
-            cleaned.append((tx, clean(tx.rawDescription, details: tx.rawDetails)))
+            let cacheKey = tx.rawDetails.map { "\(tx.rawDescription)\u{1F}\($0)" } ?? tx.rawDescription
+            let result: CleanedDescriptor
+            if let cached = cleanCache[cacheKey] {
+                result = cached
+            } else {
+                result = clean(tx.rawDescription, details: tx.rawDetails, catalog: catalog)
+                cleanCache[cacheKey] = result
+            }
+            cleaned.append((tx, result))
         }
 
         // Step 2: find recurring cryptic debit keys and normalize them in small batches via LLM.
@@ -232,6 +247,7 @@ enum StatementMerchantNormalizer {
                 let trimmedName = model.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedName.isEmpty {
                     let validDomain = model.domain.flatMap { cleanDomain($0) }
+                        ?? catalog.domain(for: trimmedName)
                     let senderHint = validDomain.map { "billing@\($0)" } ?? ""
                     let resolved = MerchantResolver.identity(named: trimmedName, sender: senderHint)
                     let display = MerchantResolver.readable(resolved.name)

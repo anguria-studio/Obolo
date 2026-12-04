@@ -46,14 +46,45 @@ struct ServiceCatalog: Sendable {
 
     let services: [Service]
 
+    // Precomputed O(1) lookup indexes built once at init so reconciling thousands of CSV
+    // statement rows or Import result rows takes microseconds instead of scanning every service.
+    private let byExactName: [String: Service]
+    private let byWebsite: [String: [Service]]
+    private let byRoot: [String: [Service]]
+    private let byBrandKey: [String: [Service]]
+    private let foldedNames: [(folded: String, service: Service)]
+
     init(services: [Service]) {
         self.services = services
+        var exact: [String: Service] = [:]
+        var websites: [String: [Service]] = [:]
+        var roots: [String: [Service]] = [:]
+        var brands: [String: [Service]] = [:]
+        var folded: [(String, Service)] = []
+        exact.reserveCapacity(services.count)
+        folded.reserveCapacity(services.count)
+        for service in services {
+            let foldedName = Self.folded(service.name).text
+            folded.append((foldedName, service))
+            if exact[foldedName] == nil { exact[foldedName] = service }
+            websites[service.website, default: []].append(service)
+            roots[Self.registrableRoot(of: service.website), default: []].append(service)
+            for key in Self.serviceBrandKeys(service) {
+                brands[key, default: []].append(service)
+            }
+        }
+        self.byExactName = exact
+        self.byWebsite = websites
+        self.byRoot = roots
+        self.byBrandKey = brands
+        self.foldedNames = folded
     }
 
     /// The list decoded from `data`; nothing when it is missing or cannot be read, so a
     /// broken file costs the suggestions and never the app.
     init(data: Data?) {
-        services = data.flatMap { try? JSONDecoder().decode([Service].self, from: $0) } ?? []
+        let decoded = data.flatMap { try? JSONDecoder().decode([Service].self, from: $0) } ?? []
+        self.init(services: decoded)
     }
 
     /// The list bundled with the app, read once.
@@ -91,17 +122,205 @@ struct ServiceCatalog: Sendable {
     func service(named name: String) -> Service? {
         let target = Self.folded(name.trimmingCharacters(in: .whitespacesAndNewlines)).text
         guard !target.isEmpty else { return nil }
-        return services.first { Self.folded($0.name).text == target }
+        return byExactName[target]
     }
 
-    /// The service an Import suggestion is: its exact name first, else the only service
-    /// whose website is `domain`. Several services share some domains (two plans on one
-    /// site): then none, unless the name says which.
-    func service(forDomain domain: String?, name: String) -> Service? {
+    /// The service an Import suggestion is: exact product/name match first, else an unshared
+    /// website, else a unique brand-stem or domain-label match (e.g. "Spotify" → "Spotify Premium",
+    /// "Iliad" → "Iliad Italia", "OpenAI" → "ChatGPT"). Ambiguous multi-service brands (such as
+    /// "Apple", "GitHub", "Google", "Vodafone") return nil so Obolo never guesses the wrong plan.
+    func service(forDomain domain: String?, name: String, product: String? = nil) -> Service? {
+        if let product, let match = serviceMatchingProduct(product) { return match }
         if let named = service(named: name) { return named }
-        guard let domain = Subscription.normalizedDomain(domain) else { return nil }
-        let matches = services.filter { $0.website == domain }
-        return matches.count == 1 ? matches[0] : nil
+        if let domain = Subscription.normalizedDomain(domain) {
+            if let exact = byWebsite[domain] {
+                return exact.count == 1 ? exact[0] : nil
+            }
+            let root = Self.registrableRoot(of: domain)
+            if let byRootMatches = byRoot[root], byRootMatches.count == 1 {
+                return byRootMatches[0]
+            }
+        }
+        let stemMatches = servicesMatchingBrand(name)
+        return stemMatches.count == 1 ? stemMatches[0] : nil
+    }
+
+    /// Single-pass lookup returning both the uniquely matched `Service` (if any) and the
+    /// resolved logo/website domain (including shared root domains for multi-service brands
+    /// such as "Apple" → "apple.com").
+    func reconcile(name: String, product: String? = nil, existingDomain: String? = nil) -> (service: Service?, domain: String?) {
+        let normalizedExisting = Subscription.normalizedDomain(existingDomain)
+        let matched = service(forDomain: normalizedExisting, name: name, product: product)
+        if let normalizedExisting {
+            return (matched, normalizedExisting)
+        }
+        if let matched {
+            return (matched, matched.website)
+        }
+        let brandMatches = servicesMatchingBrand(name)
+        guard !brandMatches.isEmpty else { return (nil, nil) }
+        let roots = Set(brandMatches.map { Self.registrableRoot(of: $0.website) })
+        if roots.count == 1, let only = roots.first { return (nil, only) }
+        let target = Self.compactKey(name)
+        let matchingRoots = roots.filter { Self.domainLabel(of: $0) == target }
+        return (nil, matchingRoots.count == 1 ? matchingRoots.first : nil)
+    }
+
+    /// The website a merchant's logo and prefill can use: `existingDomain` when already known,
+    /// else a uniquely matched service's website, else a shared root domain when an ambiguous
+    /// multi-service brand maps cleanly to one company site (e.g. "Apple" → "apple.com",
+    /// "GitHub" → "github.com", "Adobe" → "adobe.com").
+    func domain(for merchantName: String, product: String? = nil, existingDomain: String? = nil) -> String? {
+        reconcile(name: merchantName, product: product, existingDomain: existingDomain).domain
+    }
+
+    /// Matches a product string such as "iCloud+ with 200 GB (Monthly)" against catalog names.
+    private func serviceMatchingProduct(_ raw: String) -> Service? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let exact = service(named: trimmed) { return exact }
+        let foldedProduct = Self.folded(trimmed).text
+        var best: Service?
+        var tied = false
+        for entry in foldedNames {
+            let name = entry.folded
+            guard name.count >= 4, foldedProduct.hasPrefix(name) else { continue }
+            if foldedProduct.count > name.count {
+                let next = foldedProduct[foldedProduct.index(foldedProduct.startIndex, offsetBy: name.count)]
+                guard next == " " || next == "(" || next == "-" || next == "–" || next == "/" else { continue }
+            }
+            if let current = best {
+                if entry.service.name.count > current.name.count {
+                    best = entry.service
+                    tied = false
+                } else if entry.service.name.count == current.name.count {
+                    tied = true
+                }
+            } else {
+                best = entry.service
+            }
+        }
+        return tied ? nil : best
+    }
+
+    /// Billing-company names that appear on bank statements instead of the consumer product name.
+    private static let billingAliases: [String: String] = [
+        "openai": "chatgpt",
+        "anthropic": "claude",
+        "xai": "grok",
+    ]
+
+    /// Plan, tier, and country suffixes stripped when deriving a catalog service's brand stem.
+    private static let brandStripSuffixes: [String] = [
+        "personal plan", "switch online", "game pass", "creative cloud", "acrobat pro",
+        "coding plan", "developer program", "music unlimited", "music premium", "by vercel",
+        "m plan", "ai pro", "premium", "pro", "plus", "turbo", "nitro", "go", "online",
+        "vpn", "select", "vibe", "italia", "spain", "france", "uk", "us", "clubs uk",
+    ]
+
+    private func servicesMatchingBrand(_ raw: String) -> [Service] {
+        let cleaned = Self.brandKey(raw)
+        guard cleaned.count >= 3 else { return [] }
+        let query = Self.billingAliases[cleaned] ?? cleaned
+        return byBrandKey[query] ?? []
+    }
+
+    private static func serviceBrandKeys(_ service: Service) -> Set<String> {
+        var keys = Set<String>()
+        var text = folded(service.name).text
+        // Remove parentheticals like "(SuperGrok)" or "(Wenxin)".
+        if let paren = text.firstIndex(of: "(") {
+            text = String(text[..<paren]).trimmingCharacters(in: .whitespaces)
+        }
+        let fullKey = compactKey(text)
+        if !fullKey.isEmpty { keys.insert(fullKey) }
+
+        // Strip leading "the " or "super ".
+        var stem = text
+        for lead in ["the ", "super "] where stem.hasPrefix(lead) {
+            stem = String(stem.dropFirst(lead.count))
+        }
+        // Strip one or two trailing plan/tier/country descriptors ("Spotify Premium" → "spotify",
+        // "Iliad Italia" → "iliad", "Apple TV" → keep "apple tv" AND first brand word if multi-word
+        // brand shares a root like "Apple ...").
+        var changed = true
+        while changed {
+            changed = false
+            for suffix in brandStripSuffixes where stem.hasSuffix(" " + suffix) {
+                let candidate = String(stem.dropLast(suffix.count + 1)).trimmingCharacters(in: .whitespaces)
+                if candidate.count >= 2 {
+                    stem = candidate
+                    changed = true
+                    break
+                }
+            }
+        }
+        let stemKey = compactKey(stem)
+        if stemKey.count >= 3 { keys.insert(stemKey) }
+
+        // First distinctive word for multi-word brand families ("Apple TV", "Google One", "GitHub Pro")
+        // so ambiguous multi-service families collide properly and share a root domain.
+        let words = stem.split(whereSeparator: \.isWhitespace).map(String.init)
+        if words.count >= 2 {
+            let first = compactKey(words[0])
+            let rootLabel = domainLabel(of: registrableRoot(of: service.website))
+            if first.count >= 3 && first == rootLabel {
+                keys.insert(first)
+            }
+        }
+
+        // Domain label ("spotify.com" → "spotify", "duolingo.com" → "duolingo").
+        let label = domainLabel(of: registrableRoot(of: service.website))
+        if label.count >= 3 { keys.insert(label) }
+        return keys
+    }
+
+    private static let legalSuffixes: Set<String> = [
+        "inc", "llc", "ltd", "limited", "corp", "corporation", "co", "gmbh", "ag",
+        "sa", "sas", "sarl", "spa", "srl", "srls", "bv", "nv", "ab", "as", "oy", "plc", "sl",
+    ]
+
+    private static func brandKey(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        for lead in ["the ", "super "] where text.hasPrefix(lead) {
+            text = String(text.dropFirst(lead.count))
+        }
+        var words: [String] = []
+        var current = ""
+        for ch in text {
+            if ch.isLetter || ch.isNumber {
+                current.append(ch)
+            } else if !current.isEmpty {
+                words.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty { words.append(current) }
+        while words.count > 1, let last = words.last, legalSuffixes.contains(last) {
+            words.removeLast()
+        }
+        return words.joined()
+    }
+
+    private static func compactKey(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func registrableRoot(of host: String) -> String {
+        let labels = host.lowercased().split(separator: ".").map(String.init)
+        guard labels.count >= 2 else { return host.lowercased() }
+        let twoPartSuffixes: Set<String> = ["co.uk", "org.uk", "com.au", "com.br", "co.jp", "co.nz"]
+        let lastTwo = labels.suffix(2).joined(separator: ".")
+        if twoPartSuffixes.contains(lastTwo), labels.count >= 3 {
+            return labels.suffix(3).joined(separator: ".")
+        }
+        return lastTwo
+    }
+
+    private static func domainLabel(of root: String) -> String {
+        compactKey(String(root.split(separator: ".").first ?? Substring(root)))
     }
 
     /// Every website in the list, once each, in list order: what the logo prefetch fetches.

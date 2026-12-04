@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import OboloCore
 
 /// The logos of the services in Obolo's list, kept on this Mac so the Name field's
 /// suggestions, Import's rows and the New subscription sheet show them without asking the
@@ -45,8 +46,13 @@ struct ServiceLogoStore: Sendable {
     }
 
     func load(_ domain: String) -> MailFinderLogoData? {
-        guard let urls = urls(domain), let logo = try? Data(contentsOf: urls.logo) else { return nil }
-        return MailFinderLogoData(logo: logo, dark: try? Data(contentsOf: urls.dark))
+        guard let urls = urls(domain), var logo = try? Data(contentsOf: urls.logo) else { return nil }
+        var dark = try? Data(contentsOf: urls.dark)
+        if let split = AdaptiveSVG.split(logo) {
+            logo = split.light
+            if dark == nil { dark = split.dark }
+        }
+        return MailFinderLogoData(logo: logo, dark: dark)
     }
 
     func save(_ data: MailFinderLogoData, for domain: String) throws {

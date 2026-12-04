@@ -58,7 +58,7 @@ struct ImportScreen: View {
                 finder: finder, library: mailImport.library(model), added: mailImport.added,
                 addedThisVisit: mailImport.addedThisVisit,
                 unavailableReason: mailImport.unavailableReason(model),
-                logo: { mailImport.logoImages(for: MailFinderPresentation.logoDomain($0)) },
+                logo: { mailImport.logoImages(for: mailImport.resolvedDomain(for: $0)) },
                 sourceTile: mailImport.sourceTile,
                 sourceLogo: mailImport.accountLogos.images(for: mailImport.sourceLogoDomain),
                 storedEnd: mailImport.storedEnd,

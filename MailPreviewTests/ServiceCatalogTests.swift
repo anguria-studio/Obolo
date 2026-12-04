@@ -128,6 +128,42 @@ import Testing
         #expect(Self.catalog.service(forDomain: "shop.example", name: "Unknown shop") == nil)
     }
 
+    @Test func brandStemAndProductReconciliationMatchesUniqueServicesWithoutGuessingAmbiguousFamilies() {
+        let rich = ServiceCatalog(services: [
+            Service(name: "Spotify Premium", category: "Music", website: "spotify.com", manageURL: "https://www.spotify.com/account/"),
+            Service(name: "Iliad Italia", category: "Utilities & telecom", website: "iliad.it", manageURL: "https://www.iliad.it/account/"),
+            Service(name: "Super Duolingo", category: "Other", website: "duolingo.com"),
+            Service(name: "ChatGPT", category: "AI tools", website: "chatgpt.com"),
+            Service(name: "Claude", category: "AI tools", website: "claude.ai"),
+            Service(name: "iCloud+", category: "Cloud storage", website: "icloud.com"),
+            Service(name: "Apple TV", category: "Streaming", website: "tv.apple.com"),
+            Service(name: "Apple Music", category: "Music", website: "music.apple.com"),
+            Service(name: "Apple One", category: "Other", website: "apple.com"),
+            Service(name: "GitHub Pro", category: "Software", website: "github.com"),
+            Service(name: "GitHub Copilot", category: "AI tools", website: "github.com"),
+            Service(name: "Vodafone Italia", category: "Utilities & telecom", website: "vodafone.it"),
+            Service(name: "Vodafone UK", category: "Utilities & telecom", website: "vodafone.co.uk"),
+        ])
+
+        // Plan/country-suffixed and parent-company billing names match uniquely.
+        #expect(rich.service(forDomain: nil, name: "Spotify")?.name == "Spotify Premium")
+        #expect(rich.service(forDomain: nil, name: "Iliad")?.name == "Iliad Italia")
+        #expect(rich.service(forDomain: nil, name: "Duolingo")?.name == "Super Duolingo")
+        #expect(rich.service(forDomain: nil, name: "OpenAI")?.name == "ChatGPT")
+        #expect(rich.service(forDomain: nil, name: "Anthropic")?.name == "Claude")
+        // Product name disambiguates multi-service brands (e.g. Apple + iCloud+ with 200 GB).
+        #expect(rich.service(forDomain: "apple.com", name: "Apple", product: "iCloud+ with 200 GB (Monthly)")?.name == "iCloud+")
+
+        // Ambiguous families never guess a single service/category...
+        #expect(rich.service(forDomain: nil, name: "Apple") == nil)
+        #expect(rich.service(forDomain: nil, name: "GitHub") == nil)
+        #expect(rich.service(forDomain: nil, name: "Vodafone") == nil)
+        // ...but still resolve their shared root domain for logos when unambiguous.
+        #expect(rich.domain(for: "Apple") == "apple.com")
+        #expect(rich.domain(for: "GitHub") == "github.com")
+        #expect(rich.domain(for: "Vodafone") == nil)
+    }
+
     @Test func domainsOnceEachInListOrder() {
         #expect(Self.catalog.domains == ["one.google.com", "dropbox.com", "dribbble.com", "dreamhost.com", "netflix.com",
                                          "creme.example", "spotify.com", "github.com"])

@@ -113,13 +113,14 @@ extension MailFinderPresentation {
     /// suggestion's. An unnamed merchant behind an intermediary has no website of its own.
     /// The source row's provider logo is not here: it is the account's (`accountLogoRequests`).
     static func logoRequests(suggestions: [SubscriptionCandidate], dismissed: [DismissedMerchant],
-                             done: Set<String> = []) -> LogoRequests {
+                             done: Set<String> = [],
+                             resolveDomain: (MerchantIdentity, String?) -> String? = { merchant, _ in logoDomain(merchant) }) -> LogoRequests {
         var seen = done
         var requests = LogoRequests()
-        for domain in suggestions.compactMap({ logoDomain($0.merchant) }) where seen.insert(domain).inserted {
+        for domain in suggestions.compactMap({ resolveDomain($0.merchant, $0.product) }) where seen.insert(domain).inserted {
             requests.first.append(domain)
         }
-        for domain in dismissed.compactMap({ logoDomain($0.merchant) }) where seen.insert(domain).inserted {
+        for domain in dismissed.compactMap({ resolveDomain($0.merchant, nil) }) where seen.insert(domain).inserted {
             requests.later.append(domain)
         }
         return requests

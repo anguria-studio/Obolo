@@ -283,4 +283,73 @@ import Testing
         #expect(decoded.row == nil)
         #expect(!decoded.dateIsGuess)
     }
+
+    @Test @MainActor func csvImportReconcilesMerchantsAgainstServiceCatalogForWebsiteCategoryManageURLAndLogo() async throws {
+        let catalog = ServiceCatalog(services: [
+            .init(name: "Spotify Premium", category: "Music", website: "spotify.com", manageURL: "https://www.spotify.com/account/"),
+            .init(name: "Iliad Italia", category: "Utilities & telecom", website: "iliad.it", manageURL: "https://www.iliad.it/account/"),
+            .init(name: "ChatGPT", category: "AI tools", website: "chatgpt.com"),
+            .init(name: "Apple TV", category: "Streaming", website: "tv.apple.com"),
+            .init(name: "Apple Music", category: "Music", website: "music.apple.com"),
+        ])
+        let csv = """
+        Started Date,Description,Amount,Currency,State
+        2026-07-05 10:00:00,Spotify,-10.99,EUR,COMPLETED
+        2026-08-05 10:00:00,Spotify,-10.99,EUR,COMPLETED
+        2026-09-05 10:00:00,Spotify,-10.99,EUR,COMPLETED
+        2026-10-05 10:00:00,Spotify,-10.99,EUR,COMPLETED
+        2026-07-10 10:00:00,Iliad,-9.99,EUR,COMPLETED
+        2026-08-10 10:00:00,Iliad,-9.99,EUR,COMPLETED
+        2026-09-10 10:00:00,Iliad,-9.99,EUR,COMPLETED
+        2026-10-10 10:00:00,Iliad,-9.99,EUR,COMPLETED
+        2026-07-15 10:00:00,OpenAI,-20.00,EUR,COMPLETED
+        2026-08-15 10:00:00,OpenAI,-20.00,EUR,COMPLETED
+        2026-09-15 10:00:00,OpenAI,-20.00,EUR,COMPLETED
+        2026-10-15 10:00:00,OpenAI,-20.00,EUR,COMPLETED
+        2026-07-20 10:00:00,Apple,-2.99,EUR,COMPLETED
+        2026-08-20 10:00:00,Apple,-2.99,EUR,COMPLETED
+        2026-09-20 10:00:00,Apple,-2.99,EUR,COMPLETED
+        2026-10-20 10:00:00,Apple,-2.99,EUR,COMPLETED
+        """
+        let reader = ImportFileReader(extractDocument: { _ in [] }, defaultCurrency: "EUR", catalog: catalog)
+        let read = await reader.read(Data(csv.utf8), name: "revolut.csv", fileDate: nil, url: nil)
+        #expect(read.outcome == .found)
+
+        let ledger = SubscriptionLedger.build(from: read.evidence, asOf: day("2026-11-01"))
+        let byKey = Dictionary(uniqueKeysWithValues: ledger.candidates.map { ($0.merchant.key, $0) })
+
+        // Even though Revolut's descriptions carry no domains, catalog reconciliation attaches them
+        // so Import rows get logos immediately and Add pre-fills website, category, and Manage URL.
+        let spotify = try #require(byKey["spotify"])
+        #expect(spotify.merchant.domain == "spotify.com")
+        let iliad = try #require(byKey["iliad"])
+        #expect(iliad.merchant.domain == "iliad.it")
+        let openai = try #require(byKey["openai"])
+        #expect(openai.merchant.domain == "chatgpt.com")
+        let apple = try #require(byKey["apple"])
+        #expect(apple.merchant.domain == "apple.com")
+
+        let mailImport = MailImport()
+        mailImport.services = catalog
+        let host = MailImportTests.FakeHost()
+
+        let spotifyPrefill = mailImport.listFilled(P.prefill(spotify), merchant: spotify.merchant, product: spotify.product, model: host)
+        #expect(spotifyPrefill.website == "spotify.com")
+        #expect(spotifyPrefill.categoryID == ServiceCatalog.categoryID(for: "Music", in: Category.seeded))
+        #expect(spotifyPrefill.manageURLText == "https://www.spotify.com/account/")
+
+        let iliadPrefill = mailImport.listFilled(P.prefill(iliad), merchant: iliad.merchant, product: iliad.product, model: host)
+        #expect(iliadPrefill.website == "iliad.it")
+        #expect(iliadPrefill.categoryID == ServiceCatalog.categoryID(for: "Utilities & telecom", in: Category.seeded))
+        #expect(iliadPrefill.manageURLText == "https://www.iliad.it/account/")
+
+        let openaiPrefill = mailImport.listFilled(P.prefill(openai), merchant: openai.merchant, product: openai.product, model: host)
+        #expect(openaiPrefill.website == "chatgpt.com")
+        #expect(openaiPrefill.categoryID == ServiceCatalog.categoryID(for: "AI tools", in: Category.seeded))
+
+        // Apple is ambiguous across Apple TV / Apple Music: website fills for the logo, category stays unset.
+        let applePrefill = mailImport.listFilled(P.prefill(apple), merchant: apple.merchant, product: apple.product, model: host)
+        #expect(applePrefill.website == "apple.com")
+        #expect(applePrefill.categoryID == nil)
+    }
 }

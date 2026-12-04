@@ -69,8 +69,18 @@ final class MailFinderLogos {
                 let found = await fetch(domain)
                 guard let self, !Task.isCancelled, self.running[domain] != nil else { return }
                 self.running[domain] = nil
-                if let found, let image = NSImage(data: found.logo) {
-                    self.logos[domain] = Logo(data: found, image: image, dark: found.dark.flatMap(NSImage.init(data:)))
+                if let found {
+                    let normalized: MailFinderLogoData
+                    if let split = AdaptiveSVG.split(found.logo) {
+                        normalized = MailFinderLogoData(logo: split.light, dark: found.dark ?? split.dark)
+                    } else {
+                        normalized = found
+                    }
+                    if let image = NSImage(data: normalized.logo) {
+                        self.logos[domain] = Logo(data: normalized, image: image, dark: normalized.dark.flatMap(NSImage.init(data:)))
+                    } else {
+                        self.failed.insert(domain)
+                    }
                 } else {
                     self.failed.insert(domain)
                 }

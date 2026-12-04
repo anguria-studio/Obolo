@@ -244,3 +244,84 @@ public enum LogoCandidates {
         return url
     }
 }
+
+/// Splits an adaptive SVG favicon that embeds `@media (prefers-color-scheme: dark)` rules
+/// (such as ChatGPT's icon) into explicit light and dark SVG variants.
+///
+/// Without splitting, rendering an adaptive SVG on a white icon tile in Dark Mode causes
+/// CoreSVG to evaluate `prefers-color-scheme: dark` and paint a white mark on a white square.
+public enum AdaptiveSVG {
+    /// Returns explicit `(light, dark)` SVG bytes when `data` is an SVG with a
+    /// `prefers-color-scheme: dark` media query; otherwise `nil`.
+    public static func split(_ data: Data) -> (light: Data, dark: Data)? {
+        guard data.count < 512_000,
+              let text = String(data: data, encoding: .utf8),
+              let head = text.prefix(512).lowercased() as String?,
+              head.contains("<svg"),
+              text.range(of: "prefers-color-scheme", options: .caseInsensitive) != nil
+        else { return nil }
+
+        guard let light = rewrite(text, darkMode: false),
+              let dark = rewrite(text, darkMode: true)
+        else { return nil }
+        return (Data(light.utf8), Data(dark.utf8))
+    }
+
+    private static func rewrite(_ svg: String, darkMode: Bool) -> String? {
+        var output = ""
+        var cursor = svg.startIndex
+        var transformedDark = false
+
+        while let mediaRange = svg.range(of: "@media", options: .caseInsensitive, range: cursor..<svg.endIndex) {
+            output.append(contentsOf: svg[cursor..<mediaRange.lowerBound])
+            guard let openBrace = svg[mediaRange.upperBound...].firstIndex(of: "{") else {
+                output.append(contentsOf: svg[mediaRange.lowerBound...])
+                cursor = svg.endIndex
+                break
+            }
+            let condition = svg[mediaRange.upperBound..<openBrace]
+                .lowercased()
+                .filter { !$0.isWhitespace }
+
+            // Find the matching closing brace for this `@media { ... }` block.
+            var depth = 0
+            var scan = openBrace
+            var closeBrace: String.Index?
+            while scan < svg.endIndex {
+                let ch = svg[scan]
+                if ch == "{" { depth += 1 }
+                else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        closeBrace = scan
+                        break
+                    }
+                }
+                scan = svg.index(after: scan)
+            }
+            guard let closeBrace else {
+                output.append(contentsOf: svg[mediaRange.lowerBound...])
+                cursor = svg.endIndex
+                break
+            }
+
+            let inner = svg[svg.index(after: openBrace)..<closeBrace]
+            let isDarkRule = condition.contains("prefers-color-scheme:dark")
+            let isLightRule = condition.contains("prefers-color-scheme:light")
+
+            if isDarkRule {
+                transformedDark = true
+                if darkMode { output.append(contentsOf: inner) }
+            } else if isLightRule {
+                if !darkMode { output.append(contentsOf: inner) }
+            } else {
+                output.append(contentsOf: svg[mediaRange.lowerBound...closeBrace])
+            }
+            cursor = svg.index(after: closeBrace)
+        }
+
+        guard transformedDark else { return nil }
+        output.append(contentsOf: svg[cursor...])
+        return output
+    }
+}

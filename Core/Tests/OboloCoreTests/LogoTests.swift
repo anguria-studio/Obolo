@@ -345,4 +345,33 @@ struct LogoTests {
         let data = try DocumentStore.makeEncoder().encode(off)
         #expect(try DocumentStore.makeDecoder().decode(Settings.self, from: data).useGoogleFaviconFallback == false)
     }
+
+    @Test("An adaptive SVG favicon splits into explicit light and dark variants")
+    func adaptiveSVGSplitsIntoLightAndDark() throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180" fill="none">
+          <style>
+            :root { fill: #000; }
+            @media (prefers-color-scheme: dark) {
+              :root { fill: #fff; }
+            }
+          </style>
+          <path d="M0 0h10v10z"/>
+        </svg>
+        """
+        let split = try #require(AdaptiveSVG.split(Data(svg.utf8)))
+        let light = try #require(String(data: split.light, encoding: .utf8))
+        let dark = try #require(String(data: split.dark, encoding: .utf8))
+
+        #expect(!light.contains("prefers-color-scheme"))
+        #expect(light.contains("fill: #000"))
+        #expect(!light.contains("fill: #fff"))
+
+        #expect(!dark.contains("prefers-color-scheme"))
+        #expect(dark.contains("fill: #fff"))
+
+        // Plain SVGs and PNGs are left untouched.
+        #expect(AdaptiveSVG.split(Data("<svg><rect fill=\"#000\"/></svg>".utf8)) == nil)
+        #expect(AdaptiveSVG.split(Data([0x89, 0x50, 0x4E, 0x47])) == nil)
+    }
 }

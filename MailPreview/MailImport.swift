@@ -233,7 +233,7 @@ final class MailImport {
     /// suggestion is right now.
     func add(_ candidate: SubscriptionCandidate, model: any MailImportHost) {
         open(id: candidate.id, prefill: listFilled(MailFinderPresentation.prefill(candidate), merchant: candidate.merchant,
-                                                   model: model), model: model)
+                                                   product: candidate.product, model: model), model: model)
     }
 
     /// "Add anyway" on a merchant the scan left out: the same sheet, filled in with what its
@@ -243,12 +243,26 @@ final class MailImport {
              model: model)
     }
 
-    /// The prefill with what Obolo's list knows about the merchant (found by its name, else
-    /// by its website), where the scan found nothing.
-    func listFilled(_ prefill: SubscriptionFormPrefill, merchant: MerchantIdentity,
+    /// The prefill with what Obolo's list knows about the merchant (found by product, name,
+    /// website, or unique brand stem), where the scan found nothing. Even when a multi-service
+    /// brand (such as Apple or GitHub) has no unique category, its website is still filled so
+    /// the Add sheet gets the logo and domain.
+    func listFilled(_ prefill: SubscriptionFormPrefill, merchant: MerchantIdentity, product: String? = nil,
                     model: any MailImportHost) -> SubscriptionFormPrefill {
-        let service = services.service(forDomain: MailFinderPresentation.logoDomain(merchant), name: merchant.name)
-        return ServiceCatalog.filling(prefill, from: service, categories: model.importCategories)
+        let domain = MailFinderPresentation.logoDomain(merchant)
+        let service = services.service(forDomain: domain, name: merchant.name, product: product)
+        var filled = ServiceCatalog.filling(prefill, from: service, categories: model.importCategories)
+        let website = filled.website?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if website.isEmpty, let catalogDomain = services.domain(for: merchant.name, product: product, existingDomain: domain) {
+            filled.website = catalogDomain
+        }
+        return filled
+    }
+
+    /// The domain a merchant's logo comes from: its own domain first, else reconciled via `services`.
+    func resolvedDomain(for merchant: MerchantIdentity, product: String? = nil) -> String? {
+        guard !MerchantResolver.isUnknown(merchant) else { return nil }
+        return MailFinderPresentation.logoDomain(merchant) ?? services.domain(for: merchant.name, product: product)
     }
 
     private func open(id: String, prefill: SubscriptionFormPrefill, model: any MailImportHost) {
@@ -469,7 +483,10 @@ final class MailImport {
         let library = library(model)
         let groups = MailFinderPresentation.groups(finder.candidates, library: library, addedHere: Set(added.values))
         return MailFinderPresentation.logoRequests(suggestions: groups.main + groups.inLibrary.map(\.candidate),
-                                                   dismissed: finder.dismissed, done: done)
+                                                   dismissed: finder.dismissed, done: done) { [services] merchant, product in
+            guard !MerchantResolver.isUnknown(merchant) else { return nil }
+            return MailFinderPresentation.logoDomain(merchant) ?? services.domain(for: merchant.name, product: product)
+        }
     }
 
     /// The providers of the accounts the results read, in order: the one saved with the
