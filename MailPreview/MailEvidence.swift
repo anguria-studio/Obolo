@@ -2,7 +2,7 @@ import Foundation
 import OboloCore
 
 /// Who is charging. `key` is the comparison identity. `name` is what the user reads.
-struct MerchantIdentity: Hashable, Sendable {
+struct MerchantIdentity: Hashable, Sendable, Codable {
     let name: String
     let key: String
     /// Registrable sender domain when the merchant wrote directly.
@@ -14,9 +14,9 @@ struct MerchantIdentity: Hashable, Sendable {
 /// and every decision about subscriptions is made over a merchant's series of evidence.
 struct MailEvidence: Identifiable, Sendable {
     /// How the message reached the user. A payment intermediary is a channel, never the merchant.
-    enum Channel: String, Sendable { case direct, payPal, googlePlay, appStore, processor }
+    enum Channel: String, Sendable, Codable { case direct, payPal, googlePlay, appStore, processor }
 
-    enum Kind: String, Sendable, CaseIterable {
+    enum Kind: String, Sendable, CaseIterable, Codable {
         /// Money was taken: a receipt, a paid invoice, a payment confirmation.
         case charge
         /// A dated or priced charge that has not happened yet: renewal reminder, issued invoice.
@@ -38,7 +38,7 @@ struct MailEvidence: Identifiable, Sendable {
 
     /// `stated` was read from the message. `inferred` was propagated from sibling
     /// messages with the same sender and subject pattern without reading the body.
-    enum Certainty: String, Sendable { case stated, inferred }
+    enum Certainty: String, Sendable, Codable { case stated, inferred }
 
     let messageID: String
     /// When the event happened: the transaction date when the message states one, else the message date.
@@ -66,19 +66,62 @@ struct MailEvidence: Identifiable, Sendable {
     var excerpt = ""
     var subject = ""
     var sender = ""
+    /// The message link, or for a file chosen this session the file itself (Open). Never
+    /// kept on disk: after a relaunch a file has no link.
     var sourceURL: URL? = nil
+    /// Set when the evidence came from a file the user chose, not from Mail.
+    var file: FileSource? = nil
 
     var id: String { [messageID, merchant.key, kind.rawValue, product ?? ""].joined(separator: "\u{1F}") }
 }
 
+/// What Import keeps on disk of a message (`ImportResultsStore`): what the results screen
+/// and its Add read, plus what the ledger needs to rebuild kept results unchanged when files
+/// join them: the two references that count a payment once, the sender that names the
+/// merchant, and the payment method. The source link stays in memory; a mail link is rebuilt
+/// from `messageID`. For a file, its name, page and whether its date is a guess: never its
+/// path, bytes or text.
+extension MailEvidence: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case messageID, date, channel, merchant, product, kind, certainty, amount, isIntroductoryAmount, currency,
+             statedCycle, nextChargeDate, accessEnds, excerpt, subject, sender, reference, subscriptionReference,
+             paymentMethod, file
+    }
+
+    /// The sender and the payment method are absent from results kept before they were stored.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        messageID = try c.decode(String.self, forKey: .messageID)
+        date = try c.decode(Date.self, forKey: .date)
+        channel = try c.decode(Channel.self, forKey: .channel)
+        merchant = try c.decode(MerchantIdentity.self, forKey: .merchant)
+        product = try c.decodeIfPresent(String.self, forKey: .product)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        certainty = try c.decode(Certainty.self, forKey: .certainty)
+        amount = try c.decodeIfPresent(Decimal.self, forKey: .amount)
+        isIntroductoryAmount = try c.decode(Bool.self, forKey: .isIntroductoryAmount)
+        currency = try c.decodeIfPresent(String.self, forKey: .currency)
+        statedCycle = try c.decodeIfPresent(BillingCycle.self, forKey: .statedCycle)
+        nextChargeDate = try c.decodeIfPresent(Date.self, forKey: .nextChargeDate)
+        accessEnds = try c.decodeIfPresent(Date.self, forKey: .accessEnds)
+        excerpt = try c.decode(String.self, forKey: .excerpt)
+        subject = try c.decode(String.self, forKey: .subject)
+        sender = try c.decodeIfPresent(String.self, forKey: .sender) ?? ""
+        reference = try c.decodeIfPresent(String.self, forKey: .reference)
+        subscriptionReference = try c.decodeIfPresent(String.self, forKey: .subscriptionReference)
+        paymentMethod = try c.decodeIfPresent(String.self, forKey: .paymentMethod)
+        file = try c.decodeIfPresent(FileSource.self, forKey: .file)
+    }
+}
+
 /// A subscription the scan proposes, backed by one merchant's evidence.
-struct SubscriptionCandidate: Identifiable, Sendable {
-    enum Status: String, Sendable { case active, trial, cancelledWithAccess, paymentProblem }
+struct SubscriptionCandidate: Identifiable, Sendable, Codable {
+    enum Status: String, Sendable, Codable { case active, trial, cancelledWithAccess, paymentProblem }
 
     /// `confirmed`: repeated charges at a regular interval, recent enough to be current.
     /// `likely`: one charge plus stated recurring terms, or a short regular series.
     /// `review`: recurrence is plausible but the price, interval or currency of the evidence is open.
-    enum Confidence: Int, Sendable, Comparable {
+    enum Confidence: Int, Sendable, Comparable, Codable {
         case review, likely, confirmed
         static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     }
@@ -114,8 +157,8 @@ struct SubscriptionCandidate: Identifiable, Sendable {
 
 /// A merchant the scan looked at and left out, with the reason. Shown collapsed so
 /// a wrong exclusion can be seen and recovered.
-struct DismissedMerchant: Identifiable, Sendable {
-    enum Reason: String, Sendable {
+struct DismissedMerchant: Identifiable, Sendable, Codable {
+    enum Reason: String, Sendable, Codable {
         /// Irregular or usage-priced payments.
         case usage
         /// A single purchase with no recurring terms.

@@ -2,56 +2,40 @@ import AppKit
 import SwiftUI
 import OboloCore
 
-// Small pieces the Find subscriptions screens share, where the design system has none.
+// Small pieces the Import screens share, where the design system has none.
 
-/// The square for a mail source, with the source's real icon.
-///
-/// Gmail: Google's own mark from the preview's asset catalog, unaltered, on a light tile in
-/// both themes (the board's tile; the multicolour mark loses its red against a dark fill).
-/// Apple Mail: the Mail app's icon from the system, drawn as it is since an app icon has
-/// its own shape, or the envelope symbol on the usual tile when Mail cannot be found.
-struct MailSourceTile: View {
-    let isGmail: Bool
+/// The square for files: a document on a `bg300` tile, as the Start screen's Files card
+/// draws it, and above the results of files read on their own.
+struct FileSourceTile: View {
     var size: CGFloat = 36
 
     var body: some View {
-        let shape = SubscriptionIcon.shape(size: size)
-        Group {
-            if isGmail {
-                Image(.mailSourceGmail)
-                    .renderingMode(.original)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .padding(size * 0.18)
-                    .frame(width: size, height: size)
-                    .background(shape.fill(Self.lightTile))
-                    .overlay(shape.strokeBorder(DS.Palette.line, lineWidth: DS.hairline))
-            } else if let icon = Self.mailIcon {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: size, height: size)
-            } else {
-                Image(systemName: "envelope").font(.system(size: size * 0.44, weight: .regular))
-                    .foregroundStyle(DS.Palette.inkMuted)
-                    .frame(width: size, height: size)
-                    .background(shape.fill(DS.Palette.bg300))
-                    .overlay(shape.strokeBorder(DS.Palette.line, lineWidth: DS.hairline))
-            }
-        }
-        .accessibilityHidden(true)
+        let shape = RoundedRectangle(cornerRadius: size / 4, style: .continuous)
+        Image(systemName: "doc.text")
+            .font(.system(size: size * 0.48, weight: .light))
+            .foregroundStyle(DS.Palette.inkMuted)
+            .frame(width: size, height: size)
+            .background(shape.fill(DS.Palette.bg300))
+            .overlay(shape.strokeBorder(DS.Palette.line, lineWidth: DS.hairline))
+            .accessibilityHidden(true)
     }
+}
 
-    /// The board's light tile: near-white in dark, white in light.
-    private static let lightTile = Color(dark: 0xF2F2F0, light: 0xFFFFFF)
+/// The square for the Mail source: the envelope on a `bg300` tile with a hairline, as the
+/// Import boards draw it (36pt on the Start screen, 28pt above the results).
+struct MailSourceTile: View {
+    var size: CGFloat = 36
 
-    /// The Mail app's icon, looked up once by bundle identifier.
-    @MainActor private static let mailIcon: NSImage? = {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.mail") else { return nil }
-        return NSWorkspace.shared.icon(forFile: url.path)
-    }()
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size / 4, style: .continuous)
+        Image(systemName: "envelope.open")
+            .font(.system(size: size * 0.5, weight: .light))
+            .foregroundStyle(DS.Palette.inkMuted)
+            .frame(width: size, height: size)
+            .background(shape.fill(DS.Palette.bg300))
+            .overlay(shape.strokeBorder(DS.Palette.line, lineWidth: DS.hairline))
+            .accessibilityHidden(true)
+    }
 }
 
 /// A suggestion's tile: the app's own letter tile for a row that is not stored yet, or the
@@ -108,11 +92,14 @@ struct FinderPillStyle: ButtonStyle {
     }
 }
 
-/// "View ↗": opens an email in Gmail or Apple Mail.
+/// "Open ↗": opens a file chosen this session in its default app. (Emails have no link.)
 struct ViewMailLink: View {
     let url: URL
     let subject: String
     var title = "View"
+    var height: CGFloat = 26
+
+    private var noun: String { url.isFileURL ? "file" : "email" }
 
     var body: some View {
         Link(destination: url) {
@@ -121,10 +108,10 @@ struct ViewMailLink: View {
                 Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .semibold))
             }
         }
-        .buttonStyle(FinderPillStyle())
+        .buttonStyle(FinderPillStyle(height: height))
         .dsFocusRing(Capsule())
         .help(subject)
-        .accessibilityLabel("\(title) email: \(subject)")
+        .accessibilityLabel("\(title) \(noun): \(subject)")
     }
 }
 
@@ -242,6 +229,45 @@ struct FinderTickBar: View {
         HStack(spacing: 3) {
             ForEach(0..<count, id: \.self) { index in
                 RoundedRectangle(cornerRadius: 1).fill(color(index))
+            }
+        }
+    }
+}
+
+/// The New subscription sheet's FOUND IN row, right of its label: the newest email's
+/// subject, its date and how many were found, what to check, and OPEN ↗ for a file
+/// still at hand. The sheet draws the label; this is the rest of the row.
+struct FoundInDetails: View {
+    let foundIn: MailFinderPresentation.FoundIn
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(foundIn.subject)
+                    .font(DSFonts.font(DSFonts.sansRegular, size: 14))
+                    .foregroundStyle(DS.Palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(foundIn.subject)
+                Text(foundIn.source)
+                    .dsStyle(.label)
+                    .font(DSFonts.font(DSFonts.monoMedium, size: 11))
+                    .foregroundStyle(DS.Palette.inkMuted)
+                    .lineLimit(1)
+                if let check = foundIn.check {
+                    Text(check)
+                        .dsStyle(.labelSmall)
+                        .foregroundStyle(DS.Palette.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.trailing)
+                        .padding(.top, 3)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.top, 1)
+            .accessibilityElement(children: .combine)
+            if let link = foundIn.link {
+                ViewMailLink(url: link, subject: foundIn.subject, title: foundIn.linkTitle, height: 30)
             }
         }
     }

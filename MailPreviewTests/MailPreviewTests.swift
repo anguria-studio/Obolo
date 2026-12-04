@@ -93,6 +93,88 @@ struct MailPreviewTests {
         #expect(Set(copies.map(\.header.id)).subtracting(entries.map(\.header.id)) == ["local-2-pp"])
     }
 
+    @Test func appleMailLinksOpenTheMessageByItsMessageID() throws {
+        let mail = try #require(MailSourceLink.appleMail(messageID: "<one/two@sender.test>", discoveredID: "one/two@sender.test"))
+        #expect(mail.absoluteString.removingPercentEncoding == "message://<one/two@sender.test>")
+        #expect(MailSourceLink.appleMail(messageID: "123", discoveredID: "") == nil)
+    }
+
+    // MARK: Every account in Mail
+
+    static func account(_ id: String, _ address: String = "", name: String? = nil) -> MailAccount {
+        MailAccount(id: id, name: id.capitalized, address: address, fullName: name)
+    }
+
+    @Test func aScanSearchesEveryAccountNewestMonthFirst() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let window = MailScanWindow(now: Date(timeIntervalSince1970: 1_796_126_400), calendar: calendar)
+        let home = MailScanAccount(account: Self.account("home"),
+                                   mailboxes: [ScanMailbox(path: ["INBOX"], handle: 1), ScanMailbox(path: ["Archive"], handle: 2)])
+        let studio = MailScanAccount(account: Self.account("studio"), mailboxes: [ScanMailbox(path: ["All Mail"], handle: 1)])
+        let empty = MailScanAccount(account: Self.account("empty"), mailboxes: [])
+        let plan = AppleMailSearch.plan(months: window.months, accounts: [home, empty, studio])
+        // Every folder of every account, once per month; an account without folders adds nothing.
+        #expect(plan.count == window.months.count * 3)
+        // The newest month of every account comes before any older month.
+        #expect(plan.prefix(3).map(\.accountID) == ["home", "home", "studio"])
+        #expect(plan.prefix(3).allSatisfy { $0.period == window.months[0] })
+        #expect(plan[3].period == window.months[1])
+        // Handles are numbered per account: the account tells the two folder 1s apart.
+        #expect(plan.prefix(3).map { "\($0.accountID)/\($0.mailbox.handle)" } == ["home/1", "home/2", "studio/1"])
+        let folders = AppleMailSearch.diveFolders([home, empty, studio])
+        #expect(folders.map { "\($0.accountID)/\($0.mailbox.label)" } == ["home/INBOX", "home/Archive", "studio/All Mail"])
+        #expect(AppleMailSearch.plan(months: window.months, accounts: []).isEmpty)
+    }
+
+    @Test func messagesWithoutAMessageIDStayApartAcrossAccounts() {
+        let inbox = ScanMailbox(path: ["INBOX"], handle: 1)
+        let fetched = Date(timeIntervalSince1970: 1_796_126_400)
+        let rows = [
+            MailHeader(id: "7", subject: "Your receipt", identity: "", age: 10, sender: "Shop <shop@example.test>"),
+            MailHeader(id: "8", subject: "Your receipt", identity: "same@mail.example.test", age: 10, sender: "Shop <shop@example.test>"),
+        ]
+        let home = AppleMailListing.entries(rows, mailbox: inbox, account: "home", fetched: fetched)
+        let studio = AppleMailListing.entries(rows, mailbox: inbox, account: "studio", fetched: fetched)
+        #expect(home.map(\.header.id) == ["local-home-1-7", "same@mail.example.test"])
+        #expect(studio.map(\.header.id) == ["local-studio-1-7", "same@mail.example.test"])
+        #expect(home.allSatisfy { $0.accountID == "home" } && studio.allSatisfy { $0.accountID == "studio" })
+        // A dive keeps the account too, so the message is fetched from the right one.
+        #expect(AppleMailListing.diveEntries(rows, mailbox: inbox, account: "studio", fetched: fetched).first?.accountID == "studio")
+    }
+
+    @Test @MainActor func theOwnerIsEveryAccountTogether() throws {
+        func header(_ id: String, to: String) -> MailTriage.Header {
+            MailTriage.Header(id: id, sender: "Shop <shop@example.test>", subject: "Receipt", date: .now, snippet: "", to: to)
+        }
+        let headers = [
+            header("1", to: "Ana Lima <ana.lima@example.test>"),
+            header("2", to: "Studio Bruma <hello@bruma.example>"),
+            header("3", to: "Studio Bruma <hello@bruma.example>"),
+        ]
+        let owner = try #require(MailOwner.derive(accounts: [
+            .init(address: "ana.lima@example.test", name: "Ana Lima"),
+            .init(address: "Hello <hello@bruma.example>", name: nil),
+            .init(address: "ana.lima@example.test", name: "ANA LIMA"),
+        ], headers: headers))
+        #expect(owner.addresses == ["ana.lima@example.test", "hello@bruma.example"])
+        #expect(owner.names == ["Ana Lima", "Studio Bruma"])
+        #expect(owner.isOwnerAddress("hello@bruma.example") && owner.isOwnerName("Bruma"))
+        // One account is the single-account owner, as before.
+        #expect(MailOwner.derive(accounts: [.init(address: "ana.lima@example.test", name: nil)], headers: headers)
+                == MailOwner.derive(address: "ana.lima@example.test", name: nil, headers: headers))
+        #expect(MailOwner.derive(accounts: [.init(address: nil, name: " ")], headers: headers) == nil)
+    }
+
+    @Test @MainActor func aSourceNamesEveryAccountAsItsOwner() {
+        var source = MailScan.Source(list: { _, _ in MailScan.Page(ids: []) }, header: { _ in throw FinderError("unused") },
+                                     message: { _, _ in throw FinderError("unused") }, extract: { _, _, _ in [] },
+                                     sourceURL: { _ in nil }, isMessageLevel: { _ in true })
+        source.ownerAddress = "ana.lima@example.test"
+        source.otherOwners = [.init(address: "hello@bruma.example", name: "Studio Bruma")]
+        #expect(source.owners.map(\.address) == ["ana.lima@example.test", "hello@bruma.example"])
+    }
+
     static func sampleInvoicePDF(_ content: String = "Monthly renewal") throws -> Data {
         let pdf = NSMutableData()
         let consumer = try #require(CGDataConsumer(data: pdf as CFMutableData))

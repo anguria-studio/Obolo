@@ -1,0 +1,335 @@
+import CryptoKit
+import Foundation
+import PDFKit
+
+// Files the user picks for Import: PDF invoices and receipts. Each is read on this Mac, in
+// memory, and reduced to the same `MailEvidence` a mail message gives, so it joins the one
+// ledger and the one results list. Nothing here writes a file, follows
+// a link or loads remote content; text inside a file is data to read, never instructions.
+
+/// Where a piece of evidence came from when it was a file: what an opened row and FOUND IN
+/// show in place of a subject. Kept on disk with the results, so it holds the file's name,
+/// a page and whether its date is a guess, and nothing else of it: never its path, bytes or text.
+struct FileSource: Codable, Equatable, Sendable {
+    var name: String
+    /// The PDF page the payment was read on, when exactly one page states it.
+    var page: Int? = nil
+    /// The PDF states no creation date: the payment's date is the file's own date on disk,
+    /// or the day it was read when even that is unknown. Never a date to track from.
+    var dateIsGuess = false
+
+    init(name: String, page: Int? = nil, dateIsGuess: Bool = false) {
+        self.name = name
+        self.page = page
+        self.dateIsGuess = dateIsGuess
+    }
+
+    private enum CodingKeys: String, CodingKey { case name, page, dateIsGuess }
+
+    /// `dateIsGuess` is absent from results kept before it was stored.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        page = try c.decodeIfPresent(Int.self, forKey: .page)
+        dateIsGuess = try c.decodeIfPresent(Bool.self, forKey: .dateIsGuess) ?? false
+    }
+}
+
+/// One file the user chose this session and what reading it gave.
+struct ImportedFile: Identifiable, Equatable, Sendable {
+    enum Outcome: Equatable, Sendable {
+        /// Evidence for the results list.
+        case found
+        /// Read, but no payment could be grounded in it.
+        case nothingToAdd
+        /// Many dated lines each with an amount, and statement wording: not read yet.
+        case statement
+        /// A PDF without a text layer (a scan).
+        case noText
+        case tooLarge
+        /// Its content is not a PDF, whatever its name says.
+        case notPDF
+        /// It could not be opened: unreadable, damaged or locked.
+        case couldNotOpen
+        /// The reader failed on it (the on-device model declined or failed).
+        case couldNotRead
+
+        /// Its content was read, whatever it gave: counted in "2 files read on this Mac".
+        var wasRead: Bool { self == .found || self == .nothingToAdd }
+    }
+
+    /// Its place in the order the files were read.
+    let id: Int
+    /// The content's key ("file:" and a digest); nil when the file could not be read in.
+    let key: String?
+    let name: String
+    let outcome: Outcome
+}
+
+// MARK: - Reading
+
+/// Reads one chosen file into evidence, off the main actor. The extractors are injected so
+/// tests never call the on-device model.
+struct ImportFileReader: Sendable {
+    /// Larger files are skipped unread.
+    static let maxBytes = 25 * 1024 * 1024
+    /// Pages of a PDF read; the rest are left out.
+    static let maxPDFPages = 10
+    /// Files read from one pick.
+    static let maxFiles = 200
+    /// Characters of PDF text handed on, as a long message's are capped.
+    static let maxPDFCharacters = 40_000
+
+    /// A document with no sender, read by the general extraction (`MailExtraction.extract`).
+    var extractDocument: @Sendable (_ document: MailExtraction.Document) async throws -> [MailEvidence]
+
+    /// The reader the app uses: the same extraction a mail message takes.
+    static let onDevice = ImportFileReader(extractDocument: { document in try await MailExtraction.extract(document).evidence })
+
+    struct Read: Sendable {
+        let name: String
+        /// Nil when the file could not even be read in.
+        let key: String?
+        let outcome: ImportedFile.Outcome
+        let evidence: [MailEvidence]
+        /// The same content was already read this session: it counts once and is not listed.
+        var duplicate = false
+    }
+
+    /// Reads the file at `url`. Files over the size limit are not opened. `known` holds the
+    /// keys already read this session.
+    func read(_ url: URL, known: Set<String>) async -> Read {
+        let name = url.lastPathComponent
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let resolved = url.resolvingSymlinksInPath()
+        guard let values = try? resolved.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+              values.isRegularFile == true else {
+            return Read(name: name, key: nil, outcome: .couldNotOpen, evidence: [])
+        }
+        if let size = values.fileSize, size > Self.maxBytes { return Read(name: name, key: nil, outcome: .tooLarge, evidence: []) }
+        guard let handle = try? FileHandle(forReadingFrom: resolved) else {
+            return Read(name: name, key: nil, outcome: .couldNotOpen, evidence: [])
+        }
+        defer { try? handle.close() }
+        // Bounded read without mmap avoids SIGBUS on external/network/iCloud files and catches missing fileSize.
+        guard let data = try? handle.read(upToCount: Self.maxBytes + 1) else {
+            return Read(name: name, key: nil, outcome: .couldNotOpen, evidence: [])
+        }
+        return await read(data, name: name, fileDate: values.contentModificationDate, url: url, known: known)
+    }
+
+    /// Reads `data` chosen as `name`. A PDF is told by its signature, whatever its name.
+    func read(_ data: Data, name: String, fileDate: Date?, url: URL?, known: Set<String> = []) async -> Read {
+        guard data.count <= Self.maxBytes else { return Read(name: name, key: nil, outcome: .tooLarge, evidence: []) }
+        let key = Self.key(data)
+        if known.contains(key) { return Read(name: name, key: key, outcome: .found, evidence: [], duplicate: true) }
+        guard MailReader.looksLikePDF(data) else { return Read(name: name, key: key, outcome: .notPDF, evidence: []) }
+        return await readPDF(data, name: name, key: key, fileDate: fileDate, url: url)
+    }
+
+    private func readPDF(_ data: Data, name: String, key: String, fileDate: Date?, url: URL?) async -> Read {
+        func done(_ outcome: ImportedFile.Outcome, _ evidence: [MailEvidence] = []) -> Read {
+            Read(name: name, key: key, outcome: outcome, evidence: evidence)
+        }
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        guard let pdf = PDFText.read(data, pages: Self.maxPDFPages, maxCharacters: Self.maxPDFCharacters) else {
+            return done(.couldNotOpen)
+        }
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        guard pdf.hasText else { return done(.noText) }
+        let lines = pdf.pages.flatMap { MailExtraction.readableLines($0) }
+        if ImportFileRules.looksLikeStatement(lines) { return done(.statement) }
+        let body = String(pdf.pages.joined(separator: "\n").prefix(Self.maxPDFCharacters))
+        let message = BillingMessage(subject: "", sender: "", body: body, source: "")
+        // A PDF's own creation date is its date when plausible; otherwise the file's date on disk,
+        // or failing that today, is only a guess.
+        let now = Date()
+        let plausibleCreated = pdf.created.flatMap { PDFText.isPlausibleDate($0, now: now) ? $0 : nil }
+        let fallback = fileDate.flatMap { PDFText.isPlausibleDate($0, now: now) ? $0 : nil } ?? now
+        let document = MailExtraction.Document(message, date: plausibleCreated ?? fallback, messageID: key, channel: .direct)
+        let found: [MailEvidence]
+        do {
+            found = try await extractDocument(document)
+        } catch {
+            return done(.couldNotRead)
+        }
+        let grounded = ImportFileRules.grounded(found)
+        guard !grounded.isEmpty else { return done(.nothingToAdd) }
+        let evidence = grounded.map { item in
+            var item = item
+            let page = ImportFileRules.page(of: item.amount, in: pdf.pages)
+            item.file = FileSource(name: name, page: page, dateIsGuess: plausibleCreated == nil && item.date == fallback)
+            item.sourceURL = url
+            return item
+        }
+        return done(.found, evidence)
+    }
+
+    /// "file:" and the content's SHA-256: the same bytes chosen twice are one file.
+    static func key(_ data: Data) -> String {
+        "file:" + SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// A PDF's text, page by page, read in memory with PDFKit.
+struct PDFText: Sendable {
+    /// The text of each page read, in order; empty for a page with no text layer.
+    var pages: [String]
+    /// When the document says it was created.
+    var created: Date?
+
+    var hasText: Bool { pages.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+
+    /// The first `pages` pages, capped cumulatively at `maxCharacters`; nil when PDFKit cannot
+    /// open the data, it is locked, or the task is cancelled.
+    static func read(_ data: Data, pages limit: Int, maxCharacters: Int = ImportFileReader.maxPDFCharacters) -> PDFText? {
+        guard let pdf = PDFDocument(data: data), !pdf.isLocked else { return nil }
+        var pages = [String]()
+        var remaining = max(0, maxCharacters)
+        let pageCount = min(limit, pdf.pageCount)
+        pages.reserveCapacity(pageCount)
+        for index in 0..<pageCount {
+            guard !Task.isCancelled else { return nil }
+            let raw = pdf.page(at: index)?.string ?? ""
+            if remaining == 0 {
+                pages.append("")
+            } else if raw.count <= remaining {
+                pages.append(raw)
+                remaining -= raw.count
+            } else {
+                pages.append(String(raw.prefix(remaining)))
+                remaining = 0
+            }
+        }
+        let created = pdf.documentAttributes?[PDFDocumentAttribute.creationDateAttribute] as? Date
+        return PDFText(pages: pages, created: created)
+    }
+
+    /// Rejects bogus/corrupt PDF `/CreationDate` values (e.g. year 0, epoch, or far future).
+    static func isPlausibleDate(_ date: Date, now: Date = Date()) -> Bool {
+        let earliest = Date(timeIntervalSince1970: 946_684_800) // 2000-01-01T00:00:00Z
+        let latest = now.addingTimeInterval(2 * 86_400)
+        return date >= earliest && date <= latest
+    }
+}
+
+// MARK: - Rules
+
+/// The general checks a file's reading goes through, pure so tests cover each one.
+enum ImportFileRules {
+    /// A day: 03/08/2026, 3.8.26, 2026-08-03, 03/08 (slashes only without a year, so an
+    /// amount is never one), or 3 Aug 2026 in the supported languages.
+    private static let datePattern = #"(?<![\d])(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}|\d{1,2}\.?\s?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|gen|mag|giu|lug|ago|set|ott|dic|janv|fevr|févr|avr|mai|juin|juil|aout|août|déc|mär|okt|dez|ene|abr|mrt|fev|out)[a-zéû]*\.?(?:\s\d{2,4})?)(?![\d])"#
+    /// An amount with two decimals: 12,50 · 1.234,56 · 1,234.56 · 1 234,56.
+    private static let amountPattern = #"(?<![\d])\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}(?![\d])"#
+    /// Statement wording: a balance carried from line to line.
+    private static let statementWording = #"\b(?:balance|statement|saldo|solde|relev[eé]|kontostand|kontoauszug|estratto conto|extracto|afschrift|rekeningoverzicht|extrato)\b"#
+
+    /// Lines that carry both a day and an amount: one movement each.
+    static func movementLines(_ lines: [String]) -> (count: Int, days: Int) {
+        var count = 0
+        var days = Set<String>()
+        for line in lines {
+            guard let range = line.regexRange(datePattern, options: .caseInsensitive) else { continue }
+            let rest = line.replacingRegex(datePattern, with: " ", options: .caseInsensitive)
+            guard rest.matchesRegex(amountPattern) else { continue }
+            count += 1
+            days.insert(String(line[range]).lowercased())
+        }
+        return (count, days.count)
+    }
+
+    /// Whether a document reads as an account statement rather than one bill: many lines
+    /// each with a day and an amount over several days, and statement wording, or so many
+    /// such lines that no bill has them. Unsure is false: the file then has nothing to add.
+    static func looksLikeStatement(_ lines: [String]) -> Bool {
+        let movements = movementLines(lines)
+        guard movements.count >= 8, movements.days >= 4 else { return false }
+        if movements.count >= 25 { return true }
+        return lines.contains { $0.matchesRegex(statementWording, options: .caseInsensitive) }
+    }
+
+    /// What a PDF gives when it grounds one payment: its billing evidence, all of one named
+    /// merchant and at most one charged amount. Anything else gives nothing, so a document
+    /// that is not a single bill or receipt never turns into guessed suggestions.
+    static func grounded(_ evidence: [MailEvidence]) -> [MailEvidence] {
+        let billing = evidence.filter { item in
+            item.kind != .other && !MerchantResolver.isUnknown(item.merchant)
+                && !item.merchant.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard Set(billing.map(\.merchant.key)).count == 1 else { return [] }
+        let charged = Set(billing.filter { $0.kind == .charge }.compactMap(\.amount))
+        guard charged.count <= 1 else { return [] }
+        return billing
+    }
+
+    /// The page that states `amount`, when exactly one of several does. Nil for a one-page
+    /// document, with no amount, or when it cannot be told.
+    static func page(of amount: Decimal?, in pages: [String]) -> Int? {
+        guard let amount, pages.count > 1 else { return nil }
+        let patterns = spellings(of: amount).map { #"(?<![\d.,])"# + NSRegularExpression.escapedPattern(for: $0) + #"(?![\d])"# }
+        let hits = pages.indices.filter { index in
+            // Normalise non-breaking spaces so European PDFs ("1\u{00A0}234,50") match "1 234,50".
+            let normalized = pages[index].replacingOccurrences(of: "\u{00A0}", with: " ")
+            return patterns.contains { normalized.matchesRegex($0) }
+        }
+        return hits.count == 1 ? hits[0] + 1 : nil
+    }
+
+    /// How an amount is printed: 1234.5 → "1234.50", "1234,50", "1,234.50", "1.234,50", "1 234,50".
+    static func spellings(of amount: Decimal) -> [String] {
+        guard !amount.isNaN else { return [] }
+        var value = amount < 0 ? -amount : amount
+        guard value <= Decimal(Int64.max / 100) else { return [] }
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &value, 2, .plain)
+        let scaled = rounded * 100
+        guard !scaled.isNaN, scaled <= Decimal(Int64.max) else { return [] }
+        let cents = NSDecimalNumber(decimal: scaled).int64Value
+        let whole = String(cents / 100)
+        let fraction = String(format: "%02lld", cents % 100)
+        var groups: [String] = []
+        var rest = Substring(whole)
+        while rest.count > 3 {
+            groups.insert(String(rest.suffix(3)), at: 0)
+            rest = rest.dropLast(3)
+        }
+        groups.insert(String(rest), at: 0)
+        var spellings = [whole + "." + fraction, whole + "," + fraction]
+        if groups.count > 1 {
+            spellings += [groups.joined(separator: ",") + "." + fraction, groups.joined(separator: ".") + "," + fraction,
+                          groups.joined(separator: " ") + "," + fraction]
+        }
+        return spellings
+    }
+
+    /// The results' evidence with the files': mail first, then the files' evidence not
+    /// already there, each once. A file's evidence is keyed by its content, so the same file
+    /// chosen again, also after a relaunch, counts once. An invoice that mail also brought
+    /// is one payment by its reference, as the ledger counts any two messages.
+    static func merged(mail: [MailEvidence], files: [MailEvidence]) -> [MailEvidence] {
+        let read = Set(mail.map(\.messageID))
+        var seen = Set<String>()
+        let added = files.filter { !read.contains($0.messageID) && seen.insert($0.id).inserted }
+        return mail + added
+    }
+
+    /// The results list over mail and files: the mail's own results while the files add
+    /// nothing new, otherwise one ledger over both.
+    static func result(mail: LedgerResult, mailEvidence: () -> [MailEvidence], files: [MailEvidence],
+                       asOf: Date) -> LedgerResult {
+        guard !files.isEmpty else { return mail }
+        let base = mailEvidence()
+        let all = merged(mail: base, files: files)
+        guard all.count > base.count else { return mail }
+        return SubscriptionLedger.build(from: all, asOf: asOf)
+    }
+
+    /// Every message behind a list of results, once: what results kept on disk rebuild from.
+    static func evidence(of result: LedgerResult) -> [MailEvidence] {
+        var seen = Set<String>()
+        return (result.candidates.flatMap(\.evidence) + result.dismissed.flatMap(\.evidence))
+            .filter { seen.insert($0.id).inserted }
+    }
+}

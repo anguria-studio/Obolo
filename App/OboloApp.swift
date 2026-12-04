@@ -71,6 +71,26 @@ struct OboloApp: App {
             guard model.isLoaded else { return }
             try? await model.flushSave()
         }
+        #if OBOLO_MAIL_PREVIEW
+        // The results kept from the last scan, never in a demo; then the scan is followed
+        // for the bottom bar, the Dock and the notification. Must run before `MailFinderDemo.start`
+        // so demo setup (e.g. `backgroundDone` unseen chip) is not overwritten.
+        let isDemo = MailFinderDemo.requested != nil
+        let importStore = !isDemo
+            ? (try? ImportResultsStore.defaultDirectory()).map(ImportResultsStore.init(directory:)) : nil
+        // Clear in Settings also removes the container's scan reports (`-scanReports`).
+        // Saved email accounts live in the Keychain, and lookups ask the system resolver;
+        // a demo keeps its own invented accounts in memory and asks no DNS.
+        model.mailImport.begin(model: model, store: importStore,
+                               reportsDirectory: importStore == nil ? nil : try? MailScanReport.defaultDirectory(),
+                               accounts: isDemo ? nil : KeychainEmailAccountStore(),
+                               resolver: isDemo ? nil : SystemDNSResolver())
+        // `-finderDemo <state>`: the main window opens on Import, in that state, on synthetic data.
+        if let demo = MailFinderDemo.requested {
+            MailFinderDemo.start(demo, in: model.mailImport, model: model)
+            if demo.opensImport { model.openImport() }
+        }
+        #endif
         // The one-time dark-logo pass, once the document has been read.
         Task { @MainActor in
             while !model.isLoaded { try? await Task.sleep(for: .milliseconds(100)) }
@@ -136,16 +156,6 @@ struct OboloApp: App {
         .handlesExternalEvents(matching: ["intent"])
         .commands { commands }
 
-        #if OBOLO_MAIL_PREVIEW
-        Window("Find subscriptions", id: "mail-finder") {
-            MailFinderView(model: model)
-        }
-        .defaultSize(width: 640, height: 720)
-        .windowResizability(.contentMinSize)
-        // `-finderDemo <state>` opens the window on synthetic data at launch.
-        .defaultLaunchBehavior(MailFinderDemo.requested == nil ? .suppressed : .presented)
-        #endif
-
         Settings {
             // `model:` because the Categories & currencies and Data panes edit the
             // document rather than the settings.
@@ -195,7 +205,8 @@ struct OboloApp: App {
         CommandGroup(replacing: .importExport) {
             Group {
                 #if OBOLO_MAIL_PREVIEW
-                Button("Find subscriptions…") { openWindow(id: "mail-finder") }
+                Button("Import…") { openImport() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
                 #endif
                 Button("Import CSV") { importCSV() }
                     .keyboardShortcut("i")
@@ -270,6 +281,16 @@ struct OboloApp: App {
     private func exportCSV() {
         CSVExportPanel.run(model: model)
     }
+
+    #if OBOLO_MAIL_PREVIEW
+    /// File › Import…: the main window, on Import.
+    private func openImport() {
+        MainWindowPresenter.present {
+            openWindow(id: OboloWindow.main)
+        }
+        model.openImport()
+    }
+    #endif
 }
 
 // MARK: - Wiring
@@ -344,6 +365,11 @@ private struct AppWiring: ViewModifier {
                     model.closeSubscriptionDetail()
                     OpenMainWindow(model: model, openWindow: openWindow)()
                 }
+            #if OBOLO_MAIL_PREVIEW
+            case .importMail:
+                OpenMainWindow(model: model, openWindow: openWindow)()
+                model.openImport()
+            #endif
             }
         }
     }

@@ -2474,8 +2474,8 @@ struct MailExtractionTests {
         #expect(MailExtraction.stats.modelCalls == 0)
 
         // Win-back trial-reactivation promos and non-payment actions settle at the gate with zero model calls.
-        let winback = document("Ciao Tommaso,\nriattiva il tuo periodo di prova Premium gratuito per 1 mese.\nAttiva ora",
-                               subject: "Tommaso, riattiva il tuo periodo di prova Premium", sender: "CareerNet <news@em.careernet.example>")
+        let winback = document("Ciao Alex,\nriattiva il tuo periodo di prova Premium gratuito per 1 mese.\nAttiva ora",
+                               subject: "Alex, riattiva il tuo periodo di prova Premium", sender: "CareerNet <news@em.careernet.example>")
         #expect(MailExtraction.isPromotion(winback))
         if case .other = MailExtraction.gate(winback) {} else { Issue.record("Expected win-back trial offer to settle as other") }
 
@@ -2488,5 +2488,34 @@ struct MailExtractionTests {
                                       subject: "Mancato pagamento della contribuzione studentesca a.a. 2025/26", sender: "Ateneo <tasse@ateneo.example>")
         #expect(MailExtraction.isPenaltyOrFine(tuitionPenalty))
         if case .other = MailExtraction.gate(tuitionPenalty) {} else { Issue.record("Expected tuition penalty to settle at deterministicNotice") }
+    }
+
+    @Test func crlfHeadersAndAdjacentMonthDatesAndSiblingProductCheck() async throws {
+        // CRLF raw source splits headers cleanly to extract To: recipient.
+        let crlfMessage = BillingMessage(
+            subject: "Receipt", sender: "Lumenbox <billing@lumenbox.example>", body: "Total: €9.99",
+            source: "From: billing@lumenbox.example\r\nTo: alex@example.com\r\nSubject: Receipt\r\n\r\nTotal: €9.99"
+        )
+        let doc = MailExtraction.Document(crlfMessage, date: ExtractionFixture.messageDate, messageID: "crlf1")
+        #expect(doc.recipient == "alex@example.com")
+
+        // Date parser picks the day adjacent to the month name, not an unrelated earlier number ("in 7 days").
+        let parsed = try #require(MailExtraction.parseDate("in 7 days on 24 November 2026", language: "en", monthFirst: false,
+                                                           near: ExtractionFixture.messageDate, future: true))
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let comps = utc.dateComponents([.year, .month, .day], from: parsed)
+        #expect(comps.year == 2026 && comps.month == 11 && comps.day == 24)
+
+        // Series sibling does not stamp an unmentioned template product onto a sibling that omits it.
+        let template = MailEvidence(messageID: "t0", date: ExtractionFixture.messageDate, channel: .direct,
+                                    merchant: MerchantResolver.identity(named: "Lumenbox", sender: "billing@lumenbox.example"),
+                                    product: "Ultra Tier", kind: .charge, amount: Decimal(string: "9.99"), currency: "EUR", statedCycle: .monthly,
+                                    subject: "Your Lumenbox receipt", sender: "Lumenbox <billing@lumenbox.example>")
+        let sibling = BillingMessage(subject: "Your Lumenbox receipt #4413", sender: "Lumenbox <billing@lumenbox.example>",
+                                     body: "Thank you for your payment.\nTotal paid: €9.99\nBilled monthly.", source: "")
+        let extracted = try await MailExtraction.evidenceForSeriesSibling(in: sibling, date: ExtractionFixture.messageDate,
+                                                                          messageID: "m2", template: template)
+        #expect(extracted.count == 1 && extracted[0].product == nil)
     }
 }

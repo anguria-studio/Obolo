@@ -3,24 +3,30 @@ import FoundationModels
 import Observation
 import OSLog
 
+/// Import from email: signs in to the chosen accounts over IMAP and reads them all, over the
+/// same two-year window, in one scan whose evidence feeds one ledger. Owned by the app for as
+/// long as it runs, so a scan keeps going, and its results stay, while the window shows
+/// another screen. (The Apple Mail reader that came before is kept below, switched off.)
 @MainActor @Observable
 final class MailFinder {
-    enum Phase { case connect, connecting, authorizingGmail, gmailReady, choose, scanning, finished, stopped, incomplete }
+    /// `connect`: nothing read yet (the Start screen). `connecting`: signing in to the email
+    /// accounts and listing their folders.
+    enum Phase { case connect, connecting, scanning, finished, stopped, incomplete }
     var phase: Phase = .connect
-    var accounts: [MailAccount] = []
-    private(set) var selectedID: String?
-    var checkingFolders = false
+    /// Every account Mail listed.
+    private(set) var accounts: [MailAccount] = []
+    /// The accounts this scan reads, with the folders their catalogs chose.
+    private(set) var scanAccounts: [MailScanAccount] = []
+    /// Accounts whose folder list Mail could not give. The scan reads the others.
+    private(set) var skippedAccounts: [MailAccount] = []
     var unavailableFolders = 0
-    @ObservationIgnored private var reader = MailReader()
-    @ObservationIgnored private let authorization = GmailAuthorization()
-    @ObservationIgnored private var gmail: GmailReader?
-    private(set) var gmailAddress: String?
+    /// One reader per account: a reader's script keeps the folder references of one account.
+    @ObservationIgnored private var readers: [String: MailReader] = [:]
     var detail = ""
     var error: String?
     /// Apple Mail: messages whose subject was checked.
     var subjectCount = 0
     var dateRange = ""
-    var mailboxes: [ScanMailbox] = []
     /// Messages the searches found, deduplicated.
     var total = 0
     /// Messages read in full and analyzed on this Mac.
@@ -30,57 +36,93 @@ final class MailFinder {
     var skipped = 0
     /// Series of similar messages not yet checked when the scan stopped.
     private(set) var remainingSeries = 0
-    private(set) var gmailCooldown: Int?
-    private(set) var gmailNeedsReconnect = false
-    private(set) var gmailCanResume = false
+    /// What the running scan is doing, for the status line.
+    private(set) var step: MailFinderPresentation.ScanStep = .listing
     private(set) var skipReasons: [String: Int] = [:]
     private(set) var candidates: [SubscriptionCandidate] = []
     private(set) var dismissed: [DismissedMerchant] = []
     /// Full reads the sampling plan expects while messages are read; 0 before that is known.
     private(set) var readsPlanned = 0
-    /// Scan time of the runs that have ended, a resumed scan's included.
+    /// Scan time of the runs that have ended.
     private(set) var elapsedBeforeRun: TimeInterval = 0
-    /// When the running scan started or resumed. Nil while no scan runs.
+    /// When the running scan started. Nil while no scan runs.
     private(set) var runStartedAt: Date?
-    /// Synthetic state for looking at the window without mail (`-finderDemo`). While set,
-    /// nothing reads mail, signs in to Google or touches the report folder.
+    /// Synthetic state for looking at Import without mail (`-finderDemo`). While set,
+    /// nothing reads mail or touches the report folder.
     private(set) var isDemo = false
-    /// What Find subscriptions does in the demo: loads the demo's scanning state.
+    /// What Allow access and New scan do in the demo: run the demo's simulated scan.
     @ObservationIgnored var onDemoScan: (() -> Void)?
     var modelAvailable: Bool {
         if case .available = SystemLanguageModel.default.availability { return true }
         return false
     }
+    private final class ActivityLease: @unchecked Sendable {
+        let token: NSObjectProtocol
+        init(reason: String) {
+            token = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: reason)
+        }
+        deinit { ProcessInfo.processInfo.endActivity(token) }
+    }
+
     nonisolated private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
     @ObservationIgnored private var work: Task<Void, Never>?
-    @ObservationIgnored private var scanActivity: NSObjectProtocol?
-    @ObservationIgnored private var gmailProgress: GmailProgress?
+    @ObservationIgnored private var scanActivity: ActivityLease?
     /// The scan whose updates this finder shows. Updates from a replaced scan are ignored.
     @ObservationIgnored private var currentScan: MailScan?
 
-    /// A Gmail scan that can resume: the account it reads, its window, and the scan state
-    /// (phase and cursors for listing, headers and clusters, and the evidence read so far).
-    @MainActor private final class GmailProgress {
-        let account: String?
-        let window: MailScanWindow
-        let scan: MailScan
-        /// Quota the connection had spent when this scan started.
-        var unitsAtStart: Int?
+    // Files the user chose. Their evidence joins the mail's in one ledger (`applyResults`).
 
-        init(account: String?, window: MailScanWindow) {
-            self.account = account
-            self.window = window
-            scan = MailScan(scopes: window.gmailScopes.enumerated().map { MailFinder.scope($0.element.1, period: $0.element.0) },
-                            asOf: window.end)
-        }
+    /// Files read this session, in the order they were read, with what each gave. The same
+    /// content chosen again counts once and is not listed again.
+    private(set) var files: [ImportedFile] = []
+    /// How far a read of chosen files is; nil while none runs.
+    private(set) var fileReading: MailFinderPresentation.FilesReading?
+    /// Files beyond the 200 one pick reads, left out of the last read.
+    private(set) var filesLeftOut = 0
+    /// Evidence from the files read this session, and after a new scan, from the files kept
+    /// with the last results. A mail scan never drops it.
+    @ObservationIgnored private(set) var fileEvidence: [MailEvidence] = []
+    /// Files counted in results kept from an earlier launch.
+    private(set) var storedFiles = 0
+    /// The results kept from an earlier launch, and every message behind them, to rebuild
+    /// from when files are added. Nil once a scan runs.
+    @ObservationIgnored private var stored: (result: LedgerResult, evidence: [MailEvidence], asOf: Date?)?
+    /// The day the mail's results on screen were built as of (the scan's): a rebuild with
+    /// files uses it, so adding a file never changes a mail row. Nil with no mail results.
+    @ObservationIgnored private(set) var mailAsOf: Date?
+    @ObservationIgnored private var fileWork: Task<Void, Never>?
+    /// What Import showed before the files were read, to return to as they end.
+    @ObservationIgnored private var phaseBeforeFiles: Phase = .connect
+    /// Synchronous outcome emitted whenever an email scan or file read finishes, stops, or fails.
+    struct ReadEnded: Equatable, Sendable {
+        var ending: StoredImportResults.Ending
+        var files: Bool
+        var readCount: Int
     }
+
+    /// The last read was of files, not Mail: the done chip and the notification say so.
+    private(set) var lastReadWasFiles = false
+    /// How the last email scan or file read ended, independent of prior results restored beneath it.
+    private(set) var lastReadEnding: StoredImportResults.Ending?
+    /// Invoked synchronously on `@MainActor` whenever a scan or file read ends.
+    @ObservationIgnored var onReadEnded: ((ReadEnded) -> Void)?
+    /// Reads chosen files. Tests inject one whose extraction never calls the model.
+    @ObservationIgnored var fileReader = ImportFileReader.onDevice
+
+    deinit {
+        work?.cancel()
+        fileWork?.cancel()
+    }
+
+    /// Files whose content was read, kept ones included: "and 2 files".
+    var filesRead: Int { storedFiles + files.filter(\.outcome.wasRead).count }
+    /// The results include a Mail scan (live or kept).
+    var hasMail: Bool { !scanAccounts.isEmpty }
+    /// Files were read into the results, this session or kept.
+    var hasFileResults: Bool { storedFiles > 0 || !files.isEmpty }
 
     var scanSummary: String {
         let read = checked == 1 ? "1 message read" : "\(checked) messages read"
-        if gmailAddress != nil {
-            let matched = inferred > 0 ? " · \(inferred) matched to similar messages" : ""
-            return "\(total) billing \(total == 1 ? "match" : "matches") in Gmail · \(read) on this Mac\(matched)"
-        }
         let subjects = subjectCount == 1 ? "subject" : "subjects"
         return "\(subjectCount) \(subjects) checked · \(total) billing \(total == 1 ? "match" : "matches") · \(read) on this Mac"
     }
@@ -89,183 +131,246 @@ final class MailFinder {
         candidates.count == 1 ? "1 suggestion" : "\(candidates.count) suggestions"
     }
 
-    func connectGmail() {
+    // MARK: Email
+
+    /// A sign-in that failed before the scan: which account, and why.
+    struct SignInFailure: Error {
+        /// The index in the accounts the scan was started with.
+        let account: Int
+        let error: Error
+    }
+
+    /// Signs in to the accounts and lists their folders: `EmailImport.prepare`, naming the
+    /// account that failed. Tests inject a scripted one.
+    @ObservationIgnored var emailPreparer: @MainActor ([EmailAccount], Date) async throws -> EmailScanPlan = { accounts, now in
+        try await EmailImport.prepareNamingAccount(accounts: accounts, now: now)
+    }
+    /// The addresses the current or last email scan read. Never a password.
+    private(set) var emailAddresses: [String] = []
+
+    /// What Import showed before a sign-in began: a sign-in that fails or is stopped goes
+    /// back to it, with the results, the error and the status line as they were.
+    @ObservationIgnored private var beforeSignIn: (phase: Phase, detail: String) = (.connect, "")
+
+    /// Scan, Scan all and New scan: signs in to every account, then reads them together in
+    /// one scan with one list. Nothing on screen or kept is replaced until every account has
+    /// signed in: then `onReady` runs, just before the scan starts. A sign-in that fails
+    /// calls `onFailure` and leaves the last results exactly as they were; so does Stop.
+    func startEmail(_ accounts: [EmailAccount], onReady: @escaping @MainActor () -> Void = {},
+                    onFailure: @escaping @MainActor (SignInFailure) -> Void = { _ in }) {
         if isDemo {
-            demoConnect()
+            onReady()
+            onDemoScan?()
             return
         }
-        disconnect()
-        phase = .authorizingGmail
-        let gmail = GmailReader { [authorization] forceRefresh in
-            try await authorization.accessToken(forceRefresh: forceRefresh)
-        }
-        work = Task {
-            do {
-                try await authorization.connect()
-                try Task.checkCancellation()
-                let address = try await gmail.account()
-                try Task.checkCancellation()
-                self.gmail = gmail
-                gmailAddress = address
-                phase = .gmailReady
-            } catch {
-                guard !Task.isCancelled else { return }
-                disconnect()
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
-    func newScan() {
-        cancel()
-        clearGmailProgress()
-        clearResults()
-        error = nil
-        if gmailAddress != nil { phase = .gmailReady } else { disconnect() }
-    }
-
-    func connect() {
-        guard !isDemo else { return }
-        cancel()
-        accounts = []
-        selectedID = nil
-        checkingFolders = false
-        mailboxes = []
-        unavailableFolders = 0
-        error = nil
-        phase = .connecting
-        work = Task {
-            do {
-                let found = try await reader.fetch(["accounts"], as: [MailAccount].self)
-                try Task.checkCancellation()
-                accounts = found
-                phase = .choose
-                if found.count == 1 { chooseAccount(found[0].id) }
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
-                phase = .connect
-            }
-        }
-    }
-
-    func chooseAccount(_ id: String?) {
-        guard !isDemo else { return }
+        guard !accounts.isEmpty, phase != .scanning, fileReading == nil else { return }
+        // A sign-in already under way gives way to this one, and keeps what it would go back to.
+        let before = phase == .connecting ? beforeSignIn : (phase, detail)
         work?.cancel()
-        reader = MailReader()
-        let currentReader = reader
-        selectedID = id
-        mailboxes = []
-        unavailableFolders = 0
-        error = nil
-        checkingFolders = id != nil
-        guard let id else { return }
+        work = nil
+        beforeSignIn = before
+        detail = "Signing in…"
+        phase = .connecting
+        let now = Date()
+        let preparer = emailPreparer
         work = Task {
+            let plan: EmailScanPlan
             do {
-                let catalog = try await currentReader.fetch(["mailboxes", id], as: MailboxCatalog.self)
-                let selected = ScanMailbox.select(from: catalog.folders)
-                guard !selected.isEmpty else { throw FinderError("Apple Mail hasn’t exposed a searchable folder for this account yet.") }
-                // Validate the same references that will be used to read messages.
-                // This asks only for folder names and never starts the scan.
-                let names = try await currentReader.fetch(["checkFolders", id] + selected.map { String($0.handle) }, as: [String].self)
-                guard names == selected.map(\.label) else { throw FinderError("The folders changed in Apple Mail. Refresh the folder list.") }
-                try Task.checkCancellation()
-                unavailableFolders = catalog.unavailable
-                mailboxes = selected
-                Self.log.notice("Folder check complete. Available: \(catalog.folders.count). Selected: \(selected.count). Unavailable branches: \(catalog.unavailable).")
+                plan = try await preparer(accounts, now)
             } catch {
                 guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
-                Self.log.error("Folder check failed before message access.")
+                Self.log.error("Email sign-in or folder listing failed before the scan.")
+                restoreBeforeSignIn()
+                work = nil
+                let failure = error as? SignInFailure ?? SignInFailure(account: 0, error: error)
+                onFailure(failure)
+                return
             }
-            checkingFolders = false
+            guard !Task.isCancelled else {
+                await plan.close()
+                return
+            }
+            // Every account signed in: from here the new scan replaces the last results.
+            keepFilesForNewScan()
+            lastReadWasFiles = false
+            clearResults()
+            skippedAccounts = []
+            unavailableFolders = 0
+            readers = [:]
+            error = nil
+            emailAddresses = accounts.map(\.address)
+            let read = accounts.map { MailAccount(id: $0.address, name: $0.address, address: $0.address) }
+            self.accounts = read
+            scanAccounts = read.map { MailScanAccount(account: $0, mailboxes: []) }
+            onReady()
+            await runEmailScan(plan, asOf: now)
+            // The connections, and the passwords they hold, go with the plan as this task ends.
+            await plan.close()
         }
     }
 
-    func scan() {
+    /// Back to how Import was before the sign-in.
+    private func restoreBeforeSignIn() {
+        phase = beforeSignIn.phase
+        detail = beforeSignIn.detail
+        beforeSignIn = (.connect, "")
+    }
+
+    private func runEmailScan(_ plan: EmailScanPlan, asOf: Date) async {
+        let lastDay = plan.window.end.addingTimeInterval(-1)
+        dateRange = [plan.window.start, lastDay].map { $0.formatted(date: .abbreviated, time: .omitted) }.joined(separator: " – ")
+        detail = "Listing…"
+        phase = .scanning
+        runStartedAt = Date()
+        beginScanActivity()
+        Task.detached(priority: .utility) { MailExtraction.prewarmSession() }
+        Self.log.notice("Email scan started. Accounts: \(plan.sessions.count). Listings: \(plan.scopes.count).")
+        let scan = MailScan(scopes: plan.scopes, asOf: asOf)
+        attach(scan)
+        do {
+            try await scan.run(using: plan.source)
+            try Task.checkCancellation()
+            finish(scan, source: "imap", outcome: "complete", quotaUnits: nil)
+            endRun()
+            phase = .finished
+            notifyReadEnded(ending: .finished, files: false, readCount: checked)
+        } catch {
+            if currentScan === scan { scan.publishNow() }
+            finish(scan, source: "imap", outcome: Task.isCancelled ? "stopped" : "incomplete", quotaUnits: nil)
+            guard !Task.isCancelled else { return }
+            Self.log.error("Email scan incomplete. Messages read: \(self.checked).")
+            self.error = error.localizedDescription
+            endRun()
+            phase = .incomplete
+            notifyReadEnded(ending: .incomplete, files: false, readCount: checked)
+        }
+    }
+
+    private func notifyReadEnded(ending: StoredImportResults.Ending, files: Bool, readCount: Int) {
+        lastReadEnding = ending
+        onReadEnded?(ReadEnded(ending: ending, files: files, readCount: readCount))
+    }
+
+    // MARK: Apple Mail (switched off)
+
+    /// The Apple Mail reader: asks Mail for its accounts and their folders, then reads them
+    /// all. Switched off in this preview: nothing calls it, and the app no longer has the
+    /// Automation entitlement it needs. Kept until email has worked on a real account.
+    private func startAppleMail() {
         if isDemo {
             onDemoScan?()
             return
         }
-        guard phase == .gmailReady || (phase == .choose && selectedID != nil && !checkingFolders && !mailboxes.isEmpty) else { return }
         cancel()
-        clearGmailProgress()
+        work = nil
+        keepFilesForNewScan()
+        lastReadWasFiles = false
+        clearResults()
+        accounts = []
+        scanAccounts = []
+        skippedAccounts = []
+        unavailableFolders = 0
+        readers = [:]
         error = nil
+        detail = "Waiting for Mail…"
+        phase = .connecting
+        work = Task {
+            do {
+                try await prepareAccounts()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+                Self.log.error("Mail access or folder check failed before the scan.")
+                phase = .connect
+                // What the files gave stays on screen (`MailFinderPresentation.screen`).
+                applyResults()
+                return
+            }
+            await runScan()
+        }
+    }
+
+    /// The accounts, then each account's folder catalog, checked by name with the same
+    /// references the scan reads with. This asks only for names and never reads a message.
+    private func prepareAccounts() async throws {
+        let found = try await MailReader().fetch(["accounts"], as: [MailAccount].self)
+        try Task.checkCancellation()
+        guard !found.isEmpty else {
+            throw FinderError("Mail has no accounts yet. Add one in Mail, let it finish syncing, then try again.")
+        }
+        accounts = found
+        var ready = [MailScanAccount]()
+        var skipped = [MailAccount]()
+        var unavailable = 0
+        var firstFailure: Error?
+        for (index, account) in found.enumerated() {
+            detail = found.count == 1 ? "Checking folders…" : "Checking folders · \(index + 1) of \(found.count) accounts"
+            let reader = MailReader()
+            do {
+                let catalog = try await reader.fetch(["mailboxes", account.id], as: MailboxCatalog.self)
+                let selected = ScanMailbox.select(from: catalog.folders)
+                guard !selected.isEmpty else { throw FinderError("Apple Mail hasn’t exposed a searchable folder for this account yet.") }
+                let names = try await reader.fetch(["checkFolders", account.id] + selected.map { String($0.handle) }, as: [String].self)
+                guard names == selected.map(\.label) else { throw FinderError("The folders changed in Apple Mail. Try again.") }
+                try Task.checkCancellation()
+                readers[account.id] = reader
+                unavailable += catalog.unavailable
+                ready.append(MailScanAccount(account: account, mailboxes: selected))
+            } catch {
+                if Task.isCancelled || error is CancellationError { throw error }
+                skipped.append(account)
+                firstFailure = firstFailure ?? error
+                Self.log.error("Folder check failed for one account; it is skipped.")
+            }
+        }
+        guard !ready.isEmpty else {
+            throw firstFailure ?? FinderError("Apple Mail hasn’t exposed a searchable folder yet. Let Mail finish syncing, then try again.")
+        }
+        scanAccounts = ready
+        skippedAccounts = skipped
+        unavailableFolders = unavailable
+        let folders = ready.reduce(0) { $0 + $1.mailboxes.count }
+        Self.log.notice("Folder check complete. Accounts: \(ready.count). Skipped: \(skipped.count). Folders: \(folders). Unavailable branches: \(unavailable).")
+    }
+
+    private func runScan() async {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let window = MailScanWindow(now: Date(), calendar: calendar)
         clearResults()
         dateRange = window.label
-        if gmail != nil {
-            dateRange = "Google Play, app stores and PayPal · 26 months   |   Memberships · 4 years   |   General mail · 13 months"
-            gmailProgress = GmailProgress(account: gmailAddress, window: window)
-        }
         detail = "Listing…"
-        Self.log.notice("Scan started. Range: \(Int(window.start.timeIntervalSince1970)) through \(Int(window.end.timeIntervalSince1970)).")
-        startScan(window: window)
-    }
-
-    func resumeGmail() {
-        guard !isDemo else { return }
-        guard gmailCanResume, let progress = gmailProgress, progress.account == gmailAddress, gmail != nil else { return }
-        startScan(window: progress.window, resuming: true, after: work)
-    }
-
-    private func startScan(window: MailScanWindow, resuming: Bool = false, after previous: Task<Void, Never>? = nil) {
-        error = nil
-        gmailCanResume = false
-        gmailNeedsReconnect = false
-        gmailCooldown = nil
         phase = .scanning
         runStartedAt = Date()
         beginScanActivity()
         Task.detached(priority: .utility) { MailExtraction.prewarmSession() }
-        if resuming { detail = "Resuming Gmail scan…" }
-        work = Task {
-            do {
-                await previous?.value
-                try Task.checkCancellation()
-                if let gmail {
-                    try await scanGmail(gmail, window: window, resuming: true)
-                } else if let id = selectedID {
-                    try await scanMail(id, window: window)
-                }
-                try Task.checkCancellation()
-                clearGmailProgress()
-                endRun()
-                phase = .finished
-            } catch {
-                guard !Task.isCancelled else { return }
-                gmailCooldown = nil
-                if let failure = error as? GmailAPIError {
-                    gmailNeedsReconnect = failure.needsReconnect
-                    gmailCanResume = gmailProgress != nil && failure.canRetryLater && !failure.needsReconnect
-                    Self.log.error("Gmail scan paused. HTTP \(failure.status). Reason: \(failure.diagnosticReason, privacy: .public).")
-                } else if error is URLError {
-                    gmailCanResume = gmailProgress != nil
-                }
-                Self.log.error("Scan incomplete. Messages read: \(self.checked).")
-                self.error = error.localizedDescription
-                endRun()
-                phase = .incomplete
-            }
+        Self.log.notice("Scan started. Range: \(Int(window.start.timeIntervalSince1970)) through \(Int(window.end.timeIntervalSince1970)).")
+        do {
+            try await scanMail(window: window)
+            try Task.checkCancellation()
+            endRun()
+            phase = .finished
+        } catch {
+            guard !Task.isCancelled else { return }
+            Self.log.error("Scan incomplete. Messages read: \(self.checked).")
+            self.error = error.localizedDescription
+            endRun()
+            phase = .incomplete
         }
+    }
+
+    /// The same for a read of chosen files.
+    fileprivate func beginFileActivity() {
+        scanActivity = ActivityLease(reason: "Reading files for subscriptions")
     }
 
     /// Prevents macOS App Nap and idle sleep from stalling an active scan.
     private func beginScanActivity() {
-        endScanActivity()
-        scanActivity = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated, .idleSystemSleepDisabled],
-            reason: "Scanning mailbox for subscriptions"
-        )
+        scanActivity = ActivityLease(reason: "Scanning mailbox for subscriptions")
     }
 
-    private func endScanActivity() {
-        if let token = scanActivity {
-            ProcessInfo.processInfo.endActivity(token)
-            scanActivity = nil
-        }
+    fileprivate func endScanActivity() {
+        scanActivity = nil
     }
 
     /// Adds the running scan's time to the elapsed total.
@@ -275,20 +380,15 @@ final class MailFinder {
         runStartedAt = nil
     }
 
-    /// Seconds the scan has run, a resumed scan's earlier runs included.
+    /// Seconds the scan has run.
     func elapsed(at now: Date) -> TimeInterval {
         elapsedBeforeRun + (runStartedAt.map { max(0, now.timeIntervalSince($0)) } ?? 0)
     }
 
-    private func clearGmailProgress() {
-        gmailProgress = nil
-        gmailCooldown = nil
-        gmailCanResume = false
-        gmailNeedsReconnect = false
-    }
-
     private func clearResults() {
         currentScan = nil
+        stored = nil
+        mailAsOf = nil
         lastReport = nil
         hasReport = false
         candidates = []
@@ -300,6 +400,7 @@ final class MailFinder {
         inferred = 0
         skipped = 0
         remainingSeries = 0
+        step = .listing
         skipReasons = [:]
         readsPlanned = 0
         elapsedBeforeRun = 0
@@ -330,43 +431,73 @@ final class MailFinder {
         skipReasons = scan.skipReasons
         remainingSeries = scan.phase == .messages ? scan.remainingClusters : 0
         readsPlanned = scan.phase == .messages ? max(scan.plannedReads, scan.fullReads) : 0
-        if resultChanged {
-            candidates = scan.result.candidates
-            dismissed = scan.result.dismissed
+        step = switch scan.phase {
+        case .listing: .listing
+        case .headers: .headers(done: min(scan.headerIndex, scan.ids.count), of: scan.ids.count)
+        case .messages:
+            if scan.completion != nil { .completing }
+            else if let dives = scan.dives { .lookingBack(dives.count) }
+            else { .reading }
+        case .finished: .reading
         }
+        if resultChanged { applyResults() }
+    }
+
+    /// The list on screen: the mail's results (the running scan's, or those kept on disk),
+    /// rebuilt in one ledger with the files' evidence when the files add something. With no
+    /// file evidence it is the mail's results exactly.
+    private func applyResults() {
+        let scan = currentScan
+        let kept = stored
+        let mail = scan?.result ?? kept?.result ?? LedgerResult(candidates: [], dismissed: [])
+        mailAsOf = scan?.asOf ?? kept?.asOf
+        // Files alone are built as of now.
+        let result = ImportFileRules.result(mail: mail, mailEvidence: { scan?.evidence ?? kept?.evidence ?? [] },
+                                            files: fileEvidence, asOf: mailAsOf ?? Date())
+        candidates = result.candidates
+        dismissed = result.dismissed
     }
 
     // MARK: Apple Mail
 
-    private func scanMail(_ id: String, window: MailScanWindow) async throws {
-        let reader = reader
-        let account = accounts.first { $0.id == id }
-        let searches = window.months.flatMap { month in mailboxes.map { (month, $0) } }
-        let scopes = searches.map { month, box in
-            MailScan.Scope(label: "\(month.start.formatted(.dateTime.month(.wide).year())) in \(box.label)", logName: "appleMail")
+    private func scanMail(window: MailScanWindow) async throws {
+        let accounts = scanAccounts
+        let readers = readers
+        let searches = AppleMailSearch.plan(months: window.months, accounts: accounts)
+        let names = Dictionary(accounts.map { ($0.account.id, $0.account.name) }, uniquingKeysWith: { first, _ in first })
+        let scopes = searches.map { search in
+            let place = accounts.count > 1 ? "\(names[search.accountID] ?? "") · \(search.mailbox.label)" : search.mailbox.label
+            return MailScan.Scope(label: "\(search.period.start.formatted(.dateTime.month(.wide).year())) in \(place)", logName: "appleMail")
+        }
+        let reader: @MainActor @Sendable (String) throws -> MailReader = { accountID in
+            guard let reader = readers[accountID] else { throw FinderError("Apple Mail could no longer locate this account. Start a new scan.") }
+            return reader
         }
         let located = AppleMailIndex()
-        let boxes = mailboxes
+        let folders = AppleMailSearch.diveFolders(accounts)
         var listOlder: (@MainActor (String, DateInterval, String?) async throws -> MailScan.Page)?
-        if !boxes.isEmpty {
+        if !folders.isEmpty {
             listOlder = { sender, period, token in
-                let boxIndex = token.flatMap(Int.init) ?? 0
-                guard boxes.indices.contains(boxIndex) else { return MailScan.Page(ids: [], nextToken: nil) }
-                let box = boxes[boxIndex]
+                let index = token.flatMap(Int.init) ?? 0
+                guard folders.indices.contains(index) else { return MailScan.Page(ids: [], nextToken: nil) }
+                let (accountID, box) = folders[index]
                 let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
-                let rows = try await reader.fetch(["senderHeaders", id] + bounds + [String(box.handle), sender], as: [MailHeader].self)
-                let entries = AppleMailListing.diveEntries(rows, mailbox: box, fetched: Date())
+                let rows = try await reader(accountID).fetch(["senderHeaders", accountID] + bounds + [String(box.handle), sender],
+                                                             as: [MailHeader].self)
+                let entries = AppleMailListing.diveEntries(rows, mailbox: box, account: accountID, fetched: Date())
                 for entry in entries where located.entries[entry.header.id] == nil { located.entries[entry.header.id] = entry }
-                let next = boxIndex + 1 < boxes.count ? String(boxIndex + 1) : nil
+                let next = index + 1 < folders.count ? String(index + 1) : nil
                 return MailScan.Page(ids: entries.map(\.header.id), headers: entries.map(\.header), nextToken: next, examined: rows.count)
             }
         }
+        let owners = accounts.map { MailScan.Source.Owner(address: $0.account.address, name: $0.account.fullName) }
         let source = MailScan.Source(
             list: { index, _ in
-                let (period, box) = searches[index]
-                let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
-                let rows = try await reader.fetch(["headers", id] + bounds + [String(box.handle)], as: [MailHeader].self)
-                let entries = AppleMailListing.entries(rows, mailbox: box, fetched: Date())
+                let search = searches[index]
+                let bounds = [search.period.start, search.period.end].map { String(Int($0.timeIntervalSince1970)) }
+                let rows = try await reader(search.accountID).fetch(["headers", search.accountID] + bounds + [String(search.mailbox.handle)],
+                                                                    as: [MailHeader].self)
+                let entries = AppleMailListing.entries(rows, mailbox: search.mailbox, account: search.accountID, fetched: Date())
                 for entry in entries where located.entries[entry.header.id] == nil { located.entries[entry.header.id] = entry }
                 return MailScan.Page(ids: entries.map(\.header.id), headers: entries.map(\.header), examined: rows.count)
             },
@@ -375,8 +506,11 @@ final class MailFinder {
                 return entry.header
             },
             message: { messageID, _ in
-                guard let entry = located.entries[messageID] else { throw FinderError("Apple Mail could no longer locate this message.") }
-                var message = try await reader.fetch(["message", id, entry.localID, String(entry.mailbox.handle)], as: BillingMessage.self)
+                guard let entry = located.entries[messageID], let accountID = entry.accountID else {
+                    throw FinderError("Apple Mail could no longer locate this message.")
+                }
+                var message = try await reader(accountID).fetch(["message", accountID, entry.localID, String(entry.mailbox.handle)],
+                                                                as: BillingMessage.self)
                 // Extraction reads the PDFs from the source itself; this only counts them for the report.
                 if !message.source.isEmpty {
                     let pdfs = MailReader.invoiceText(in: message.source)
@@ -395,10 +529,12 @@ final class MailFinder {
                 try await MailExtraction.evidenceForSeriesSibling(in: message, date: date, messageID: messageID, template: template)
             },
             sourceURL: { messageID in MailSourceLink.appleMail(messageID: messageID, discoveredID: messageID) },
-            // A message Mail cannot return is skipped, as before; listing failures stop the scan.
+            // A message Mail cannot return is skipped, and a failed older-mail dive ends only
+            // that dive (`MailScan.dive`). A failed listing of a month still stops the scan.
             isMessageLevel: { _ in true },
-            ownerAddress: account?.address,
-            ownerName: account?.fullName,
+            ownerAddress: owners.first?.address,
+            ownerName: owners.first?.name,
+            otherOwners: Array(owners.dropFirst()),
             extractionStats: { MailExtraction.stats },
             listOlder: listOlder
         )
@@ -414,100 +550,11 @@ final class MailFinder {
         finish(scan, source: "appleMail", outcome: "complete", quotaUnits: nil)
     }
 
-    // MARK: Gmail
-
-    /// The scan settings of one Gmail search.
-    static func scope(_ scope: GmailReader.SearchScope, period: DateInterval) -> MailScan.Scope {
-        let enrolment = "Membership and direct-debit documents"
-        let periodLabel = period.duration > 45 * 86_400
-            ? "Recent billing mail"
-            : period.start.formatted(.dateTime.month(.wide).year())
-        let pdfs = scope.readsAllPDFs
-        return switch scope {
-        case .googlePlay: MailScan.Scope(label: "Google Play", logName: "googlePlay", channels: [.googlePlay])
-        case .payPal: MailScan.Scope(label: "PayPal", logName: "payPal", channels: [.payPal])
-        case .merchantOfRecord:
-            MailScan.Scope(label: "App Store and payment processors", logName: "merchantOfRecord", channels: [.appStore, .processor])
-        case .enrolmentDocuments: MailScan.Scope(label: enrolment, logName: "enrolmentDocuments", readsAllPDFs: pdfs)
-        case .enrolmentWelcome(let part): MailScan.Scope(label: enrolment, logName: "enrolmentWelcome\(part)", readsAllPDFs: pdfs)
-        case .enrolmentMandates: MailScan.Scope(label: enrolment, logName: "enrolmentMandates", readsAllPDFs: pdfs)
-        case .billing: MailScan.Scope(label: periodLabel, logName: "billing")
-        case .subscriptions: MailScan.Scope(label: periodLabel, logName: "subscriptions")
-        case .lifecycle: MailScan.Scope(label: periodLabel, logName: "lifecycle")
-        case .billingAttachments: MailScan.Scope(label: periodLabel, logName: "billingAttachments")
-        case .receiptPhrases(let part): MailScan.Scope(label: periodLabel, logName: "receiptPhrases\(part)")
-        }
-    }
-
-    static func gmailSource(_ reader: GmailReader, window: MailScanWindow, account: String?) -> MailScan.Source {
-        let searches = window.gmailScopes
-        return MailScan.Source(
-            list: { index, token in
-                let (period, scope) = searches[index]
-                let page = try await reader.page(in: period, scope: scope, token: token)
-                return MailScan.Page(ids: (page.messages ?? []).map(\.id), nextToken: page.nextPageToken,
-                                     implausible: token == nil && GmailReader.isImplausible(page, scope: scope, in: period))
-            },
-            header: { id in try await reader.header(id) },
-            message: { id, readAllPDFs in try await reader.message(id, readAllPDFs: readAllPDFs) },
-            extract: { message, date, id in try await MailExtraction.evidence(in: message, date: date, messageID: id) },
-            extractCompletion: { message, date, id, template in
-                try await MailExtraction.evidenceForSeriesSibling(in: message, date: date, messageID: id, template: template)
-            },
-            sourceURL: { id in MailSourceLink.gmail(messageID: id, account: account) },
-            isMessageLevel: { ($0 as? GmailAPIError)?.status == 404 },
-            ownerAddress: account,
-            extractionStats: { MailExtraction.stats },
-            listOlder: { address, period, token in
-                let page = try await reader.page(from: address, in: period, token: token)
-                return MailScan.Page(ids: (page.messages ?? []).map(\.id), nextToken: page.nextPageToken)
-            },
-            listOlderWithSubjects: { address, period, subjectGroups, token in
-                let page = try await reader.page(from: address, in: period, subjectGroups: subjectGroups, token: token)
-                return MailScan.Page(ids: (page.messages ?? []).map(\.id), nextToken: page.nextPageToken)
-            }
-        )
-    }
-
-    func scanGmail(_ reader: GmailReader, window: MailScanWindow, resuming: Bool = false) async throws {
-        let progress: GmailProgress
-        if resuming {
-            guard let saved = gmailProgress, saved.account == gmailAddress else {
-                throw FinderError("There is no Gmail scan to resume for this account.")
-            }
-            progress = saved
-        } else {
-            progress = GmailProgress(account: gmailAddress, window: window)
-            gmailProgress = progress
-        }
-        var reader = reader
-        reader.onRetry = { [weak self, weak progress] seconds in
-            await MainActor.run {
-                guard !Task.isCancelled, let self, let progress,
-                      self.gmailProgress === progress, self.phase == .scanning else { return }
-                self.gmailCooldown = seconds > 0 ? seconds : nil
-            }
-        }
-        if progress.unitsAtStart == nil { progress.unitsAtStart = await reader.chargedUnits() }
-        let scan = progress.scan
-        attach(scan)
-        defer { if gmailProgress === progress { gmailCooldown = nil } }
-        do {
-            try await scan.run(using: Self.gmailSource(reader, window: progress.window, account: progress.account))
-        } catch {
-            if currentScan === scan { scan.publishNow() }
-            let units = await reader.chargedUnits() - (progress.unitsAtStart ?? 0)
-            finish(scan, source: "gmail", outcome: Task.isCancelled ? "stopped" : "paused", quotaUnits: units)
-            throw error
-        }
-        let units = await reader.chargedUnits() - (progress.unitsAtStart ?? 0)
-        finish(scan, source: "gmail", outcome: "complete", quotaUnits: units)
-    }
-
     // MARK: Reports
 
-    /// The container folder for reports. Tests point it elsewhere; nil writes none there.
-    @ObservationIgnored var reportDirectory: URL? = try? MailScanReport.defaultDirectory()
+    /// The container folder for reports, only with `-scanReports`. Tests point it elsewhere;
+    /// nil writes none there.
+    @ObservationIgnored var reportDirectory: URL? = MailScanReport.containerDirectory()
     /// The export folder the user chose, kept as a security-scoped bookmark.
     @ObservationIgnored var reportBookmark = ReportFolderBookmark()
     /// The export folder, for display. Nil when reports stay inside the app.
@@ -613,40 +660,178 @@ final class MailFinder {
         Self.log.notice("Skipped message. Reason: \(reason, privacy: .public). Error domain: \(underlying.domain, privacy: .public). Code: \(underlying.code).")
     }
 
+    /// Stop: the scan ends where it is and keeps what it found. While Mail is still being
+    /// asked, back to the Start screen.
     func cancel() {
+        if fileReading != nil {
+            fileWork?.cancel()
+            endFileRead(stopped: true)
+            return
+        }
         work?.cancel()
         endScanActivity()
         currentScan?.publishNow()
         if phase == .scanning {
-            gmailCooldown = nil
-            gmailCanResume = gmailProgress != nil
             endRun()
             phase = .stopped
             Self.log.notice("Scan stopped. Messages read: \(self.checked). Found: \(self.total).")
+            notifyReadEnded(ending: .stopped, files: false, readCount: checked)
             return
         }
         work = nil
         if phase == .connecting {
-            phase = .connect
+            // A sign-in stopped: Import is as it was before it (Start, or the last results).
+            restoreBeforeSignIn()
+        }
+    }
+}
+
+// MARK: - Stored results
+
+extension MailFinder {
+    /// Settings › Data's Clear: results of a scan that ended leave memory, and Import is
+    /// back on its Start screen. Nothing happens to a scan that is running or starting.
+    func clearEndedResults() {
+        guard StoredImportResults.Ending(phase) != nil || (phase == .connect && hasFileResults) else { return }
+        clearResults()
+        files = []
+        fileEvidence = []
+        storedFiles = 0
+        filesLeftOut = 0
+        lastReadWasFiles = false
+        lastReadEnding = nil
+        accounts = []
+        scanAccounts = []
+        emailAddresses = []
+        skippedAccounts = []
+        unavailableFolders = 0
+        error = nil
+        detail = ""
+        phase = .connect
+    }
+
+    /// Replaces a removed email account's address in memory so tooltips and headers drop it at once.
+    func forgetAccount(address: String, placeholder: String) {
+        let id = SavedEmailAccount.id(for: address)
+        let matches: (String) -> Bool = { SavedEmailAccount.id(for: $0) == id }
+        emailAddresses = emailAddresses.map { matches($0) ? placeholder : $0 }
+        accounts = accounts.map { account in
+            guard matches(account.name) || matches(account.address) else { return account }
+            return MailAccount(id: account.id, name: placeholder, address: "")
+        }
+        scanAccounts = scanAccounts.map { entry in
+            guard matches(entry.account.name) || matches(entry.account.address) else { return entry }
+            return MailScanAccount(account: MailAccount(id: entry.account.id, name: placeholder, address: ""),
+                                   mailboxes: entry.mailboxes)
         }
     }
 
-    func disconnect() {
-        cancel()
-        work = nil
-        clearGmailProgress()
-        phase = .connect
-        if !isDemo { authorization.disconnect() }
-        gmail = nil
-        gmailAddress = nil
-        reader = MailReader()
-        unavailableFolders = 0
-        checkingFolders = false
-        mailboxes = []
-        accounts = []
-        selectedID = nil
-        clearResults()
-        error = nil
+    /// Shows the results Import kept on disk from the last scan, as that scan left them,
+    /// with New scan. Only over the Start screen: a scan or results in memory win.
+    func showStored(_ stored: StoredImportResults) {
+        guard !isDemo, phase == .connect else { return }
+        let counts = stored.counts
+        scanAccounts = counts.accounts.map { MailScanAccount(account: MailAccount(id: $0, name: $0, address: ""), mailboxes: []) }
+        skippedAccounts = (0..<counts.skippedAccounts).map { MailAccount(id: "skipped-\($0)", name: "", address: "") }
+        accounts = scanAccounts.map(\.account) + skippedAccounts
+        unavailableFolders = counts.unavailableFolders
+        subjectCount = counts.subjects
+        total = counts.total
+        checked = counts.checked
+        inferred = counts.inferred
+        skipped = counts.skipped
+        remainingSeries = counts.remainingSeries
+        step = .reading
+        readsPlanned = 0
+        elapsedBeforeRun = counts.elapsed
+        runStartedAt = nil
+        candidates = stored.candidates
+        dismissed = stored.dismissed
+        let result = LedgerResult(candidates: stored.candidates, dismissed: stored.dismissed)
+        // Results of files alone are rebuilt as of now.
+        mailAsOf = hasMail ? stored.mailAsOf ?? stored.endedAt : nil
+        self.stored = (result, ImportFileRules.evidence(of: result), mailAsOf)
+        storedFiles = counts.files ?? 0
+        error = stored.error
+        phase = stored.ending.phase
+    }
+}
+
+// MARK: - Files
+
+extension MailFinder {
+    /// Reads the chosen files, one at a time off the main actor, into the same list as mail:
+    /// over the Start screen they make the results on their own; over results they join them.
+    /// The screen shows the read as a scan, with Stop. Nothing while Mail is being read.
+    func readFiles(_ urls: [URL]) {
+        guard !isDemo, phase != .scanning, phase != .connecting, !urls.isEmpty else { return }
+        let picked = Array(urls.prefix(ImportFileReader.maxFiles))
+        filesLeftOut = urls.count - picked.count
+        phaseBeforeFiles = phase
+        if phase == .connect { error = nil }
+        lastReadWasFiles = true
+        fileReading = MailFinderPresentation.FilesReading(done: 0, total: picked.count)
+        phase = .scanning
+        beginFileActivity()
+        let reader = fileReader
+        fileWork = Task { [weak self] in
+            for url in picked {
+                guard let self, !Task.isCancelled else { return }
+                let known = self.knownFileKeys()
+                let read = await Self.read(url, with: reader, known: known)
+                guard !Task.isCancelled else { return }
+                self.record(read)
+            }
+            self?.endFileRead(stopped: false)
+        }
+    }
+
+    /// Content keys of files already read this session or kept from earlier launches/scans.
+    private func knownFileKeys() -> Set<String> {
+        var keys = Set(files.compactMap(\.key))
+        keys.formUnion(fileEvidence.map(\.messageID))
+        if let stored {
+            keys.formUnion(stored.evidence.filter { $0.file != nil }.map(\.messageID))
+        }
+        return keys
+    }
+
+    /// One file, read on a background task; Stop cancels it.
+    nonisolated private static func read(_ url: URL, with reader: ImportFileReader, known: Set<String>) async -> ImportFileReader.Read {
+        let task = Task.detached(priority: .utility) { await reader.read(url, known: known) }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// A new scan replaces the mail results: the files kept with them stay in the list.
+    func keepFilesForNewScan() {
+        guard let stored else { return }
+        fileEvidence = ImportFileRules.merged(mail: stored.evidence.filter { $0.file != nil }, files: fileEvidence)
+    }
+
+    /// Takes in one file's reading: listed once, its evidence into the list.
+    func record(_ read: ImportFileReader.Read) {
+        fileReading?.done += 1
+        guard !read.duplicate else { return }
+        files.append(ImportedFile(id: files.count, key: read.key, name: read.name, outcome: read.outcome))
+        guard !read.evidence.isEmpty else { return }
+        fileEvidence = ImportFileRules.merged(mail: fileEvidence, files: read.evidence)
+        applyResults()
+    }
+
+    /// The read ended or was stopped: Import goes back to how its results ended, or, for
+    /// files on their own, to finished (stopped when Stop ended it).
+    private func endFileRead(stopped: Bool) {
+        guard let progress = fileReading else { return }
+        fileWork = nil
+        fileReading = nil
+        endScanActivity()
+        let fileEnding: StoredImportResults.Ending = stopped ? .stopped : .finished
+        if let ending = StoredImportResults.Ending(phaseBeforeFiles) {
+            phase = ending.phase
+        } else {
+            phase = fileEnding.phase
+        }
+        notifyReadEnded(ending: fileEnding, files: true, readCount: progress.done)
     }
 }
 
@@ -656,7 +841,10 @@ extension MailFinder {
     /// The finder's visible state, for the demo. Only synthetic data goes in here.
     struct DemoSnapshot {
         var phase: Phase
-        var gmailAddress: String?
+        /// Invented account names.
+        var accounts: [String] = []
+        var skippedAccounts: [String] = []
+        var step: MailFinderPresentation.ScanStep = .listing
         var detail = ""
         var total = 0
         var checked = 0
@@ -664,26 +852,32 @@ extension MailFinder {
         var readsPlanned = 0
         var skipReasons: [String: Int] = [:]
         var remainingSeries = 0
-        var gmailCooldown: Int?
-        var gmailCanResume = false
-        var gmailNeedsReconnect = false
         var elapsed: TimeInterval = 0
         /// True: the elapsed clock keeps running, as in a live scan.
         var clockRuns = false
         var candidates: [SubscriptionCandidate] = []
         var dismissed: [DismissedMerchant] = []
         var error: String?
+        /// Files read, and the invented files that gave nothing, for the notice.
+        var files = 0
+        var fileRecords: [ImportedFile] = []
     }
 
-    /// Shows `snapshot` and turns the demo on: from now on nothing reads mail, signs in
-    /// to Google or touches the report folder.
+    /// Shows `snapshot` and turns the demo on: from now on nothing reads mail or touches
+    /// the report folder.
     func showDemo(_ snapshot: DemoSnapshot) {
         isDemo = true
         work?.cancel()
         work = nil
         reportDirectory = nil
         phase = snapshot.phase
-        gmailAddress = snapshot.gmailAddress
+        func account(_ name: String) -> MailAccount {
+            MailAccount(id: name, name: name, address: "")
+        }
+        scanAccounts = snapshot.accounts.map { MailScanAccount(account: account($0), mailboxes: []) }
+        skippedAccounts = snapshot.skippedAccounts.map(account)
+        accounts = scanAccounts.map(\.account) + skippedAccounts
+        step = snapshot.step
         detail = snapshot.detail
         total = snapshot.total
         checked = snapshot.checked
@@ -692,22 +886,14 @@ extension MailFinder {
         skipReasons = snapshot.skipReasons
         skipped = snapshot.skipReasons.values.reduce(0, +)
         remainingSeries = snapshot.remainingSeries
-        gmailCooldown = snapshot.gmailCooldown
-        gmailCanResume = snapshot.gmailCanResume
-        gmailNeedsReconnect = snapshot.gmailNeedsReconnect
         candidates = snapshot.candidates
         dismissed = snapshot.dismissed
         error = snapshot.error
         hasReport = false
+        storedFiles = snapshot.files
+        files = snapshot.fileRecords
         elapsedBeforeRun = snapshot.clockRuns ? 0 : snapshot.elapsed
         runStartedAt = snapshot.clockRuns ? Date().addingTimeInterval(-snapshot.elapsed) : nil
-    }
-
-    /// The demo's Gmail connection: an invented address, no sign-in.
-    fileprivate func demoConnect() {
-        gmailAddress = "someone@example.com"
-        error = nil
-        phase = .gmailReady
     }
 }
 

@@ -184,7 +184,7 @@ enum SubscriptionLedger {
         let added = history.filter { !known.contains($0.id) }
         guard !added.isEmpty else { return candidate }
         let mails = added.filter { $0.kind != .other }.count
-        let clause = mails == 0 ? "" : "; \(count(mails)) other billing mail\(mails == 1 ? "" : "s") for the whole account are listed with it, unpriced"
+        let clause = mails == 0 ? "" : "; \(count(mails)) other bill\(mails == 1 ? "" : "s") for the whole account \(mails == 1 ? "is" : "are") listed with it, unpriced"
         let basis = candidate.basis.hasSuffix(".") ? String(candidate.basis.dropLast()) + clause + "." : candidate.basis + clause
         return SubscriptionCandidate(
             id: candidate.id, merchant: candidate.merchant, product: candidate.product, status: candidate.status,
@@ -907,7 +907,7 @@ enum SubscriptionLedger {
         let billed = contract.events.filter { $0.kind == .charge || $0.kind == .upcomingCharge }
         // Account-wide payment mail that stopped before the per-product bills began.
         if let start = contract.superseded, let last = billed.map(\.date).max(), last < start {
-            return dismiss(.ended, "\(count(billed.count).capitalizedFirst) billing mails covering several supplies on one account, the last on \(text(last)); the bills issued since \(text(start)) are judged per supply")
+            return dismiss(.ended, "\(count(billed.count).capitalizedFirst) bill\(billed.count == 1 ? "" : "s") covering several supplies on one account, the last on \(text(last)); the bills issued since \(text(start)) are judged per supply")
         }
         // Left over after a product split: notices with no amount, cycle or date are no payments.
         if contract.key == "residual", !billed.isEmpty, billed.allSatisfy({ $0.kind == .upcomingCharge && $0.amount == nil && $0.statedCycle == nil }) {
@@ -969,7 +969,14 @@ enum SubscriptionLedger {
             let priced = siblingBills.filter { $0.certainty == .stated && $0.amount != nil }
             let currency = priced.last?.currency
             let amounts = priced.filter { $0.currency == currency }.compactMap(\.amount)
-            let spread = amounts.count >= 2 ? " (\(format(amounts.min()!, currency)!.dropLast((currency?.count ?? 0) + 1))–\(format(amounts.max()!, currency)!))" : ""
+            let spread: String
+            if amounts.count >= 2, let currency,
+               let low = amounts.min().flatMap({ format($0, currency) }),
+               let high = amounts.max().flatMap({ format($0, currency) }) {
+                spread = " (\(low.dropLast(currency.count + 1))–\(high))"
+            } else {
+                spread = ""
+            }
             terms.asideClause += "; \(count(siblingBills.count)) bill\(siblingBills.count == 1 ? "" : "s")\(name) on the same account, issued at irregular intervals\(spread), are listed with it but not in its price"
         }
         // A cancellation ends a subscription only if nothing billing-related follows it (after
@@ -1156,7 +1163,9 @@ enum SubscriptionLedger {
                 terms.basis += ", but the payment expected around \(text(expected)) was not seen"
             }
         }
-        if let failure, day(failure.date) >= day(last), days(from: failure.date, to: asOf) <= max(lapse(cycle), 45) {
+        if let failure,
+           day(failure.date) > day(last) || (day(failure.date) == day(last) && failure.date >= last),
+           days(from: failure.date, to: asOf) <= max(lapse(cycle), 45) {
             terms.status = .paymentProblem
             terms.nextCharge = nil
             terms.basis += "; a payment failed on \(text(failure.date))"

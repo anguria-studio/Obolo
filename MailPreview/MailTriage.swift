@@ -3,7 +3,7 @@ import Foundation
 /// Header-first triage. Messages from one sender with one subject pattern form a series.
 /// A sample of each series is read in full; the rest is inferred from the sample or skipped.
 enum MailTriage {
-    typealias Header = GmailReader.MessageHeader
+    typealias Header = MailMessageHeader
 
     struct Cluster: Sendable {
         let key: String
@@ -472,12 +472,12 @@ enum MailTriage {
         var units: Int { units(fullReads: fullReads) }
         var worstCaseUnits: Int { units(fullReads: worstCaseFullReads) }
         /// Every header read in full, as the scan did before triage.
-        var untriagedUnits: Int { listRequests * GmailQuota.list + headerReads * GmailQuota.fullRead }
+        var untriagedUnits: Int { listRequests * MailReadCost.list + headerReads * MailReadCost.fullRead }
         /// Time the request pacer needs for `units`. Analysis and attachments come on top.
-        var minutes: Double { Double(units * GmailQuota.millisecondsPerUnit) / 60_000 }
+        var minutes: Double { Double(units * MailReadCost.millisecondsPerUnit) / 60_000 }
 
         private func units(fullReads: Int) -> Int {
-            listRequests * GmailQuota.list + headerReads * GmailQuota.headerRead + fullReads * GmailQuota.fullRead
+            listRequests * MailReadCost.list + headerReads * MailReadCost.headerRead + fullReads * MailReadCost.fullRead
         }
     }
 

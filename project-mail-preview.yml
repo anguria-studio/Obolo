@@ -3,11 +3,11 @@ options:
   deploymentTarget:
     macOS: "26.0"
 packages:
-  AppAuth:
-    url: https://github.com/openid/AppAuth-iOS.git
-    exactVersion: 2.1.0
   OboloCore:
     path: Core
+  swift-nio-imap:
+    url: https://github.com/apple/swift-nio-imap
+    exactVersion: 0.5.0
 targets:
   OboloMailPreview:
     type: application
@@ -23,24 +23,17 @@ targets:
       - path: App
         excludes: [Info.plist]
       - Shared
-      - path: build/private-gmail/GoogleDesktopClient.json
-        optional: true
-        buildPhase: resources
       - path: MailPreview
         excludes: ["*.entitlements", "*.applescript"]
-    postBuildScripts:
-      - name: Compile Mail reader
-        inputFiles:
-          - $(SRCROOT)/MailPreview/MailAccess.applescript
-        outputFiles:
-          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MailAccess.scpt
-        script: |
-          /usr/bin/osacompile -o "$SCRIPT_OUTPUT_FILE_0" "$SCRIPT_INPUT_FILE_0"
+      - path: licenses/SwiftNIO-IMAP.txt
+        buildPhase: resources
     dependencies:
-      - package: AppAuth
-        product: AppAuth
       - package: OboloCore
         product: OboloCore
+      - package: swift-nio-imap
+        product: IMAPCommands
+      - package: swift-nio-imap
+        product: NIOIMAP
       - sdk: CloudKit.framework
     settings:
       base:
@@ -55,7 +48,6 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_MAIL_PREVIEW"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.finance
-        INFOPLIST_KEY_NSAppleEventsUsageDescription: "Find subscriptions reads billing messages from the Mail account you choose and analyzes them on this Mac."
         INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: "Obolo can add subscription payments to your calendar if you enable calendar sync."
         ENABLE_APP_SANDBOX: YES
         ENABLE_HARDENED_RUNTIME: YES
@@ -71,18 +63,29 @@ targets:
     platform: macOS
     sources:
       - MailPreviewTests
-      - MailPreview/GmailAuthorization.swift
-      - MailPreview/GmailReader.swift
+      - MailPreview/MailTriageSupport.swift
       - MailPreview/MailReceiptFacts.swift
       - MailPreview/PayPalReceipt.swift
       - MailPreview/PlayReceipt.swift
       - MailPreview/AppleReceipt.swift
       - MailPreview/MailFinder.swift
       - MailPreview/MailFinderPresentation.swift
+      - MailPreview/ImportResultsStore.swift
+      - MailPreview/ImportFiles.swift
       - MailPreview/MailScanScope.swift
       - MailPreview/MailReader.swift
       - MailPreview/MailScan.swift
       - MailPreview/MailScanReport.swift
+      - MailPreview/EmailMIME.swift
+      - MailPreview/IMAPTypes.swift
+      - MailPreview/IMAPLink.swift
+      - MailPreview/IMAPMailReader.swift
+      - MailPreview/EmailScan.swift
+      - MailPreview/EmailProviders.swift
+      - MailPreview/EmailSetupPresentation.swift
+      - MailPreview/EmailAccountStore.swift
+      - MailPreview/EmailDiscovery.swift
+      - MailPreview/EmailSetup.swift
       - path: MailPreview/MailEvidence.swift
         optional: true
       - path: MailPreview/MerchantResolver.swift
@@ -94,14 +97,19 @@ targets:
       - path: MailPreview/MailTriage.swift
         optional: true
     dependencies:
-      - package: AppAuth
-        product: AppAuth
       - package: OboloCore
         product: OboloCore
+      - package: swift-nio-imap
+        product: IMAPCommands
+      - package: swift-nio-imap
+        product: NIOIMAP
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.mailpreview.tests
         SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        # Compiles the scripted-server endpoint (a local socket, no TLS) into the tests only.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_IMAP_TESTING"
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: ""
 schemes:

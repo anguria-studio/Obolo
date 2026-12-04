@@ -1,18 +1,34 @@
 import Foundation
 import OboloCore
 
-/// Synthetic states for looking at Find subscriptions without mail. Launch with
-/// `-finderDemo connect|scanning|results|paused|empty`. Every brand here is invented; in a
-/// demo nothing reads mail, signs in to Google, writes a report or stores a row.
+/// Synthetic states for looking at Import without mail. Launch with
+/// `-finderDemo connect|scanning|results|stopped|empty`: the main window opens on Import in
+/// that state. `-finderDemo background` and `backgroundDone` stay on Home, with the bottom
+/// bar's chip reading (a simulated scan) or done (results not seen yet).
+///
+/// The email setup: `connect` is Start with no account saved, `connectSaved` with one,
+/// `connectTwo` with two, `connectOutlook` with an Outlook address typed; `account` is the
+/// Email account screen for Gmail, `accountOther` for a provider Obolo doesn't know with a
+/// guessed server, `accountError` for Gmail after a refused password.
+///
+/// Every brand, account and person here is invented; in a demo nothing reads mail, signs in,
+/// asks DNS, touches the Keychain, writes a report, stores results or a row, or posts a
+/// notification. Its accounts live in memory, with no password worth anything.
 @MainActor
 enum MailFinderDemo {
     enum Kind: String, CaseIterable {
-        case connect, scanning, results, paused, empty
+        case connect, scanning, results, stopped, empty, background, backgroundDone
+        case connectSaved, connectTwo, connectOutlook, account, accountOther, accountError
+
+        /// False for the two states shown from Home's bottom bar.
+        var opensImport: Bool { self != .background && self != .backgroundDone }
     }
 
     /// The state asked for on the command line, if any.
     nonisolated static var requested: Kind? {
-        UserDefaults.standard.string(forKey: "finderDemo").flatMap { Kind(rawValue: $0.lowercased()) }
+        UserDefaults.standard.string(forKey: "finderDemo").flatMap { value in
+            Kind.allCases.first { $0.rawValue.lowercased() == value.lowercased() }
+        }
     }
 
     /// Library rows the demo matches against, in place of the real library.
@@ -20,29 +36,71 @@ enum MailFinderDemo {
         Subscription(name: "Orbitly VPN", categoryID: UUID(), price: money(69), currency: "EUR", cycle: .yearly, website: "orbitly.example")
     ]
 
+    /// The invented accounts a demo scan reads.
+    private static let accounts = ["you@gmail.com", "pat@example.com", "sam@example.org"]
+
     private static var simulation: Task<Void, Never>?
 
-    /// Shows `kind` in `finder` and makes its Find subscriptions run the simulated scan.
-    static func start(_ kind: Kind, in finder: MailFinder) {
+    /// Shows `kind` in Import, and makes its Allow access and New scan run the simulated scan.
+    /// The results state starts with one row already added, so every row state shows.
+    static func start(_ kind: Kind, in mailImport: MailImport, model: AppModel) {
+        let finder = mailImport.finder
         finder.onDemoScan = { [weak finder] in
             guard let finder else { return }
             simulate(in: finder)
         }
+        let setup = mailImport.setup
+        let now = Date()
+        // Scan and New scan read the one invented account, except where Start has none.
+        let saved: [(SavedEmailAccount, String)] = switch kind {
+        case .connect, .connectOutlook, .account, .accountOther: []
+        case .connectTwo: [(demoGmail(now), demoPassword), (demoOther(now), demoPassword)]
+        default: [(demoGmail(now), demoPassword)]
+        }
+        setup.replace(store: InMemoryEmailAccountStore(saved), resolver: OfflineDNSResolver())
         switch kind {
-        case .connect:
+        case .connect, .connectSaved, .connectTwo:
             finder.showDemo(MailFinder.DemoSnapshot(phase: .connect))
-        case .scanning:
+        case .connectOutlook:
+            finder.showDemo(MailFinder.DemoSnapshot(phase: .connect))
+            setup.address = "you@outlook.com"
+        case .account:
+            finder.showDemo(MailFinder.DemoSnapshot(phase: .connect))
+            setup.open(EmailAccountForm(address: "you@gmail.com", provider: .gmail))
+        case .accountOther:
+            finder.showDemo(MailFinder.DemoSnapshot(phase: .connect))
+            setup.open(EmailAccountForm(address: "pat@example.com", provider: nil,
+                                        lookup: .server(host: "imap.example.com", port: 993)))
+        case .accountError:
+            finder.showDemo(MailFinder.DemoSnapshot(phase: .connect))
+            var form = EmailAccountForm(saved: demoGmail(now))
+            form.password = "abcd efgh ijkl mnop"
+            setup.open(form, error: EmailSetupPresentation.errorLine(EmailError.signInRefused(serverText: nil),
+                                                                    provider: .gmail, port: 993))
+        case .scanning, .background:
             simulate(in: finder)
-        case .results:
+        case .backgroundDone:
             finder.showDemo(finished(candidates: candidates(), elapsed: 742))
-        case .paused:
+            mailImport.showDemoUnseen()
+        case .results:
+            let all = candidates()
+            var snapshot = finished(candidates: all, elapsed: 742)
+            // Three invented files: one read into Harbor Mutual's row, two that gave nothing.
+            snapshot.fileRecords = [
+                ImportedFile(id: 0, key: "file:demo-harbor", name: harborFile.name, outcome: .found),
+                ImportedFile(id: 1, key: "file:demo-kettle", name: "kettle-order.pdf", outcome: .nothingToAdd),
+                ImportedFile(id: 2, key: "file:demo-scan", name: "scan-0412.pdf", outcome: .noText)
+            ]
+            finder.showDemo(snapshot)
+            for candidate in all where candidate.id == "northbox" { mailImport.markDemoAdded(candidate) }
+        case .stopped:
             var snapshot = finished(candidates: Array(candidates().prefix(6)), elapsed: 388)
-            snapshot.phase = .incomplete
+            snapshot.phase = .stopped
             snapshot.checked = 64
             snapshot.inferred = 9
             snapshot.remainingSeries = 7
-            snapshot.gmailCanResume = true
-            snapshot.error = "Gmail asked Obolo to slow down. Try again in a few minutes."
+            snapshot.accounts = Array(accounts.prefix(2))
+            snapshot.skippedAccounts = [accounts[2]]
             snapshot.dismissed = Array(snapshot.dismissed.prefix(2))
             finder.showDemo(snapshot)
         case .empty:
@@ -58,13 +116,11 @@ enum MailFinderDemo {
 
     private static func finished(candidates: [SubscriptionCandidate], elapsed: TimeInterval) -> MailFinder.DemoSnapshot {
         MailFinder.DemoSnapshot(
-            phase: .finished, gmailAddress: address, total: 412, checked: 141, inferred: 23,
+            phase: .finished, accounts: accounts, step: .reading, total: 412, checked: 141, inferred: 23,
             skipReasons: ["The message is no longer available": 2, "A PDF couldn’t be read": 1],
             elapsed: elapsed, candidates: candidates, dismissed: dismissed()
         )
     }
-
-    private static let address = "someone@example.com"
 
     /// A scan that lists, then reads, adding suggestions as it goes. Stop ends it where it is.
     private static func simulate(in finder: MailFinder) {
@@ -75,7 +131,7 @@ enum MailFinderDemo {
         simulation = Task { @MainActor in
             var total = 0
             var checked = 0
-            var snapshot = MailFinder.DemoSnapshot(phase: .scanning, gmailAddress: address, detail: "Listing…", clockRuns: true)
+            var snapshot = MailFinder.DemoSnapshot(phase: .scanning, accounts: accounts, detail: "Listing…", clockRuns: true)
             @MainActor func show() {
                 snapshot.elapsed = Date().timeIntervalSince(started)
                 finder.showDemo(snapshot)
@@ -86,9 +142,9 @@ enum MailFinderDemo {
                 guard !Task.isCancelled, finder.phase == .scanning else { return }
                 total = min(412, total + 61)
                 snapshot.total = total
-                snapshot.detail = "Listing · Google Play… \(total) matches so far"
                 show()
             }
+            snapshot.step = .reading
             snapshot.readsPlanned = planned
             while checked < planned {
                 try? await Task.sleep(for: .milliseconds(450))
@@ -96,7 +152,6 @@ enum MailFinderDemo {
                 checked = min(planned, checked + 5)
                 snapshot.checked = checked
                 snapshot.inferred = checked / 6
-                snapshot.detail = "Reading messages \(checked + 1) of ~\(planned)…"
                 // Suggestions arrive as their evidence is read, and the list re-sorts.
                 let shown = all.count * checked / planned
                 let ids = Set(all.prefix(shown).map(\.id))
@@ -111,6 +166,20 @@ enum MailFinderDemo {
     }
 
     // MARK: Data
+
+    /// The demo's invented accounts. The password is a placeholder that opens nothing.
+    private static let demoPassword = "demo-not-a-password"
+
+    private static func demoGmail(_ now: Date) -> SavedEmailAccount {
+        SavedEmailAccount(address: "you@gmail.com", providerID: .gmail, host: EmailProvider.gmail.host, port: 993,
+                          userName: "you@gmail.com", added: now.addingTimeInterval(-86_400 * 30),
+                          lastRead: now.addingTimeInterval(-86_400))
+    }
+
+    private static func demoOther(_ now: Date) -> SavedEmailAccount {
+        SavedEmailAccount(address: "pat@example.com", providerID: nil, host: "imap.example.com", port: 993,
+                          userName: "pat@example.com", added: now.addingTimeInterval(-86_400 * 10), lastRead: nil)
+    }
 
     private static var calendar: Calendar { MailFinderPresentation.calendar }
 
@@ -132,15 +201,31 @@ enum MailFinderDemo {
                              amount: Decimal? = nil, cycle: BillingCycle? = nil, channel: MailEvidence.Channel = .direct,
                              next: Int? = nil, ends: Int? = nil, inferred: Bool = false, intro: Bool = false,
                              product: String? = nil, excerpt: String = "") -> MailEvidence {
-        let id = "demo-\(merchant.key)-\(offset)-\(kind.rawValue)"
+        // An RFC Message-ID, so VIEW ↗ shows; a message matched rather than opened gets a
+        // local id, as Mail gives one with no Message-ID, and no link.
+        let key = String(merchant.key.map { $0.isLetter || $0.isNumber ? $0 : "-" })
+        let local = "\(key)-\(-offset)-\(kind.rawValue)"
+        let id = inferred ? "local-demo-\(local)" : "\(local)@mail.example"
         let amount = amount.map { money(NSDecimalNumber(decimal: $0).doubleValue) }
         return MailEvidence(
             messageID: id, date: day(offset), channel: channel, merchant: merchant, product: product, kind: kind,
             certainty: inferred ? .inferred : .stated, amount: amount, isIntroductoryAmount: intro,
             currency: amount == nil ? nil : "EUR", statedCycle: cycle, nextChargeDate: next.map(day),
             accessEnds: ends.map(day), excerpt: excerpt, subject: subject, sender: "billing@\(merchant.domain ?? "example.com")",
-            sourceURL: URL(string: "https://example.com/demo-mail/\(id)")
+            sourceURL: MailFinderPresentation.mailLink(messageID: id)
         )
+    }
+
+    /// The invented PDF behind Harbor Mutual's renewal, as a chosen file gives it: OPEN ↗
+    /// points at a file that does not exist, so it opens nothing.
+    static let harborFile = FileSource(name: "harbor-renewal-2026.pdf", page: 2)
+
+    private static func harborPDF(_ harbor: MerchantIdentity) -> MailEvidence {
+        MailEvidence(messageID: "file:demo-harbor", date: day(-38), channel: .direct, merchant: harbor, product: "Home policy",
+                     kind: .upcomingCharge, amount: money(349.89), currency: "EUR", statedCycle: .yearly,
+                     excerpt: "Annual premium 349,89 €, due with the renewal.",
+                     sourceURL: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(harborFile.name),
+                     file: harborFile)
     }
 
     /// Monthly charges, newest first, the oldest few matched rather than opened.
@@ -224,7 +309,8 @@ enum MailFinderDemo {
                 id: "harbor", merchant: harbor, product: "Home policy", status: .active, confidence: .review,
                 price: money(349.89), currency: "EUR", cycle: .yearly, nextCharge: day(230),
                 basis: "One yearly notice, 40 days ago. Check the price and the renewal date before adding.",
-                evidence: [mail(harbor, -40, .upcomingCharge, "Your policy renewal notice", amount: 349.89, cycle: .yearly,
+                evidence: [harborPDF(harbor),
+                           mail(harbor, -40, .upcomingCharge, "Your policy renewal notice", amount: 349.89, cycle: .yearly,
                                 excerpt: "Your premium for the coming year is 349,89 €, including taxes."),
                            mail(harbor, -90, .other, "Your documents are ready"),
                            mail(harbor, -200, .other, "Update your contact details"),
@@ -273,12 +359,26 @@ enum MailFinderDemo {
         let pixel = merchant("Pixelpost", "pixelpost.example")
         let gym = merchant("Old Gym Club", "oldgym.example")
         let deals = merchant("Sunny Deals", "sunnydeals.example")
+        let meters = merchant("Parkly Meters", "parkly.example")
+        let scoot = merchant("Scootaway", "scootaway.example")
+        let books = merchant("Paperleaf Books", "paperleaf.example")
+        let kettle = merchant("Kettle & Co", "kettleco.example")
         return [
             DismissedMerchant(merchant: rides, reason: .usage, basis: "14 payments of different amounts at no regular interval: rides paid as you go.",
                               evidence: [mail(rides, -3, .charge, "Your Tuesday ride", amount: 7.40),
                                          mail(rides, -11, .charge, "Your Friday ride", amount: 12.90)]),
+            DismissedMerchant(merchant: meters, reason: .usage, basis: "6 parking payments from 1,20 € to 4,80 €, each paid on its own.",
+                              evidence: [mail(meters, -6, .charge, "Your parking session receipt", amount: 2.40),
+                                         mail(meters, -27, .charge, "Your parking session receipt", amount: 4.80)]),
+            DismissedMerchant(merchant: scoot, reason: .usage, basis: "4 rides at irregular intervals.",
+                              evidence: [mail(scoot, -40, .charge, "Your ride receipt", amount: 3.45)]),
             DismissedMerchant(merchant: bakery, reason: .oneOff, basis: "One payment of 24,00 €, 70 days ago, with no recurring terms.",
                               evidence: [mail(bakery, -70, .charge, "Your order receipt", amount: 24)]),
+            DismissedMerchant(merchant: books, reason: .oneOff, basis: "One order, then its delivery notice.",
+                              evidence: [mail(books, -9, .charge, "Your order confirmation", amount: 32.50),
+                                         mail(books, -7, .other, "Your parcel is on its way")]),
+            DismissedMerchant(merchant: kettle, reason: .oneOff, basis: "A single payment of 59,00 € with no renewal terms.",
+                              evidence: [mail(kettle, -120, .charge, "Thanks for your order", amount: 59)]),
             DismissedMerchant(merchant: pixel, reason: .refunded, basis: "A payment 50 days ago was refunded 48 days ago.",
                               evidence: [mail(pixel, -48, .refund, "Your refund is on its way", amount: 9.99),
                                          mail(pixel, -50, .charge, "Pixelpost Pro receipt", amount: 9.99, cycle: .monthly)]),

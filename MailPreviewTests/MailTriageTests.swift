@@ -2,7 +2,7 @@ import Foundation
 import Testing
 
 struct MailTriageTests {
-    typealias Header = GmailReader.MessageHeader
+    typealias Header = MailMessageHeader
     private static let now = Date(timeIntervalSince1970: 1_796_126_400)
 
     private static func header(_ id: String, _ sender: String, _ subject: String, daysAgo: Double) -> Header {
@@ -369,7 +369,7 @@ struct MailTriageTests {
         calendar.timeZone = TimeZone(identifier: "UTC")!
         let window = MailScanWindow(now: Self.now, calendar: calendar)
         // One list request per scope plus a further page for every hundred matches.
-        let listRequests = window.gmailScopes.count + box.headers.count / 100
+        let listRequests = window.months.count + box.headers.count / 100
         let planned = MailTriage.cost(clusters, listRequests: listRequests)
 
         var read = [String: [MailEvidence]]()
@@ -393,7 +393,7 @@ struct MailTriageTests {
             #expect(MerchantResolver.isSame(actual.merchant, item.merchant) && actual.kind == item.kind)
         }
         let actualCost = MailTriage.Cost(listRequests: listRequests, headerReads: box.headers.count, fullReads: read.count)
-        let baseline = box.headers.count * GmailQuota.fullRead
+        let baseline = box.headers.count * MailReadCost.fullRead
         let skipped = box.headers.count - read.count - inferred.count
         print("""
             Synthetic mailbox: \(box.headers.count) headers, \(clusters.count) clusters, \(listRequests) list requests.
@@ -402,7 +402,7 @@ struct MailTriageTests {
             Simulated: \(read.count) full reads (\(secondRounds) second rounds), \(inferred.count) inferred, \(skipped) skipped unread, \
             \(actualCost.units) units, \(String(format: "%.1f", actualCost.minutes)) min at the pacer.
             Before triage: \(box.headers.count) full reads, \(planned.untriagedUnits) units (\(baseline) for message reads alone), \
-            \(String(format: "%.1f", Double(planned.untriagedUnits * GmailQuota.millisecondsPerUnit) / 60_000)) min at the pacer.
+            \(String(format: "%.1f", Double(planned.untriagedUnits * MailReadCost.millisecondsPerUnit) / 60_000)) min at the pacer.
             Ratio: full reads \(String(format: "%.0f%%", 100 * Double(read.count) / Double(box.headers.count))), \
             units \(String(format: "%.0f%%", 100 * Double(actualCost.units) / Double(planned.untriagedUnits))).
             """)

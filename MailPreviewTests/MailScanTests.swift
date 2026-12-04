@@ -51,6 +51,10 @@ struct MailScanTests {
         var olderPageSize = 100
         var olderCalls: [String] = []
         var beforeListOlder: (@MainActor (Int) -> Void)?
+        /// Sender address → the error listing its older mail throws.
+        var failOlder: [String: any Error] = [:]
+        /// Every error loses only its message, as with Apple Mail.
+        var everyErrorIsMessageLevel = false
         private var extractCount = 0
         private var inFlight = 0, extracting = false
         private(set) var maxFetchesInFlight = 0, fetchesDuringExtraction = 0
@@ -126,13 +130,14 @@ struct MailScanTests {
                                          subject: message.subject, sender: message.sender)]
                 },
                 sourceURL: { id in URL(string: "https://mail.example.test/message/\(id)") },
-                isMessageLevel: { $0 is Missing },
+                isMessageLevel: { self.everyErrorIsMessageLevel || $0 is Missing },
                 ownerAddress: ownerAddress,
                 ownerName: ownerName,
                 extractionStats: { self.countsExtraction ? self.counters : nil },
                 listOlder: !canListOlder ? nil : { @MainActor address, period, token in
                     self.olderCalls.append("\(address)|\(token ?? "-")")
                     self.beforeListOlder?(self.olderCalls.count)
+                    if let error = self.failOlder[address] { throw error }
                     let matching = self.mail.values.filter { mail in
                         MerchantResolver.parseSender(mail.header.sender)?.address == address && period.contains(mail.header.date) &&
                             mail.header.date < period.end
@@ -1022,6 +1027,85 @@ struct MailScanTests {
         #expect(box.headerCalls.values.allSatisfy { $0 == 1 } && box.messageCalls.values.allSatisfy { $0 == 1 })
         #expect(scan.evidence.map(\.id) == reference.evidence.map(\.id))
         #expect(scan.result.candidates.first?.evidence.count == 22)
+    }
+
+    /// The Lumenbox series of `diveMailbox` and a second one, Pinewood, with five older receipts.
+    private static func twoDiveMailbox() -> Mailbox {
+        let box = Self.diveMailbox(olderReceipts: 9)
+        let sender = "Pinewood <billing@pinewood.test>"
+        for month in 0..<13 {
+            box.add("pine\(month)", from: sender, "Pinewood payment confirmation", monthsAgo: month, daysAgo: 5,
+                    ("Pinewood", .charge, "12.00", .monthly))
+        }
+        for index in 0..<5 {
+            box.add("pineold\(index)", from: sender, "Pinewood payment confirmation", monthsAgo: 13 + index, daysAgo: 5,
+                    ("Pinewood", .charge, "11.00", .monthly))
+        }
+        box.pages = [[(0..<13).map { "lumen\($0)" } + (0..<13).map { "pine\($0)" }]]
+        return box
+    }
+
+    @Test func aFailedOlderListingEndsOnlyItsDive() async throws {
+        let box = Self.twoDiveMailbox()
+        box.failOlder["billing@lumenbox.test"] = Missing()
+        let scan = try await Self.scanOne(box)
+        #expect(scan.phase == .finished)
+        let dives = try #require(scan.dives)
+        try #require(dives.count == 2)
+        let lumen = try #require(dives.first { $0.merchant == "Lumenbox" })
+        let pine = try #require(dives.first { $0.merchant == "Pinewood" })
+        #expect(lumen.done && lumen.kept.isEmpty && lumen.failure != nil)
+        #expect(pine.done && pine.kept.count == 5 && pine.failure == nil)
+        #expect(box.olderCalls.contains("billing@pinewood.test|-"))
+        // Both suggestions are there; only the dive that worked added older mail.
+        let lumenPlan = try #require(scan.result.candidates.first { $0.merchant.name == "Lumenbox" })
+        let pinePlan = try #require(scan.result.candidates.first { $0.merchant.name == "Pinewood" })
+        #expect(lumenPlan.evidence.count == 13)
+        #expect(pinePlan.evidence.count == 18)
+        #expect(!(0..<9).contains { scan.dived.contains("older\($0)") })
+
+        let report = MailScanReport(scan: scan, source: "test", outcome: "complete", quotaUnits: nil, modelAvailable: nil,
+                                    createdAt: Mailbox.now)
+        let failed = try #require(report.dives?.first { $0.merchant == "Lumenbox" })
+        #expect(failed.done && failed.kept == 0 && failed.failure == MailScan.diveFailureReason(Missing()))
+        #expect(report.dives?.first { $0.merchant == "Pinewood" }?.failure == nil)
+        #expect(try MailScanReport.decode(MailScanReport.encoder().encode(report)) == report)
+    }
+
+    @Test func aScanStoppingErrorWhileListingOlderMailStillStopsTheScan() async throws {
+        let box = Self.twoDiveMailbox()
+        box.failOlder["billing@lumenbox.test"] = URLError(.notConnectedToInternet)
+        let scan = MailScan(scopes: [MailScan.Scope(label: "Billing", logName: "billing")], asOf: Mailbox.now)
+        await #expect(throws: URLError.self) { try await scan.run(using: box.source()) }
+        #expect(scan.phase == .messages && scan.dives?.contains { $0.done } == false)
+
+        // Resumed once the error is gone, the scan completes with both dives.
+        box.failOlder = [:]
+        try await scan.run(using: box.source())
+        #expect(scan.phase == .finished && scan.dives?.allSatisfy { $0.done && $0.failure == nil } == true)
+    }
+
+    @Test func cancellationWhileListingOlderMailStillStopsTheScan() async throws {
+        // Cancelled while a listing fails with an error that would otherwise only end the dive.
+        let box = Self.twoDiveMailbox()
+        box.everyErrorIsMessageLevel = true
+        box.failOlder["billing@lumenbox.test"] = URLError(.timedOut)
+        box.failOlder["billing@pinewood.test"] = URLError(.timedOut)
+        let scan = MailScan(scopes: [MailScan.Scope(label: "Billing", logName: "billing")], asOf: Mailbox.now)
+        let source = box.source()
+        let task = Task { try await scan.run(using: source) }
+        box.beforeListOlder = { if $0 == 1 { task.cancel() } }
+        let result = await task.result
+        #expect(throws: (any Error).self) { try result.get() }
+        #expect(scan.phase == .messages && scan.dives?.contains { $0.done } == false)
+
+        // A listing that itself throws CancellationError is never taken for a skippable failure.
+        let other = Self.twoDiveMailbox()
+        other.everyErrorIsMessageLevel = true
+        other.failOlder["billing@lumenbox.test"] = CancellationError()
+        let stopped = MailScan(scopes: [MailScan.Scope(label: "Billing", logName: "billing")], asOf: Mailbox.now)
+        await #expect(throws: CancellationError.self) { try await stopped.run(using: other.source()) }
+        #expect(stopped.phase == .messages)
     }
 
     @Test func olderPlaceholdersDoNotCarryTheCurrentPlan() async throws {

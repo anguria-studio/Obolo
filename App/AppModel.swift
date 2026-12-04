@@ -215,6 +215,10 @@ final class AppModel {
 
     var section: Section = .overview {
         didSet {
+            #if OBOLO_MAIL_PREVIEW
+            // Asking for a section, even the one behind Import, is asking to leave Import.
+            isShowingImport = false
+            #endif
             guard section != oldValue else { return }
             // Navigation is not a request to open anything. Drop both kinds of subject so
             // a remembered selection cannot open a subscription's detail merely because
@@ -244,8 +248,34 @@ final class AppModel {
     /// A row and its detail are one interaction: selecting a row opens its detail on
     /// the first click, and clearing the selection closes it.
     func selectSubscriptionRow(_ id: Subscription.ID?) {
+        #if OBOLO_MAIL_PREVIEW
+        if id != nil { isShowingImport = false }
+        #endif
         selectedID = id
     }
+
+    #if OBOLO_MAIL_PREVIEW
+    // MARK: Import
+
+    /// Import is on screen in place of the section, as a subscription's detail is. The
+    /// section stays what it was, so ‹ Back returns to it.
+    private(set) var isShowingImport = false
+
+    /// The scan and what was added from it, for as long as the app runs: leaving Import
+    /// neither stops a scan nor loses its results.
+    @ObservationIgnored let mailImport = MailImport()
+
+    /// Opens Import on whatever it holds: the Start screen with no results in memory, the
+    /// running scan or the results otherwise. A detail on screen closes first.
+    func openImport() {
+        selectedID = nil
+        isShowingImport = true
+    }
+
+    func closeImport() {
+        isShowingImport = false
+    }
+    #endif
 
     func openHomeSubscriptionDetail(_ id: Subscription.ID) {
         guard section == .overview, subscription(id) != nil else { return }

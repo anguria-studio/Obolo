@@ -217,11 +217,13 @@ struct MailScanReport: Codable, Equatable, Sendable {
         /// "listCap" (more older mail than it lists), "years" (the series reaches the period start), or nil.
         var bound: String?
         var done: Bool
+        /// Why the dive ended early (its listing failed), or nil. Absent in older reports.
+        var failure: String? = nil
     }
 
     var version = MailScanReport.currentVersion
     var createdAt: Date
-    /// "gmail" or "appleMail".
+    /// "imap" or "appleMail".
     var source: String
     /// "complete", "stopped", "paused" or "incomplete".
     var outcome: String
@@ -244,7 +246,7 @@ struct MailScanReport: Codable, Equatable, Sendable {
     // MARK: Building
 
     @MainActor
-    init(scan: MailScan, source: String, outcome: String, quotaUnits: Int?, modelAvailable: Bool?, createdAt: Date = Date()) {
+    init(scan: MailScan, source: String, outcome: String, quotaUnits: Int? = nil, modelAvailable: Bool?, createdAt: Date = Date()) {
         self.createdAt = createdAt
         self.source = source
         self.outcome = outcome
@@ -270,7 +272,8 @@ struct MailScanReport: Codable, Equatable, Sendable {
                 Dive(candidateID: item.candidateID, merchant: item.merchant, senders: item.senders.count,
                      periodStart: item.period.start, periodEnd: item.period.end, listed: item.listed.count, kept: item.kept.count,
                      earliestKept: item.kept.first.flatMap { dates[$0] },
-                     bound: item.listCapReached ? "listCap" : item.reachedYears(dates) ? "years" : nil, done: item.done)
+                     bound: item.listCapReached ? "listCap" : item.reachedYears(dates) ? "years" : nil, done: item.done,
+                     failure: item.failure)
             }
         }
         scopes = scan.scopes.enumerated().map { index, scope in
@@ -413,9 +416,29 @@ struct MailScanReport: Codable, Equatable, Sendable {
         try decoder().decode(MailScanReport.self, from: data)
     }
 
-    /// Application Support/ScanReports inside the app's container.
+    /// `-scanReports` (or `-scanReports YES`): every scan writes this report, which holds the
+    /// sender, subject, recipient and date of each matched message, into the container's
+    /// ScanReports folder. A development aid for tuning the scan, off by default.
+    nonisolated static var isRequested: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        if let index = args.lastIndex(of: "-scanReports") {
+            let next = index + 1 < args.count ? args[index + 1].lowercased() : nil
+            if let next, ["no", "false", "0"].contains(next) { return false }
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "scanReports")
+    }
+
+    /// Where a scan writes its report inside the container: the default folder with
+    /// `-scanReports`, else nowhere.
+    static func containerDirectory(requested: Bool = isRequested) -> URL? {
+        requested ? try? defaultDirectory() : nil
+    }
+
+    /// Application Support/ScanReports inside the app's container. Only resolved: nothing is
+    /// created until a report is written (`write(_:to:prune:)` makes the folders).
     static func defaultDirectory() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
             .appendingPathComponent("ScanReports", isDirectory: true)
     }
 
@@ -440,9 +463,21 @@ struct MailScanReport: Codable, Equatable, Sendable {
     func write(_ data: Data, to directory: URL, prune: Bool) throws -> URL {
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let url = directory.appendingPathComponent(fileName)
-        try data.write(to: url, options: .atomic)
-        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // Create directly with 0o600 permissions inside the 0o700 folder, then rename atomically,
+        // avoiding any brief default-umask (0o644) window for PII.
+        let temp = directory.appendingPathComponent(".tmp-\(UUID().uuidString)")
+        guard manager.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            if manager.fileExists(atPath: url.path) { try manager.removeItem(at: url) }
+            try manager.moveItem(at: temp, to: url)
+        } catch {
+            try? manager.removeItem(at: temp)
+            throw error
+        }
         guard prune else { return url }
         let reports = try manager.contentsOfDirectory(atPath: directory.path)
             .filter { $0.hasPrefix("scan-") && $0.hasSuffix(".json") }.sorted(by: >)

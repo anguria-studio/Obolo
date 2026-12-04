@@ -52,6 +52,9 @@ struct WindowToolbar: ToolbarContent {
     @Bindable var model: AppModel
     /// Off while Home is empty or filling its first slab: there is no other month to see.
     var showsMonthPicker = true
+    /// Import is on screen (Mail preview only): the switch gives way to its title, and the
+    /// back link returns to the section behind it.
+    var showsImport = false
 
     private var hidesSections: Bool { model.isFormPresented || model.storeRecovery != nil }
 
@@ -66,22 +69,32 @@ struct WindowToolbar: ToolbarContent {
             )
             // Also hidden while the data file cannot be read: the window shows only the
             // recovery panel, and there are no screens to switch between.
-            .opacity(hidesSections ? 0 : 1)
-            .disabled(hidesSections)
-            .accessibilityHidden(hidesSections)
+            .opacity(hidesSections || showsImport ? 0 : 1)
+            .disabled(hidesSections || showsImport)
+            .accessibilityHidden(hidesSections || showsImport)
             .accessibilityIdentifier("window.sections")
+            // Import's centred mono title, in the switch's place.
+            .overlay {
+                if showsImport {
+                    Text(importTitle)
+                        .dsStyle(.label)
+                        .foregroundStyle(DS.Palette.ink)
+                        .opacity(model.isFormPresented ? 0 : 1)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
         }
         .withoutSharedBackground()
 
         monthPicker
 
         ToolbarItem(placement: .navigation) {
-            if model.isShowingSubscriptionDetail {
+            if model.isShowingSubscriptionDetail || showsImport {
                 // Hidden, not removed, under the edit form: an item AppKit re-inserts
                 // into the titlebar can land at x = 0, under the traffic lights.
                 let isHidden = model.isFormPresented
                 Button {
-                    model.closeSubscriptionDetail()
+                    goBack()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
@@ -127,8 +140,41 @@ struct WindowToolbar: ToolbarContent {
         .withoutSharedBackground()
     }
 
+    private func goBack() {
+        #if OBOLO_MAIL_PREVIEW
+        if showsImport {
+            // The Email account screen goes back to Import's Start; Import to the section.
+            if showsEmailAccount {
+                model.mailImport.closeAccountScreen()
+            } else {
+                model.closeImport()
+            }
+            return
+        }
+        #endif
+        model.closeSubscriptionDetail()
+    }
+
+    /// Import's Email account screen is on: "‹ Import" and its own title.
+    private var showsEmailAccount: Bool {
+        #if OBOLO_MAIL_PREVIEW
+        return showsImport && model.mailImport.page == .account
+        #else
+        return false
+        #endif
+    }
+
+    private var importTitle: String {
+        #if OBOLO_MAIL_PREVIEW
+        return showsEmailAccount ? EmailSetupPresentation.screenTitle : "Import"
+        #else
+        return "Import"
+        #endif
+    }
+
     private var backTitle: String {
-        switch model.section {
+        if showsEmailAccount { return "Import" }
+        return switch model.section {
         case .calendar: "Calendar"
         case .all: "All"
         default: model.sectionTitle
@@ -267,6 +313,9 @@ struct WindowBottomBar: View {
                 .keyboardShortcut("e")
                 .accessibilityIdentifier("window.edit")
         } else {
+            #if OBOLO_MAIL_PREVIEW
+            AddSplitButton(model: model, isAttentionOpen: isAttentionOpen)
+            #else
             Button {
                 model.presentAdd()
             } label: {
@@ -280,9 +329,313 @@ struct WindowBottomBar: View {
             .dsFocusRing(Capsule())
             .help("Add a subscription")
             .accessibilityIdentifier("window.add")
+            #endif
         }
     }
 }
+
+#if OBOLO_MAIL_PREVIEW
+/// Add ▾: the accent pill split by a hairline. "Add" opens the New subscription sheet; ▾
+/// opens the other ways to add, where Import lives, because importing is adding many at
+/// once. The search pill on All grows to just short of it, so it clears the wider button.
+///
+/// The menu is the app's own, drawn over the window like the ⚠ list: above the button,
+/// its right edge on the button's, and it closes on a pick, a click outside, Esc, Tab, a
+/// sheet or another section. The keyboard lights one enabled row at a time while focus
+/// stays on the menu itself.
+private struct AddSplitButton: View {
+    let model: AppModel
+    /// Home's ⚠ list: one bar panel at a time.
+    var isAttentionOpen: Binding<Bool> = .constant(false)
+
+    @State private var isOpen = false
+    @State private var isHoveringMore = false
+    /// The row lit by the pointer or the arrow keys.
+    @State private var lit: Int?
+    @FocusState private var focus: Focus?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private enum Focus: Hashable { case more, menu }
+
+    /// The board puts the menu's bottom 58pt above the window's; the button's own bottom
+    /// sits centred in the bar.
+    private static let menuLift: CGFloat = 58 - (DS.Size.bottomBar - DS.Size.control) / 2
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button("Add") { model.presentAdd() }
+                .buttonStyle(AddHalfStyle(leading: 16, trailing: 12))
+                .help("New subscription (⌘N)")
+                .accessibilityIdentifier("window.add")
+            Rectangle()
+                .fill(DS.Palette.accentInk.opacity(0.25))
+                .frame(width: DS.hairline)
+                .padding(.vertical, 9)
+                .accessibilityHidden(true)
+            // ⌘N lives in the File menu (`OboloApp`), so it works with this menu closed.
+            Button { toggle() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DS.Palette.accentInk)
+                    .frame(width: 30, height: DS.Size.control)
+                    .background(DS.Palette.accentInk.opacity(isOpen ? 0.16 : isHoveringMore ? 0.08 : 0))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .focused($focus, equals: .more)
+            .fixedSize()
+            .onHover { isHoveringMore = $0 }
+            // Space is the button's own; Return and ↓ open on the first row too.
+            .onKeyPress(keys: [.return, .downArrow]) { _ in
+                if !isOpen { open(lightingFirst: true) }
+                return .handled
+            }
+            .help("More ways to add")
+            .accessibilityLabel("More ways to add")
+            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("window.addMore")
+        }
+        .frame(height: DS.Size.control)
+        .background(Capsule().fill(DS.Palette.accent))
+        .clipShape(Capsule())
+        .dsFocusRing(Capsule())
+        .fixedSize()
+        .overlay(alignment: .bottomTrailing) {
+            if isOpen {
+                menu
+                    .offset(y: -Self.menuLift)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
+            }
+        }
+        .onChange(of: isAttentionOpen.wrappedValue) { _, open in
+            if open { close() }
+        }
+        .onChange(of: model.section) { _, _ in close() }
+        .onChange(of: model.isFormPresented) { _, presented in
+            if presented { close() }
+        }
+    }
+
+    // MARK: Menu
+
+    private var rows: [MailFinderPresentation.AddMenuRow] {
+        MailFinderPresentation.addMenu(
+            keptEnd: model.mailImport.kept.keptEnd,
+            canChooseFiles: model.mailImport.canChooseFiles,
+            now: Date()
+        )
+    }
+
+    private var menu: some View {
+        let rows = rows
+        return VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                AddMenuRowView(row: row, isLit: lit == index && row.isEnabled) {
+                    pick(row)
+                } onHover: { inside in
+                    if inside, row.isEnabled { lit = index } else if lit == index { lit = nil }
+                }
+                if index == 0 { PopoverDivider() }
+            }
+        }
+        .padding(6)
+        .frame(width: 284)
+        .dsDropdownSurface()
+        .fixedSize()
+        // Focus rests on the menu, not its rows: the arrows light a row, Return or Space
+        // picks it, and Tab leaves the menu closed and moves on from here.
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focus, equals: .menu)
+        .onKeyPress(keys: [.downArrow, .upArrow]) { press in
+            lit = MailFinderPresentation.addMenuStep(
+                from: lit, by: press.key == .upArrow ? -1 : 1, enabled: rows.map(\.isEnabled))
+            return .handled
+        }
+        .onKeyPress(keys: [.return, .space]) { _ in
+            guard let lit, rows.indices.contains(lit), rows[lit].isEnabled else { return .ignored }
+            pick(rows[lit])
+            return .handled
+        }
+        .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { _ in
+            close()
+            return .ignored
+        }
+        .onAppear { focus = .menu }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Add")
+        .accessibilityIdentifier("window.addMenu")
+        // The ▾ under the pointer toggles the menu itself; a click anywhere else closes it.
+        .background(ClickOutsideMonitor(isActive: isOpen, onEscape: { close(refocus: true) }) {
+            if !isHoveringMore { close() }
+        })
+    }
+
+    private func toggle() {
+        if isOpen {
+            close(refocus: true)
+        } else {
+            open(lightingFirst: InputModality.shared.isKeyboard)
+        }
+    }
+
+    private func open(lightingFirst: Bool) {
+        isAttentionOpen.wrappedValue = false
+        lit = lightingFirst ? MailFinderPresentation.addMenuStep(from: nil, by: 1, enabled: rows.map(\.isEnabled)) : nil
+        // Only the opening moves: 4pt up and in, 0.14 s; the close is immediate.
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { isOpen = true }
+    }
+
+    /// `refocus` puts focus back on ▾ (Esc, a pick, ▾ again); a click elsewhere or Tab
+    /// leaves it where it went.
+    private func close(refocus: Bool = false) {
+        guard isOpen else { return }
+        isOpen = false
+        lit = nil
+        if refocus { focus = .more }
+    }
+
+    private func pick(_ row: MailFinderPresentation.AddMenuRow) {
+        guard row.isEnabled else { return }
+        close(refocus: true)
+        switch row.action {
+        case .newSubscription:
+            model.presentAdd()
+        case .importMail:
+            model.openImport()
+        case .importFiles:
+            // The picker first; Import opens before reading starts so fast file reads see Import on screen.
+            model.mailImport.chooseFiles { model.openImport() }
+        }
+    }
+}
+
+/// One row of the Add menu: a 16pt line icon, the title with its quiet line under it, and
+/// the shortcut on the right. Lit (`ink` at 4%) under the pointer or the arrow keys; an
+/// off row is drawn in `inkDisabled` and never lights.
+private struct AddMenuRowView: View {
+    let row: MailFinderPresentation.AddMenuRow
+    let isLit: Bool
+    let action: () -> Void
+    let onHover: (Bool) -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                AddMenuIcon(action: row.action)
+                    .frame(width: 16, height: 16)
+                    .foregroundStyle(row.isEnabled ? DS.Palette.inkMuted : DS.Palette.inkDisabled)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(row.title)
+                        .font(DSFonts.font(DSFonts.sansRegular, size: 14))
+                        .foregroundStyle(row.isEnabled ? DS.Palette.ink : DS.Palette.inkDisabled)
+                        .lineLimit(1)
+                    if let detail = row.detail {
+                        Text(detail)
+                            .dsStyle(.labelSmall)
+                            .foregroundStyle(DS.Palette.inkDisabled)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let shortcut = row.shortcut {
+                    Text(shortcut)
+                        .font(DSFonts.font(DSFonts.monoMedium, size: 11))
+                        .foregroundStyle(DS.Palette.inkDisabled)
+                }
+            }
+            .padding(.vertical, 7)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 36)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(DS.Palette.ink.opacity(isLit ? 0.04 : 0))
+            )
+            .animation(.easeOut(duration: 0.1), value: isLit)
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        // The menu holds the focus; its rows are lit, not focused.
+        .focusable(false)
+        .disabled(!row.isEnabled)
+        .onHover(perform: onHover)
+        .help(row.help ?? "")
+        .accessibilityLabel(row.accessibilityLabel)
+    }
+}
+
+/// The Add menu's line icons in a 24-unit box: 1.5 stroke, round caps and joins.
+private struct AddMenuIcon: View {
+    let action: MailFinderPresentation.AddMenuRow.Action
+
+    var body: some View {
+        Canvas { context, size in
+            let scale = min(size.width, size.height) / 24
+            context.stroke(
+                path.applying(CGAffineTransform(scaleX: scale, y: scale)),
+                with: .style(.foreground),
+                style: StrokeStyle(lineWidth: 1.5 * scale, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var path: Path {
+        var path = Path()
+        func line(_ points: [CGPoint], closed: Bool = false) {
+            path.addLines(points)
+            if closed { path.closeSubpath() }
+        }
+        switch action {
+        case .newSubscription:
+            // M12 5v14M5 12h14
+            line([CGPoint(x: 12, y: 5), CGPoint(x: 12, y: 19)])
+            line([CGPoint(x: 5, y: 12), CGPoint(x: 19, y: 12)])
+        case .importMail:
+            // M3.5 6h17v12h-17zM3.5 6l8.5 7 8.5-7
+            line([CGPoint(x: 3.5, y: 6), CGPoint(x: 20.5, y: 6), CGPoint(x: 20.5, y: 18), CGPoint(x: 3.5, y: 18)], closed: true)
+            line([CGPoint(x: 3.5, y: 6), CGPoint(x: 12, y: 13), CGPoint(x: 20.5, y: 6)])
+        case .importFiles:
+            // M6 3.5h8l4 4v13H6zM14 3.5v4h4
+            line([CGPoint(x: 6, y: 3.5), CGPoint(x: 14, y: 3.5), CGPoint(x: 18, y: 7.5), CGPoint(x: 18, y: 20.5),
+                  CGPoint(x: 6, y: 20.5)], closed: true)
+            line([CGPoint(x: 14, y: 3.5), CGPoint(x: 14, y: 7.5), CGPoint(x: 18, y: 7.5)])
+        }
+        return path
+    }
+}
+
+/// The "Add" half: the primary pill's label and pressed and hover tints, with no capsule of
+/// its own (the split button draws one around both halves).
+private struct AddHalfStyle: ButtonStyle {
+    let leading: CGFloat
+    let trailing: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        Half(configuration: configuration, leading: leading, trailing: trailing)
+    }
+
+    private struct Half: View {
+        let configuration: ButtonStyleConfiguration
+        let leading: CGFloat
+        let trailing: CGFloat
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .dsStyle(.button)
+                .foregroundStyle(DS.Palette.accentInk)
+                .padding(.leading, leading)
+                .padding(.trailing, trailing)
+                .frame(height: DS.Size.control)
+                .background(DS.Palette.accentInk.opacity(configuration.isPressed ? 0.14 : isHovering ? 0.08 : 0))
+                .contentShape(Rectangle())
+                .onHover { isHovering = $0 }
+        }
+    }
+}
+#endif
 
 // MARK: - Gear
 
@@ -386,6 +739,14 @@ struct WarningIcon: View {
 /// fix. A row leaves only once its issue is fixed; at zero the button goes and the list
 /// closes.
 private struct AttentionButton: View {
+    /// How far the panel sits above the button. With Import's Add menu beside it, both
+    /// panels rest on one line, 58pt above the window's bottom.
+    #if OBOLO_MAIL_PREVIEW
+    private static let panelLift: CGFloat = 58 - (DS.Size.bottomBar - DS.Size.control) / 2
+    #else
+    private static let panelLift: CGFloat = 34 + 8
+    #endif
+
     let model: AppModel
     @Binding var isOpen: Bool
     let onSetDate: (Subscription.ID) -> Void
@@ -417,7 +778,7 @@ private struct AttentionButton: View {
         .overlay(alignment: .bottomLeading) {
             if isOpen {
                 list
-                    .offset(y: -(34 + 8))
+                    .offset(y: -Self.panelLift)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 4)))
             }
         }
@@ -524,6 +885,10 @@ struct WindowStatusLine: View {
             .truncationMode(.tail)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("window.status")
+            #if OBOLO_MAIL_PREVIEW
+            // While Import reads in the background, or until its results are seen.
+            .modifier(ImportChipSlot(model: model))
+            #endif
     }
 
     @ViewBuilder

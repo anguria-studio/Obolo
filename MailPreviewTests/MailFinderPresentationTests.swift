@@ -2,7 +2,7 @@ import Foundation
 import OboloCore
 import Testing
 
-/// The Find subscriptions window's texts and decisions, from synthetic candidates.
+/// The Import screen's texts and decisions, from synthetic candidates.
 @Suite struct MailFinderPresentationTests {
     typealias P = MailFinderPresentation
     static let locale = Locale(identifier: "en_GB")
@@ -98,33 +98,42 @@ import Testing
         #expect(P.action(isAdded: true) == .added)
     }
 
-    static func pending(before: [Subscription.ID], sheet: UUID) -> P.PendingAdd {
-        P.PendingAdd(candidateID: "tinfoil", sheetID: sheet, libraryBefore: Set(before))
+    // MARK: The Add sheet
+
+    @Test func aSavedSheetLinksTheRowItStored() {
+        let sheet = UUID(), stored = UUID()
+        let pending = P.PendingAdd(candidateID: "tinfoil", sheetID: sheet)
+        #expect(P.outcome(of: pending, savedBy: sheet, saved: stored) == .added(candidateID: "tinfoil", subscription: stored))
     }
 
-    @Test func aConfirmedDialogLinksTheRowItStored() {
-        let old = UUID(), stored = UUID(), sheet = UUID()
-        let request = Self.pending(before: [old], sheet: sheet)
-        // The form stores the row and selects it, then closes.
-        #expect(P.addedByDialog(request, openSheet: nil, library: [old, stored], selected: stored) == stored)
+    @Test func anotherSheetsSaveIsNotLinked() {
+        let sheet = UUID(), other = UUID(), stored = UUID()
+        let pending = P.PendingAdd(candidateID: "tinfoil", sheetID: sheet)
+        // New subscription opened from Add ▾ or ⌘N while nothing from Import is pending.
+        #expect(P.outcome(of: nil, savedBy: other, saved: stored) == .unrelated)
+        // A different sheet than the one Add opened.
+        #expect(P.outcome(of: pending, savedBy: other, saved: stored) == .unrelated)
     }
 
-    @Test func aCancelledDialogLinksNothing() {
-        let old = UUID(), sheet = UUID()
-        let request = Self.pending(before: [old], sheet: sheet)
-        #expect(P.addedByDialog(request, openSheet: nil, library: [old], selected: old) == nil)
-        #expect(P.addedByDialog(request, openSheet: nil, library: [old], selected: nil) == nil)
+    @Test func aSheetClosedWithoutSavingIsCancelled() {
+        let sheet = UUID()
+        let pending = P.PendingAdd(candidateID: "tinfoil", sheetID: sheet)
+        // Still open: nothing is decided yet.
+        #expect(P.outcome(of: pending, openSheet: sheet) == .unrelated)
+        // Closed (Cancel, Esc), or replaced by another sheet.
+        #expect(P.outcome(of: pending, openSheet: nil) == .cancelled)
+        #expect(P.outcome(of: pending, openSheet: UUID()) == .cancelled)
+        #expect(P.outcome(of: nil, openSheet: nil) == .unrelated)
     }
 
-    @Test func anUnrelatedAddIsNotLinked() {
-        let old = UUID(), synced = UUID(), stored = UUID(), sheet = UUID()
-        let request = Self.pending(before: [old], sheet: sheet)
-        // A row arrived from sync while the dialog was cancelled: it is new but not selected.
-        #expect(P.addedByDialog(request, openSheet: nil, library: [old, synced], selected: old) == nil)
-        // The dialog is still open: nothing is decided yet.
-        #expect(P.addedByDialog(request, openSheet: sheet, library: [old, stored], selected: stored) == nil)
-        // A selected row that is not in the library (deleted at once) is not linked.
-        #expect(P.addedByDialog(request, openSheet: nil, library: [old], selected: stored) == nil)
+    // MARK: Route
+
+    @Test func importOpensTheStartScreenOnlyWithNothingInMemory() {
+        #expect(P.screen(.connect) == .start)
+        #expect(P.screen(.connecting) == .start)
+        for phase in [MailFinder.Phase.scanning, .finished, .stopped, .incomplete] {
+            #expect(P.screen(phase) == .results)
+        }
     }
 
     @Test func rowsLeftToCheckSkipAddedOnes() {
@@ -216,18 +225,6 @@ import Testing
         #expect(promoted == .init(first: ["fernpost.example"]))
     }
 
-    // MARK: Progress detail
-
-    @Test func detailLineDoesNotRepeatTheHeader() {
-        let listing = P.Progress(state: .scanning, total: 120)
-        #expect(P.detailLine(listing, detail: "Listing · PayPal… 120 matches so far", hasSuggestions: false) == "Listing · PayPal… 120 matches so far")
-        let reading = P.Progress(state: .scanning, total: 412, checked: 95, planned: 141)
-        #expect(P.detailLine(reading, detail: "Reading messages 96 of ~141…", hasSuggestions: false) == nil)
-        #expect(P.detailLine(reading, detail: "Reading messages 96 of ~141…", hasSuggestions: true) == "Suggestions update as more messages are read.")
-        #expect(P.detailLine(reading, detail: "Checking one-off receipts · 4 left", hasSuggestions: true) == "Checking one-off receipts · 4 left")
-        #expect(P.detailLine(.init(state: .finished), detail: "Done", hasSuggestions: true) == nil)
-    }
-
     // MARK: Grouping
 
     @Test func libraryMatchesMoveOutOfTheMainList() {
@@ -287,8 +284,8 @@ import Testing
         #expect(lines[2].notable)
         #expect(lines[2].amount == nil)
         #expect(P.moreMails(4) == nil)
-        #expect(P.moreMails(5) == "Show 1 more email")
-        #expect(P.moreMails(19) == "Show 15 more emails")
+        #expect(P.moreMails(5) == "Show 1 more")
+        #expect(P.moreMails(19) == "Show 15 more")
     }
 
     @Test func kindNamesTheChannel() {
@@ -309,40 +306,58 @@ import Testing
 
     @Test func statusLineFollowsTheState() {
         #expect(P.status(.init(state: .scanning), found: 0, toCheck: 0, added: 0) == "Searching your mail")
-        #expect(P.status(.init(state: .scanning, total: 412), found: 2, toCheck: 0, added: 0) == "Searching · 412 matches · 2 found")
-        #expect(P.status(.init(state: .scanning, total: 412, checked: 87, planned: 141), found: 2, toCheck: 1, added: 0)
-                == "Reading · 87 of ~141 messages · 2 found")
+        #expect(P.status(.init(state: .scanning, total: 412), found: 2, toCheck: 0, added: 0) == "Searching · 412 billing messages · 2 found")
+        #expect(P.status(.init(state: .scanning, total: 1), found: 0, toCheck: 0, added: 0) == "Searching · 1 billing message · 0 found")
         #expect(P.status(.init(state: .finished), found: 6, toCheck: 2, added: 1) == "6 found · 2 to check · 1 added")
-        #expect(P.status(.init(state: .paused), found: 6, toCheck: 2, added: 1) == "Paused · 6 found · 2 to check · 1 added")
-        #expect(P.status(.init(state: .stopped), found: 1, toCheck: 0, added: 0).hasPrefix("Stopped · "))
+        #expect(P.status(.init(state: .stopped), found: 1, toCheck: 0, added: 0) == "Stopped · 1 found · 0 to check · 0 added")
+        #expect(P.status(.init(state: .incomplete), found: 1, toCheck: 0, added: 0).hasPrefix("Incomplete · "))
+    }
+
+    @Test func statusLineSaysTheStepBeforeTheMessageCountIsKnown() {
+        #expect(P.status(.init(state: .scanning, total: 412, step: .headers(done: 87, of: 412)), found: 0, toCheck: 0, added: 0)
+                == "Sorting · 87 of 412 messages · 0 found")
+        #expect(P.status(.init(state: .scanning, total: 412, step: .reading), found: 0, toCheck: 0, added: 0) == "Reading · 0 found")
+        #expect(P.status(.init(state: .scanning, total: 412, checked: 87, planned: 141, step: .reading), found: 2, toCheck: 1, added: 0)
+                == "Reading · 87 of 141 messages · 2 found")
+        // A plan the reads outgrew never reads "150 of 141".
+        #expect(P.status(.init(state: .scanning, checked: 150, planned: 141, step: .reading), found: 2, toCheck: 0, added: 0)
+                == "Reading · 141 of 141 messages · 2 found")
+        #expect(P.status(.init(state: .scanning, checked: 141, planned: 141, step: .lookingBack(3)), found: 5, toCheck: 0, added: 0)
+                == "Looking further back · 5 found")
+        #expect(P.status(.init(state: .scanning, checked: 141, planned: 141, step: .completing), found: 5, toCheck: 0, added: 0)
+                == "Completing payment history · 5 found")
+        #expect(P.sourceDetail(accounts: 1) == "· 1 account")
+        #expect(P.sourceDetail(accounts: 3) == "· 3 accounts")
     }
 
     @Test func interruptedScansSayWhatIsMissing() throws {
         #expect(P.interruption(.init(state: .finished)) == nil)
         #expect(P.interruption(.init(state: .scanning)) == nil)
-        let paused = try #require(P.interruption(.init(state: .paused, total: 412, checked: 64, remainingSeries: 7)))
-        #expect(paused.title == "Scan paused")
-        #expect(paused.lines.contains("412 billing matches · 64 messages read on this Mac"))
-        #expect(paused.lines.contains("7 series of messages not checked. The least likely subscriptions are checked last."))
-        let stopped = try #require(P.interruption(.init(state: .stopped, total: 1, checked: 1, remainingSeries: 1)))
+        let stopped = try #require(P.interruption(.init(state: .stopped, total: 412, checked: 64, remainingSeries: 7)))
         #expect(stopped.title == "Scan stopped")
-        #expect(stopped.lines.contains("1 billing match · 1 message read on this Mac"))
-        #expect(stopped.lines.contains("1 series of messages not checked. The least likely subscriptions are checked last."))
-        #expect(P.interruption(.init(state: .needsReconnect))?.title == "Scan paused · Gmail needs to reconnect")
+        #expect(stopped.lines.contains("412 billing matches · 64 messages read on this Mac"))
+        #expect(stopped.lines.contains("7 series of messages not checked. The least likely subscriptions are checked last."))
+        let one = try #require(P.interruption(.init(state: .stopped, total: 1, checked: 1, remainingSeries: 1)))
+        #expect(one.lines.contains("1 billing match · 1 message read on this Mac"))
+        #expect(one.lines.contains("1 series of messages not checked. The least likely subscriptions are checked last."))
         #expect(P.interruption(.init(state: .incomplete))?.title == "Scan incomplete")
     }
 
     @Test func footerKeepsTheElapsedTotal() {
-        #expect(P.footer(.init(state: .scanning)) == "Read on this Mac by Apple Intelligence")
-        #expect(P.footer(.init(state: .scanning, modelAvailable: false)) == "Read on this Mac")
+        #expect(P.footer(.init(state: .scanning)) == "Keeps reading if you leave")
+        #expect(P.footer(.init(state: .scanning, modelAvailable: false)) == "Keeps reading if you leave")
+        #expect(P.footer(.init(state: .scanning, skipped: 2)) == "Keeps reading if you leave · 2 not read")
         #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742)) == "141 messages read on this Mac in 12 min")
         #expect(P.footer(.init(state: .stopped, checked: 1, inferred: 3, elapsed: 40)) == "1 message read on this Mac in 40 s · 3 matched")
         #expect(P.footer(.init(state: .incomplete)) == "No messages read")
+        // An account whose folders Mail could not list is said, whatever the state.
+        #expect(P.footer(.init(state: .scanning, skippedAccounts: 1)) == "Keeps reading if you leave · 1 account skipped")
+        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742, accounts: 2, skippedAccounts: 2))
+                == "141 messages read on this Mac in 12 min · 2 accounts skipped")
+        #expect(P.mailSourceDescription == "Every email account you add, all received mail of the last 2 years, read-only over IMAP: Obolo can’t send, delete, move or mark anything as read.")
         #expect(P.clock(247) == "4:07")
         #expect(P.clock(0) == "0:00")
         #expect(P.duration(3_900) == "1 h 5 min")
         #expect(P.duration(7_200) == "2 h")
-        #expect(P.skipped(1) == "1 message couldn’t be analyzed")
-        #expect(P.skipped(3) == "3 messages couldn’t be analyzed")
     }
 }

@@ -713,7 +713,7 @@ struct SubscriptionForm: View {
             .frame(height: 46)
             .formRow()
             if case .add(let prefill) = mode, prefill.usesPurchaseEmailDate,
-               draft.hasAnchor, draft.anchorDate == prefill.anchorDate {
+               draft.hasAnchor, draft.anchorDate == prefill.anchorDate, showsFieldHints {
                 Text("Suggested from your purchase confirmation email.")
                     .font(.callout)
                     .foregroundStyle(DS.Palette.inkMuted)
@@ -872,6 +872,20 @@ struct SubscriptionForm: View {
             .accessibilityValue(isMoreOpen ? "Expanded" : "Collapsed")
 
             if isMoreOpen {
+                #if OBOLO_MAIL_PREVIEW
+                if let foundIn {
+                    FormDivider()
+                    HStack(alignment: .top, spacing: 12) {
+                        FormLabel("Found in", isFocused: false)
+                            .frame(height: 30)
+                            .fixedSize()
+                        FoundInDetails(foundIn: foundIn)
+                    }
+                    .padding(.top, 11)
+                    .padding(.bottom, 10)
+                    .formRow()
+                }
+                #endif
                 FormDivider()
                 HStack {
                     FormLabel("Status", isFocused: false)
@@ -1021,21 +1035,59 @@ struct SubscriptionForm: View {
     }
 
     private var moreSummary: String {
+        #if OBOLO_MAIL_PREVIEW
+        return MailFinderPresentation.drawerSummary(baseMoreSummary, status: draft.status,
+                                                    reminder: draft.status.isBilling ? reminderSummary : nil, foundIn: foundIn)
+        #else
+        return baseMoreSummary
+        #endif
+    }
+
+    private var baseMoreSummary: String {
         guard draft.status.isBilling else { return draft.status.displayName }
-        let reminder = switch reminderDays {
+        return "\(draft.status.displayName) · \(reminderSummary)"
+    }
+
+    private var reminderSummary: String {
+        switch reminderDays {
         case Subscription.noReminder: "No reminder"
         case 0: "Remind on the day"
         case 1: "Remind 1 day"
         case 7: "Remind 1 week"
         default: "Remind \(reminderDays) days"
         }
-        return "\(draft.status.displayName) · \(reminder)"
     }
+
+    /// Hints under fields. A sheet showing FOUND IN has none: FOUND IN already says where
+    /// its values came from.
+    private var showsFieldHints: Bool {
+        #if OBOLO_MAIL_PREVIEW
+        return foundIn == nil
+        #else
+        return true
+        #endif
+    }
+
+    #if OBOLO_MAIL_PREVIEW
+    /// Where Import found this row: only on the sheet an Add from Import opened, never on a
+    /// manual Add, a duplicate or an edit.
+    private var foundIn: MailFinderPresentation.FoundIn? {
+        guard case .add = mode else { return nil }
+        return model.mailImport.foundIn(forSheet: sheetID)
+    }
+    #endif
 
     // MARK: - Save
 
     private func submit() {
         guard hasConfirmedCycle, model.activeSheet?.id == sheetID, let subscription = draft.subscription() else { return }
+        #if OBOLO_MAIL_PREVIEW
+        // Import's demo: the sheet is real, the row it saves stays in the demo.
+        if original == nil, model.mailImport.keepsDemoRow(subscription, sheetID: sheetID) {
+            close()
+            return
+        }
+        #endif
         if let original {
             model.update(subscription)
             // In Logo mode only (a letter or an icon the person chose stays as it is): a
@@ -1061,11 +1113,14 @@ struct SubscriptionForm: View {
             if let copy, added.icon.imageFilename != nil {
                 needsLogo = copy.effectiveDomain != added.effectiveDomain
             }
-            if !storeFetchedLogo(for: added), needsLogo, added.effectiveDomain != nil {
-                Task { await model.fetchLogo(for: added.id) }
-            }
+            let storedLogo = storeFetchedLogo(for: added)
             close()
             onAdded(added)
+            // Re-check after `onAdded`: Import may have already applied its cached logo.
+            let alreadyHasLogo = storedLogo || (copy == nil && model.subscription(added.id)?.icon != .initial)
+            if !alreadyHasLogo, needsLogo, added.effectiveDomain != nil {
+                Task { await model.fetchLogo(for: added.id) }
+            }
         }
     }
 

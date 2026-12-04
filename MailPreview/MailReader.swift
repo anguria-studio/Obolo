@@ -202,24 +202,15 @@ struct BillingMessage: Decodable, Sendable {
     /// PDFs whose text was read, and the characters it gave. Nil when the reader does not count them.
     var pdfCount: Int? = nil
     var pdfCharacters: Int? = nil
+    /// Text of the billing PDFs, for a reader with no raw source to find them in (IMAP fetches
+    /// parts). Nil: extraction reads the PDFs from `source`.
+    var pdfTexts: [String]? = nil
+    /// The To header, for a reader with no raw source. Nil: extraction reads it from `source`.
+    var recipient: String? = nil
 }
 
 enum MailSourceLink {
     private static let dotAtom = #"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"#
-
-    static func gmail(messageID: String, account: String?) -> URL? {
-        guard let account, account.range(of: #"\A\#(dotAtom)@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z"#,
-                                         options: .regularExpression) != nil,
-              messageID.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil,
-              let encodedAccount = account.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
-        var link = URLComponents()
-        link.scheme = "https"
-        link.host = "mail.google.com"
-        link.path = "/mail/u/"
-        link.percentEncodedQuery = "authuser=\(encodedAccount)"
-        link.fragment = "all/\(messageID)"
-        return link.url
-    }
 
     static func appleMail(messageID: String?, discoveredID: String) -> URL? {
         guard let messageID, let fetched = rfcMessageID(messageID) else { return nil }
@@ -298,7 +289,7 @@ actor MailReader {
         }
     }
 
-    /// Gmail billing PDFs usually arrive as base64 MIME parts. Read text from the first
+    /// Billing PDFs usually arrive as base64 MIME parts of a message's source. Read text from the first
     /// three pages of matching documents entirely in memory. Scanned PDFs have no text layer.
     static func invoiceText(in raw: String) -> [String] {
         guard !raw.isEmpty else { return [] }

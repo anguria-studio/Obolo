@@ -81,9 +81,14 @@ enum MailExtraction {
             self.date = date
             self.messageID = messageID
             self.channel = channel ?? MerchantResolver.channel(forSender: message.sender)
-            let header = message.source.components(separatedBy: "\n\n").first ?? ""
-            recipient = MailExtraction.firstMatch(#"(?im)^to:[ \t]*([^\r\n]+)"#, in: header)?[1]
-            let pdfs = MailReader.invoiceText(in: message.source)
+            let header: String
+            if let split = message.source.range(of: "\r\n\r\n") ?? message.source.range(of: "\n\n") {
+                header = String(message.source[..<split.lowerBound])
+            } else {
+                header = message.source
+            }
+            recipient = message.recipient ?? MailExtraction.firstMatch(#"(?im)^to:[ \t]*([^\r\n]+)"#, in: header)?[1]
+            let pdfs = message.pdfTexts ?? MailReader.invoiceText(in: message.source)
             attachmentLines = pdfs.flatMap { MailExtraction.readableLines($0) }
             sections = (message.receiptSections ?? [message.body]) + pdfs
             lines = MailExtraction.uniqueLines(of: [message.body] + (message.receiptSections ?? []) + pdfs)
@@ -216,8 +221,8 @@ enum MailExtraction {
             count(.parser)
             return []
         case .appStore:
-            let receipts = AppleReceipt.parse(message, date: date)
-            if !receipts.isEmpty {
+            // nil: not recognised, the general reader takes over. Empty: recognised with nothing to record.
+            if let receipts = AppleReceipt.parse(message, date: date) {
                 count(.parser)
                 return receipts.map { evidence(from: $0, message: message, messageID: messageID) }
             }
@@ -342,7 +347,7 @@ enum MailExtraction {
         let text = statements.joined(separator: "\n")
         if let decided = deterministicNotice(document) { return decided }
         // Structured subscription receipts (Stripe, SaaS) that print a single clean Amount Paid +
-        // named plan with no prorations/conflicts don't need an on-device LLM call.
+        // named plan (including clean prorated upgrade receipts) don't need an on-device LLM call.
         if let structured = structuredSubscriptionReceipt(document) { return .receipt(structured) }
         let hasPricedAmount = document.allOccurrences.contains { $0.money.hasMarker }
         // One-off travel/event tickets and shipping dispatches without subscription wording settle at the gate
@@ -420,7 +425,7 @@ enum MailExtraction {
                                          template: MailEvidence) async throws -> [MailEvidence] {
         try Task.checkCancellation()
         let channel = MerchantResolver.channel(forSender: message.sender)
-        if channel == .payPal || channel == .googlePlay || channel == .appStore {
+        if channel == .payPal || channel == .googlePlay || channel == .appStore || channel == .processor {
             return try await evidence(in: message, date: date, messageID: messageID)
         }
         let document = Document(message, date: date, messageID: messageID, channel: channel)
@@ -488,7 +493,7 @@ enum MailExtraction {
             if let templateCurrency = template.currency, currency != templateCurrency {
                 return try await extract(document).evidence
             }
-            if kind == .charge, let templateAmount = template.amount, templateAmount > 0 {
+            if (kind == .charge || kind == .upcomingCharge), let templateAmount = template.amount, templateAmount > 0 {
                 let ratio = NSDecimalNumber(decimal: chosen.money.value / templateAmount).doubleValue
                 if ratio < 0.5 || ratio > 2.0 {
                     return try await extract(document).evidence
@@ -497,15 +502,19 @@ enum MailExtraction {
             let identity = template.channel == .direct
                 ? MerchantResolver.identity(named: template.merchant.name, sender: document.sender)
                 : template.merchant
+            let siblingProduct: String? = template.product.flatMap { name in
+                let needle = fold(name)
+                return (!needle.isEmpty && (document.foldedSubject.contains(needle) || document.foldedLines.contains { $0.contains(needle) })) ? name : nil
+            }
             count(.noModelReceipt)
             return [MailEvidence(messageID: document.messageID, date: document.date, channel: document.channel,
-                                 merchant: identity, product: template.product, kind: kind,
+                                 merchant: identity, product: siblingProduct, kind: kind,
                                  amount: chosen.money.value, currency: currency, statedCycle: cycle,
                                  nextChargeDate: future,
                                  reference: eventKinds.contains(kind) ? labeledReference(in: document.lines) : nil,
                                  subscriptionReference: contractReference(in: document.lines),
                                  excerpt: proof(for: Money(value: chosen.money.value, currency: currency),
-                                                product: template.product, merchant: identity.name,
+                                                product: siblingProduct, merchant: identity.name,
                                                 document: document, occurrences: kept),
                                  subject: document.subject, sender: document.sender)]
         }
@@ -515,9 +524,13 @@ enum MailExtraction {
             let identity = template.channel == .direct
                 ? MerchantResolver.identity(named: template.merchant.name, sender: document.sender)
                 : template.merchant
+            let siblingProduct: String? = template.product.flatMap { name in
+                let needle = fold(name)
+                return (!needle.isEmpty && (document.foldedSubject.contains(needle) || document.foldedLines.contains { $0.contains(needle) })) ? name : nil
+            }
             count(.noModelReceipt)
             return [MailEvidence(messageID: document.messageID, date: document.date, channel: document.channel,
-                                 merchant: identity, product: template.product, kind: kind,
+                                 merchant: identity, product: siblingProduct, kind: kind,
                                  statedCycle: cycle, nextChargeDate: future,
                                  subscriptionReference: contractReference(in: document.lines),
                                  excerpt: excerpt([document.subject]), subject: document.subject, sender: document.sender)]
@@ -622,7 +635,7 @@ enum MailExtraction {
     /// Eagerly creates and prewarms a session with the static extraction instructions so the
     /// next model call hits a warm model / KV cache instead of cold-starting instructions.
     static func prewarmSession() {
-        guard case .available = SystemLanguageModel.default.availability else { return }
+        guard case .available = sharedModel.availability else { return }
         let alreadyWarmed = warmedSession.withLock { $0 != nil }
         guard !alreadyWarmed else { return }
         let session = LanguageModelSession(model: sharedModel, instructions: instructions)
@@ -644,7 +657,7 @@ enum MailExtraction {
     }
 
     private static func modelAnswer(for document: Document, budgets: [Int] = [2600, 1400]) async throws -> (events: [RawEvent], retried: Bool)? {
-        guard case .available = SystemLanguageModel.default.availability else { return nil }
+        guard case .available = sharedModel.availability else { return nil }
         for (index, budget) in budgets.enumerated() {
             do {
                 return (try await generate(prompt(for: document, budget: budget)), index > 0)
@@ -663,15 +676,22 @@ enum MailExtraction {
         // The suspending clock leaves out time the machine sleeps.
         let clock = SuspendingClock()
         let start = clock.now
+        var cancelled = false
         defer {
-            let elapsed = clock.now - start
-            let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-            statsStore.withLock { $0.modelCalls += 1; $0.modelSeconds += seconds }
-            // Prewarm a fresh session for the next message while network/parsing runs.
-            Task.detached(priority: .utility) { MailExtraction.prewarmSession() }
+            if !cancelled && !Task.isCancelled {
+                let elapsed = clock.now - start
+                let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                statsStore.withLock { $0.modelCalls += 1; $0.modelSeconds += seconds }
+            }
         }
-        let response = try await session.respond(to: prompt, generating: GeneratedExtraction.self,
+        let response: LanguageModelSession.Response<GeneratedExtraction>
+        do {
+            response = try await session.respond(to: prompt, generating: GeneratedExtraction.self,
                                                  options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 700))
+        } catch {
+            if error is CancellationError || Task.isCancelled { cancelled = true }
+            throw error
+        }
         if #available(macOS 27.0, *) {
             let usage = response.usage
             statsStore.withLock {
@@ -2744,16 +2764,21 @@ enum MailExtraction {
             return monthFirst ? make(year, first, second) : make(year, second, first)
         }
         let words = rangedMatches(#"\p{L}+|\d+"#, in: text).map { $0.groups[0] }
-        guard let month = words.lazy.compactMap({ word -> Int? in
-            if let exact = monthNames[word] { return exact }
+        guard let monthMatch = words.enumerated().lazy.compactMap({ index, word -> (index: Int, month: Int)? in
+            if let exact = monthNames[word] { return (index, exact) }
             guard word.count >= 3 else { return nil }
             let hits = Set(monthNames.filter { $0.key.count > 3 && $0.key.hasPrefix(word) }.map(\.value))
-            return hits.count == 1 ? hits.first : nil
+            return hits.count == 1 ? hits.first.map { (index, $0) } : nil
         }).first else { return nil }
-        let numbers = words.compactMap { Int($0) }
-        let year = numbers.first { $0 >= 1900 }
-        guard let day = numbers.first(where: { (1...31).contains($0) }) else { return nil }
-        return make(year, month, day)
+        let numbered = words.enumerated().compactMap { index, word in Int(word).map { (index: index, value: $0) } }
+        let year = numbered.first { $0.value >= 1900 }?.value
+        // Prefer a day token adjacent to the month name ("24 November", "November 24", "24 de noviembre"),
+        // avoiding unrelated earlier numbers like "in 7 days on 24 November 2026".
+        let dayCandidates = numbered.filter { (1...31).contains($0.value) }
+        guard let day = dayCandidates.min(by: { abs($0.index - monthMatch.index) < abs($1.index - monthMatch.index) })?.value else {
+            return nil
+        }
+        return make(year, monthMatch.month, day)
     }
 
     private static func prefersMonthFirst(_ document: Document) -> Bool {

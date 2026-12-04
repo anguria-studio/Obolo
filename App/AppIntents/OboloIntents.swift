@@ -130,6 +130,10 @@ enum OboloIntentRoute: Equatable, Sendable {
     /// Deliberately not an `OboloIntentLink`: the URL scheme is open to every app,
     /// page and script on the Mac, and nothing outside Obolo needs to open a detail.
     case subscription(Subscription.ID)
+    #if OBOLO_MAIL_PREVIEW
+    /// The main window on Import: the notification a scan sends as it ends.
+    case importMail
+    #endif
 }
 
 /// The app's own `studio.anguria.obolo://intent` links: what a Shortcuts action opens

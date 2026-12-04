@@ -9,8 +9,8 @@ import OSLog
 ///
 /// The object is the scan's whole resumable state. Every step commits only after it succeeded,
 /// so running it again after an interruption continues where it stopped and never repeats a
-/// read it already has. Mail access, extraction and links sit behind `Source`, which Gmail and
-/// Apple Mail implement and tests stub.
+/// read it already has. Mail access, extraction and links sit behind `Source`, which Apple Mail
+/// implements and tests stub.
 ///
 /// Phases, in order (each resumes from its own cursor):
 /// - `listing`: `scopeIndex` and `pageToken`. A scope whose first page looks implausible is skipped.
@@ -70,6 +70,18 @@ final class MailScan {
         /// The mailbox's own address and, when the account states one, its holder's name.
         var ownerAddress: String? = nil
         var ownerName: String? = nil
+        /// Every further account a multi-account source reads into this one scan, each with its
+        /// own address and holder's name. The owner is all of them together.
+        var otherOwners: [Owner] = []
+
+        /// One account's address and holder's name.
+        struct Owner: Sendable, Equatable {
+            var address: String?
+            var name: String?
+        }
+
+        /// The accounts the scan reads, `ownerAddress` and `ownerName` first.
+        var owners: [Owner] { [Owner(address: ownerAddress, name: ownerName)] + otherOwners }
         /// The process-wide extraction counters now (`MailExtraction.stats`). Nil: none kept.
         var extractionStats: @MainActor () -> MailExtraction.Stats? = { nil }
         /// One sender's mail (a plain address) within a period, for the dive into older mail of a
@@ -248,6 +260,8 @@ final class MailScan {
         var kept: [String] = []
         var listCapReached = false
         var done = false
+        /// Why the dive ended before listing everything (a listing that failed), or nil.
+        var failure: String?
 
         /// The earliest kept message is within two months of the period start: the series may go on.
         func reachedYears(_ dates: [String: Date]) -> Bool {
@@ -256,7 +270,7 @@ final class MailScan {
     }
     /// Messages fetched while an earlier one is being extracted.
     static let fetchAhead = 4
-    /// Concurrent header fetches, paced by `GmailRequestPacer`, so network RTT does not stall throughput.
+    /// Concurrent header fetches, so network RTT does not stall throughput.
     static let headerConcurrency = 6
     /// Rebuilding the ledger is cheap but not free; while clusters settle it is published at most this often.
     static let publishInterval = Duration.milliseconds(750)
@@ -567,7 +581,7 @@ final class MailScan {
             }
             kept.append(header)
         }
-        owner = MailOwner.derive(address: source.ownerAddress, name: source.ownerName, headers: ids.compactMap { headers[$0] })
+        owner = MailOwner.derive(accounts: source.owners, headers: ids.compactMap { headers[$0] })
         let ordered = MailTriage.ordered(MailTriage.clusters(kept))
         clusters = ordered.map(\.cluster)
         priorities = ordered.map(\.priority)
@@ -698,6 +712,28 @@ final class MailScan {
     }
 
     private func dive(_ index: Int, _ source: Source) async throws {
+        do {
+            try await listDive(index, source)
+        } catch {
+            // A failed listing or header fetch ends this dive only, when the source counts the error
+            // as one that loses a message rather than the scan (Apple Mail timing out on a large
+            // folder). Cancellation and scan-stopping errors (Gmail quota, sign-in) still stop it.
+            guard !Task.isCancelled, !(error is CancellationError), source.isMessageLevel(error) else { throw error }
+            dives?[index].failure = Self.diveFailureReason(error)
+            dives?[index].done = true
+            Self.log.notice("Dive \(index, privacy: .public) ended early: \(Self.skipReason(error), privacy: .public)")
+            onUpdate(self, false)
+            return
+        }
+        keepDive(index, source)
+    }
+
+    /// The reason a dive ended early, for the report: short and free of message content.
+    static func diveFailureReason(_ error: Error) -> String {
+        "Listing older mail failed: " + skipReason(error)
+    }
+
+    private func listDive(_ index: Int, _ source: Source) async throws {
         // Listing, sender by sender, page by page, up to the cap.
         while let current = dives?[index], current.senderIndex < current.senders.count, !current.listCapReached {
             try Task.checkCancellation()
@@ -743,6 +779,9 @@ final class MailScan {
             let count = dives?[index].listed.count ?? 0
             dives?[index].headerIndex = count
         }
+    }
+
+    private func keepDive(_ index: Int, _ source: Source) {
         guard var item = dives?[index] else { return }
         // Only the series itself: listed messages that cluster with its known members.
         let members = Set(item.members)
@@ -1032,9 +1071,18 @@ final class MailScan {
                         try await extract(item.id, fetched, source)
                     } catch {
                         failure = error
+                        group.cancelAll()
                     }
                 case .failure(let error):
                     if !isAhead { remaining -= 1 }
+                    if isAhead {
+                        // Look-ahead prefetch failures on unreached clusters must not mark the message skipped.
+                        if !Task.isCancelled && !(error is CancellationError) && !source.isMessageLevel(error) && failure == nil {
+                            failure = error
+                            group.cancelAll()
+                        }
+                        continue
+                    }
                     if !Task.isCancelled && !(error is CancellationError) && source.isMessageLevel(error) {
                         messageTimings[item.id, default: MessageTiming()].fetchSeconds = item.seconds
                         failedReads += 1
@@ -1046,7 +1094,10 @@ final class MailScan {
                         }
                         continue
                     }
-                    if failure == nil { failure = error }
+                    if failure == nil {
+                        failure = error
+                        group.cancelAll()
+                    }
                 }
             }
             if let failure { throw failure }
@@ -1058,37 +1109,40 @@ final class MailScan {
         onUpdate(self, false)
         let started = SuspendingClock.now
         let countersBefore = source.extractionStats()
+        var cancelled = false
         defer {
-            let seconds = Self.seconds(started.duration(to: .now))
-            timings.extractionSeconds += seconds
-            var timing = messageTimings[id] ?? MessageTiming()
-            timing.extractSeconds = seconds
-            timing.bodyCharacters = fetched.message.body.count
-            timing.pdfCount = fetched.message.pdfCount
-            timing.pdfCharacters = fetched.message.pdfCharacters
-            let priority = completion != nil ? "completion" :
-                priorities.indices.contains(clusterIndex) ? "\(priorities[clusterIndex])" : "unknown"
-            var share = timings.byPriority?[priority] ?? PriorityTiming()
-            share.reads += 1
-            share.extractionSeconds += seconds
-            // Extraction runs one message at a time, so what the counters gained over this call is this message's.
-            if let countersBefore, let countersAfter = source.extractionStats() {
-                let gained = MailExtraction.Route.allCases.filter {
-                    countersAfter.routes[$0, default: 0] > countersBefore.routes[$0, default: 0]
+            if !cancelled && !Task.isCancelled {
+                let seconds = Self.seconds(started.duration(to: .now))
+                timings.extractionSeconds += seconds
+                timings.extractionCalls += 1
+                if ![.payPal, .googlePlay, .appStore].contains(MerchantResolver.channel(forSender: fetched.message.sender)) {
+                    timings.modelRouteExtractionCalls += 1
+                    timings.modelRouteBodyCharacters += fetched.message.body.count
                 }
-                timing.route = gained.isEmpty ? nil : gained.map(\.rawValue).joined(separator: "+")
-                let calledModel = gained.contains { [.model, .modelRetry, .fallbackAfterRefusal].contains($0) }
-                timings.modelCalledBodyCharacters = (timings.modelCalledBodyCharacters ?? 0) + (calledModel ? fetched.message.body.count : 0)
-                share.modelSeconds = (share.modelSeconds ?? 0) + (countersAfter.modelSeconds - countersBefore.modelSeconds)
-                share.modelCalls = (share.modelCalls ?? 0) + (countersAfter.modelCalls - countersBefore.modelCalls)
+                var timing = messageTimings[id] ?? MessageTiming()
+                timing.extractSeconds = seconds
+                timing.bodyCharacters = fetched.message.body.count
+                timing.pdfCount = fetched.message.pdfCount
+                timing.pdfCharacters = fetched.message.pdfCharacters
+                let priority = completion != nil ? "completion" :
+                    priorities.indices.contains(clusterIndex) ? "\(priorities[clusterIndex])" : "unknown"
+                var share = timings.byPriority?[priority] ?? PriorityTiming()
+                share.reads += 1
+                share.extractionSeconds += seconds
+                // Extraction runs one message at a time, so what the counters gained over this call is this message's.
+                if let countersBefore, let countersAfter = source.extractionStats() {
+                    let gained = MailExtraction.Route.allCases.filter {
+                        countersAfter.routes[$0, default: 0] > countersBefore.routes[$0, default: 0]
+                    }
+                    timing.route = gained.isEmpty ? nil : gained.map(\.rawValue).joined(separator: "+")
+                    let calledModel = gained.contains { [.model, .modelRetry, .fallbackAfterRefusal].contains($0) }
+                    timings.modelCalledBodyCharacters = (timings.modelCalledBodyCharacters ?? 0) + (calledModel ? fetched.message.body.count : 0)
+                    share.modelSeconds = (share.modelSeconds ?? 0) + (countersAfter.modelSeconds - countersBefore.modelSeconds)
+                    share.modelCalls = (share.modelCalls ?? 0) + (countersAfter.modelCalls - countersBefore.modelCalls)
+                }
+                messageTimings[id] = timing
+                timings.byPriority = (timings.byPriority ?? [:]).merging([priority: share]) { $1 }
             }
-            messageTimings[id] = timing
-            timings.byPriority = (timings.byPriority ?? [:]).merging([priority: share]) { $1 }
-        }
-        timings.extractionCalls += 1
-        if ![.payPal, .googlePlay].contains(MerchantResolver.channel(forSender: fetched.message.sender)) {
-            timings.modelRouteExtractionCalls += 1
-            timings.modelRouteBodyCharacters += fetched.message.body.count
         }
         do {
             let found: [MailEvidence]
@@ -1100,7 +1154,10 @@ final class MailScan {
             read[id] = attributed(found, sender: headers[id]?.sender ?? fetched.message.sender).map { link($0, source) }
             prefetched[id] = nil
         } catch {
-            guard !Task.isCancelled, !(error is CancellationError) else { throw error }
+            if Task.isCancelled || error is CancellationError {
+                cancelled = true
+                throw error
+            }
             prefetched[id] = nil
             failedReads += 1
             skip(id, error)
@@ -1161,7 +1218,6 @@ final class MailScan {
             }
         }
         switch error {
-        case let api as GmailAPIError where api.status == 404: return "Message or attachment unavailable"
         case LanguageModelSession.GenerationError.exceededContextWindowSize: return "Too long for the model"
         case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: return "Language unsupported by the model"
         case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal: return "Declined by the model"
@@ -1175,7 +1231,7 @@ final class MailScan {
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")
 
     /// Counts only. Scope names, reasons and dismissal reasons are the app's own labels.
-    func logSummary(outcome: String, quotaUnits: Int?) {
+    func logSummary(outcome: String, quotaUnits: Int? = nil) {
         var perScope: [(String, Int)] = []
         for (index, scope) in scopes.enumerated() {
             if let at = perScope.firstIndex(where: { $0.0 == scope.logName }) {
@@ -1216,10 +1272,25 @@ struct MailOwner: Codable, Equatable, Sendable {
     /// The account address, the name the account states, and the display name most often
     /// attached to the account address in To headers.
     static func derive(address: String?, name: String?, headers: [MailTriage.Header]) -> MailOwner? {
-        let own = address.flatMap { MerchantResolver.parseSender($0)?.address }
+        derive(accounts: [MailScan.Source.Owner(address: address, name: name)], headers: headers)
+    }
+
+    /// Every account's address and stated name, and for each address the display name most
+    /// often attached to it in To headers: one owner for a scan that reads several accounts.
+    static func derive(accounts: [MailScan.Source.Owner], headers: [MailTriage.Header]) -> MailOwner? {
+        var addresses = [String]()
         var names = [String]()
-        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !tokens(name).isEmpty { names.append(name) }
-        if let own {
+        func addName(_ name: String) {
+            guard !tokens(name).isEmpty, !names.contains(where: { tokens($0) == tokens(name) }) else { return }
+            names.append(name)
+        }
+        for account in accounts {
+            if let name = account.name?.trimmingCharacters(in: .whitespacesAndNewlines) { addName(name) }
+            if let own = account.address.flatMap({ MerchantResolver.parseSender($0)?.address }), !addresses.contains(own) {
+                addresses.append(own)
+            }
+        }
+        for own in addresses {
             var counts: [String: Int] = [:]
             for header in headers {
                 for recipient in recipients(header.to) {
@@ -1228,13 +1299,12 @@ struct MailOwner: Codable, Equatable, Sendable {
                     counts[display, default: 0] += 1
                 }
             }
-            if let common = counts.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key })?.key,
-               !names.contains(where: { tokens($0) == tokens(common) }) {
-                names.append(common)
+            if let common = counts.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key })?.key {
+                addName(common)
             }
         }
-        guard own != nil || !names.isEmpty else { return nil }
-        return MailOwner(addresses: own.map { [$0] } ?? [], names: names)
+        guard !addresses.isEmpty || !names.isEmpty else { return nil }
+        return MailOwner(addresses: addresses, names: names)
     }
 
     /// The whole name in any order, or a merchant name that is just the given name or surname.
@@ -1285,6 +1355,6 @@ extension MailEvidence {
                      certainty: certainty, amount: amount, isIntroductoryAmount: isIntroductoryAmount, currency: currency,
                      statedCycle: statedCycle, nextChargeDate: nextChargeDate, accessEnds: accessEnds, reference: reference,
                      subscriptionReference: subscriptionReference, paymentMethod: paymentMethod, excerpt: excerpt,
-                     subject: subject, sender: sender, sourceURL: sourceURL)
+                     subject: subject, sender: sender, sourceURL: sourceURL, file: file)
     }
 }
