@@ -522,7 +522,7 @@ import Testing
         let warning = try #require(P.warning(candidate))
         #expect(warning.hasSuffix("The date is a guess"))
         #expect(P.rowState(candidate, isAdded: false) == .check)
-        #expect(P.foundIn(candidate, now: T.now)?.check == warning)
+        #expect(P.metaLine(candidate, state: .check, now: T.now).warning == warning)
         #expect(candidate.prefill.anchorDate != nil)
         let prefill = P.prefill(candidate)
         #expect(prefill.anchorDate == nil)
@@ -565,9 +565,9 @@ import Testing
         #expect(P.sourceNoun([file]) == "files")
         #expect(P.sourceNoun([mail, file]) == "emails and files")
         let item = DismissedMerchant(merchant: Self.loom, reason: .oneOff, basis: "One payment.", evidence: [file, mail])
-        #expect(P.dismissedMeta(item, now: T.now, locale: Locale(identifier: "en_GB")).hasPrefix("1 email and 1 file · last "))
+        #expect(P.dismissedMeta(item, now: T.now, locale: Locale(identifier: "en_GB")).category == "One-off")
         let files = DismissedMerchant(merchant: Self.loom, reason: .refunded, basis: "Refunded.", evidence: [file])
-        #expect(P.dismissedMeta(files, now: T.now, locale: Locale(identifier: "en_GB")).hasPrefix("Refunded · 1 file · "))
+        #expect(P.dismissedMeta(files, now: T.now, locale: Locale(identifier: "en_GB")).info == "Refunded · 1 file")
     }
 
     // MARK: Words
@@ -581,11 +581,12 @@ import Testing
 
     @Test func footerCountsFilesWithMessages() {
         let mail = P.Progress(state: .finished, checked: 141, inferred: 3, elapsed: 720, files: 2)
-        #expect(P.footer(mail) == "141 messages and 2 files read on this Mac in 12 min · 3 matched")
-        #expect(P.footer(P.Progress(state: .finished, checked: 1, elapsed: 30, files: 1)) == "1 message and 1 file read on this Mac in 30 s")
-        #expect(P.footer(P.Progress(state: .finished, files: 2, mail: false)) == "2 files read on this Mac")
+        #expect(P.footer(mail) == "141 emails and 2 files read in 12 min")
+        #expect(P.footer(P.Progress(state: .finished, checked: 1, elapsed: 30, files: 1)) == "1 email and 1 file read in 30 s")
+        #expect(P.footer(P.Progress(state: .finished, files: 2, mail: false)) == "2 files read")
+        #expect(P.footer(P.Progress(state: .finished, elapsed: 75, files: 2, mail: false)) == "2 files read in 1 min")
         #expect(P.footer(P.Progress(state: .finished, files: 0, mail: false)) == "No files read")
-        #expect(P.footer(P.Progress(state: .finished, checked: 141, elapsed: 720)) == "141 messages read on this Mac in 12 min")
+        #expect(P.footer(P.Progress(state: .finished, checked: 141, elapsed: 720)) == "141 emails read in 12 min")
         let reading = P.Progress(state: .scanning, files: 0, mail: false, filesReading: .init(done: 1, total: 5))
         #expect(P.footer(reading) == "Reading 2 of 5 files")
         #expect(P.footer(P.Progress(state: .scanning, filesReading: .init(done: 0, total: 1))) == "Reading 1 file")
@@ -624,7 +625,7 @@ import Testing
         #expect(P.fileNotices([files[0]]).isEmpty)
     }
 
-    @Test func aFileSourceReadsAsAFileInARowAndInFoundIn() throws {
+    @Test func aFileSourceReadsAsAFileInARow() throws {
         var pdf = Self.evidence(Self.fern, .charge, amount: "349.89", id: "file:h", date: T.date(2026, 7, 20))
         pdf.file = FileSource(name: "renewal-2026.pdf", page: 2)
         pdf.sourceURL = URL(fileURLWithPath: "/tmp/renewal-2026.pdf")
@@ -643,16 +644,6 @@ import Testing
         #expect(lines[2].sourceURL == nil)
         // An email has no link: nothing opens it.
         #expect(lines[3].sourceURL == nil)
-
-        let found = try #require(P.foundIn([pdf, invoice, mail], check: [], now: T.now))
-        #expect(found.subject == "renewal-2026.pdf")
-        #expect(found.source == "20 Jul 2026 · File · 1 of 3 found")
-        #expect(found.linkTitle == "Open")
-        #expect(found.link == pdf.sourceURL)
-        #expect(found.summary == "From a file · 20 Jul")
-        #expect(P.drawerSummary("Active", status: .active, reminder: "Remind 1 week", foundIn: found)
-                == "From a file · 20 Jul · Remind 1 week")
-        #expect(P.foundIn([invoice], check: [], now: T.now)?.source == "20 Jun 2026 · File · 1 file")
     }
 
     @Test func startAndSettingsWords() {
@@ -661,7 +652,7 @@ import Testing
         #expect(P.filesTypes == "PDF")
         #expect(P.filesDescription == "Invoices and receipts: PDF.")
         #expect(P.emptyList(finished: true, mail: false) == "No subscriptions in these files.")
-        #expect(P.emptyList(finished: true, mail: true) == "No new subscriptions in the messages checked.")
+        #expect(P.emptyList(finished: true, mail: true) == "No new subscriptions in the emails checked.")
         #expect(P.screen(.connect, files: true) == .results)
         #expect(P.screen(.connect) == .start)
         #expect(P.screen(.connecting, files: true) == .start)

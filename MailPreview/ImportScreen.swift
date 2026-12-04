@@ -51,6 +51,7 @@ struct ImportScreen: View {
                 addedThisVisit: mailImport.addedThisVisit,
                 unavailableReason: mailImport.unavailableReason(model),
                 logo: { mailImport.logos.images(for: MailFinderPresentation.logoDomain($0)) },
+                sourceLogo: mailImport.logos.images(for: mailImport.sourceLogoDomain),
                 category: { model.category($0.categoryID) },
                 actions: MailFinderActions(
                     add: { mailImport.add($0, model: model) },
@@ -75,13 +76,14 @@ private struct ImportFooter: View {
     var body: some View {
         HStack(spacing: 10) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                Text(MailFinderPresentation.footer(model.mailImport.progress(at: context.date),
-                                                   storedEnd: model.mailImport.storedEnd, now: context.date))
-                    .dsStyle(.label)
-                    .font(DSFonts.font(DSFonts.monoMedium, size: 11))
-                    .foregroundStyle(DS.Palette.inkMuted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                let lines = MailFinderPresentation.footerLines(model.mailImport.progress(at: context.date),
+                                                               storedEnd: model.mailImport.storedEnd, now: context.date)
+                // What was read, then on its own line what was not: one line has no room for both.
+                VStack(alignment: .leading, spacing: 2) {
+                    footerLine(lines.main)
+                    if !lines.details.isEmpty { footerLine(lines.details.joined(separator: " · ")) }
+                }
+                .accessibilityElement(children: .combine)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(onResults ? 1 : 0)
@@ -108,6 +110,15 @@ private struct ImportFooter: View {
         .padding(.leading, 22)
         .padding(.trailing, 12)
         .frame(height: DS.Size.bottomBar)
+    }
+
+    private func footerLine(_ text: String) -> some View {
+        Text(text)
+            .dsStyle(.label)
+            .font(DSFonts.font(DSFonts.monoMedium, size: 11))
+            .foregroundStyle(DS.Palette.inkMuted)
+            .lineLimit(1)
+            .truncationMode(.tail)
     }
 }
 

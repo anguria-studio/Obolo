@@ -111,10 +111,12 @@ extension MailFinderPresentation {
     /// Every real merchant website the scan has surfaced so far, once, in list order, leaving
     /// out `done` (fetched, failed or in flight). A domain both suggested and dismissed is a
     /// suggestion's. An unnamed merchant behind an intermediary has no website of its own.
+    /// `source`: the source row's provider logo (`sourceLogoDomain`), asked for ahead of all.
     static func logoRequests(suggestions: [SubscriptionCandidate], dismissed: [DismissedMerchant],
-                             done: Set<String> = []) -> LogoRequests {
+                             done: Set<String> = [], source: String? = nil) -> LogoRequests {
         var seen = done
         var requests = LogoRequests()
+        if let source, seen.insert(source).inserted { requests.first.append(source) }
         for domain in suggestions.compactMap({ logoDomain($0.merchant) }) where seen.insert(domain).inserted {
             requests.first.append(domain)
         }
@@ -153,15 +155,15 @@ extension MailFinderPresentation {
         case .scanning:
             let suggestions = "\(found) found"
             if progress.filesReading != nil { return "Reading files · \(suggestions)" }
-            let matches = progress.total == 1 ? "1 billing message" : "\(progress.total) billing messages"
+            let matches = progress.total == 1 ? "1 billing email" : "\(progress.total) billing emails"
             switch progress.step {
             case .listing:
-                return progress.total == 0 ? "Searching your mail" : "Searching · \(matches) · \(suggestions)"
+                return progress.total == 0 ? "Searching your email" : "Searching · \(matches) · \(suggestions)"
             case .headers(let done, let total):
-                return "Sorting · \(min(done, total)) of \(total) messages · \(suggestions)"
+                return "Sorting · \(min(done, total)) of \(total) emails · \(suggestions)"
             case .reading:
                 guard progress.planned > 0 else { return "Reading · \(suggestions)" }
-                return "Reading · \(min(progress.checked, progress.planned)) of \(progress.planned) messages · \(suggestions)"
+                return "Reading · \(min(progress.checked, progress.planned)) of \(progress.planned) emails · \(suggestions)"
             case .lookingBack:
                 return "Looking further back · \(suggestions)"
             case .completing:
@@ -182,42 +184,55 @@ extension MailFinderPresentation {
         case .stopped where !progress.mail:
             return ("Reading stopped", ["The suggestions below come from the files read before you stopped.",
                                         "\(files(progress.files)) read on this Mac"])
+        case .incomplete where !progress.mail:
+            return ("Reading incomplete", ["The suggestions below come from the files read before the error.",
+                                           "\(files(progress.files)) read on this Mac"])
         case .stopped:
             title = "Scan stopped"
-            lines.append("The suggestions below come from the messages read before you stopped.")
+            lines.append("The suggestions below come from the emails read before you stopped.")
         case .incomplete:
             title = "Scan incomplete"
-            lines.append("The suggestions below come from the messages read before the error.")
+            lines.append("The suggestions below come from the emails read before the error.")
         }
-        let read = progress.checked == 1 ? "1 message read" : "\(progress.checked) messages read"
+        let read = "\(emails(progress.checked)) read"
         lines.append("\(progress.total) billing \(progress.total == 1 ? "match" : "matches") · \(read) on this Mac")
         if progress.remainingSeries > 0 {
-            lines.append(progress.remainingSeries == 1 ? "1 series of messages not checked. The least likely subscriptions are checked last."
-                         : "\(progress.remainingSeries) series of messages not checked. The least likely subscriptions are checked last.")
+            lines.append(progress.remainingSeries == 1 ? "1 series of emails not checked. The least likely subscriptions are checked last."
+                         : "\(progress.remainingSeries) series of emails not checked. The least likely subscriptions are checked last.")
         }
         return (title, lines)
     }
 
-    /// The footer's account of what was read, of messages that could not be read, and of
-    /// accounts left out (only in results kept from the reader before email).
-    static func footer(_ progress: Progress) -> String {
-        if progress.state == .scanning, let reading = progress.filesReading { return filesReading(reading) }
-        let notRead = progress.skipped > 0 ? " · \(progress.skipped) not read" : ""
-        let skipped = progress.skippedAccounts == 0 ? ""
-            : progress.skippedAccounts == 1 ? " · 1 account skipped" : " · \(progress.skippedAccounts) accounts skipped"
+    /// The footer's two lines. `main`: while a scan reads, that it keeps going; after it,
+    /// what was read and how long it took ("141 emails and 2 files read in 18 min").
+    /// `details`, only when there are some: messages that could not be read ("3 not read")
+    /// and accounts left out (only in results kept from the reader before email). They go on
+    /// a line of their own: beside the buttons there is no room for both on one.
+    static func footerLines(_ progress: Progress) -> (main: String, details: [String]) {
+        if progress.state == .scanning, let reading = progress.filesReading { return (filesReading(reading), []) }
+        var details: [String] = []
+        if progress.skipped > 0 { details.append("\(progress.skipped) not read") }
+        if progress.skippedAccounts > 0 {
+            details.append(progress.skippedAccounts == 1 ? "1 account skipped" : "\(progress.skippedAccounts) accounts skipped")
+        }
         if progress.state == .scanning {
-            // Leaving Import never stops the scan; the Start screen already says how it reads.
-            return "Keeps reading if you leave" + notRead + skipped
+            // Leaving Import never stops the scan; quitting the app does.
+            return ("Keeps reading until you quit Obolo", details)
         }
         let files = progress.files > 0 ? self.files(progress.files) : nil
-        guard progress.mail else { return files.map { "\($0) read on this Mac" } ?? "No files read" }
+        let took = progress.elapsed > 0 ? " in \(duration(progress.elapsed))" : ""
+        guard progress.mail else { return (files.map { "\($0) read\(took)" } ?? "No files read", []) }
         guard progress.checked > 0 else {
-            return (files.map { "\($0) read on this Mac" } ?? "No messages read") + notRead + skipped
+            return (files.map { "\($0) read\(took)" } ?? "No emails read", details)
         }
-        let messages = progress.checked == 1 ? "1 message" : "\(progress.checked) messages"
-        let read = files.map { "\(messages) and \($0) read on this Mac" } ?? "\(messages) read on this Mac"
-        let matched = progress.inferred > 0 ? " · \(progress.inferred) matched" : ""
-        return "\(read) in \(duration(progress.elapsed))\(matched)\(notRead)\(skipped)"
+        let read = files.map { "\(emails(progress.checked)) and \($0) read" } ?? "\(emails(progress.checked)) read"
+        return ("\(read) in \(duration(progress.elapsed))", details)
+    }
+
+    /// The footer as one string, its parts joined with " · ".
+    static func footer(_ progress: Progress) -> String {
+        let lines = footerLines(progress)
+        return ([lines.main] + lines.details).joined(separator: " · ")
     }
 
     /// Under the empty list of a scan that listed nothing at all.
@@ -232,7 +247,7 @@ extension MailFinderPresentation {
     /// The list's one row when nothing was found.
     static func emptyList(finished: Bool, mail: Bool) -> String {
         guard mail else { return finished ? "No subscriptions in these files." : "No suggestions from the files read." }
-        return finished ? "No new subscriptions in the messages checked." : "No suggestions from the messages read."
+        return finished ? "No new subscriptions in the emails checked." : "No suggestions from the emails read."
     }
 
     /// "Reading 2 of 5 files": the file being read now, while chosen files are read.
@@ -244,9 +259,17 @@ extension MailFinderPresentation {
     /// results say how old they are: "… · read 2 Dec". The day is the Mac's own, not GMT.
     static func footer(_ progress: Progress, storedEnd: Date?, now: Date, locale: Locale = .current,
                        timeZone: TimeZone = .current) -> String {
-        let base = footer(progress)
-        guard let storedEnd, progress.state != .scanning else { return base }
-        return base + " · read " + readDay(storedEnd, now: now, locale: locale, timeZone: timeZone)
+        let lines = footerLines(progress, storedEnd: storedEnd, now: now, locale: locale, timeZone: timeZone)
+        return ([lines.main] + lines.details).joined(separator: " · ")
+    }
+
+    /// The footer's two lines, the day the results were read ("read 2 Dec") last among the details.
+    static func footerLines(_ progress: Progress, storedEnd: Date?, now: Date, locale: Locale = .current,
+                            timeZone: TimeZone = .current) -> (main: String, details: [String]) {
+        var lines = footerLines(progress)
+        guard let storedEnd, progress.state != .scanning else { return lines }
+        lines.details.append("read " + readDay(storedEnd, now: now, locale: locale, timeZone: timeZone))
+        return lines
     }
 
     /// "2 Dec" within the year of `now`, else "2 Dec 2025", in `timeZone`.
@@ -259,9 +282,10 @@ extension MailFinderPresentation {
         return date.formatted(style)
     }
 
-    /// "4:07" for the running clock.
+    /// The time so far, counting up: "6:12", and "1:04:30" past an hour.
     static func clock(_ seconds: TimeInterval) -> String {
         let whole = max(0, Int(seconds))
+        if whole >= 3600 { return String(format: "%d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60) }
         return String(format: "%d:%02d", whole / 60, whole % 60)
     }
 

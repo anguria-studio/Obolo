@@ -80,3 +80,105 @@ struct IconInitial: View {
         return String(first).uppercased(with: .current)
     }
 }
+
+// MARK: - Menu pill
+
+/// A pill that opens a native menu: its title, a chevron, and the items passed in.
+///
+/// One component for Settings' pickers, the form's currency and the form's Every, so the
+/// border, height, padding, font, chevron, disabled colour, focus ring and accessibility
+/// label are set in one place. Each `Size` draws exactly what its screen drew before.
+struct DSMenuPill<Items: View>: View {
+    enum Size {
+        /// Settings: 26pt, mono 12.
+        case small
+        /// The form's rows: 28pt, mono 13, as tall as the date pills.
+        case regular
+        /// The form's currency menu: 30pt, mono 13.
+        case large
+        /// A currency symbol alone ("€"): 30pt, the symbol in mono 15, close to its chevron.
+        case symbol
+    }
+
+    let title: String
+    var size: Size = .regular
+    /// The title stands for no choice yet ("Choose"): drawn `inkMuted`.
+    var isPlaceholder = false
+    /// What VoiceOver reads instead of the title.
+    var accessibilityLabel: String?
+    var accessibilityValue: String?
+    @ViewBuilder let items: Items
+
+    @State private var isHovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ title: String, size: Size = .regular, isPlaceholder: Bool = false, accessibilityLabel: String? = nil,
+         accessibilityValue: String? = nil, @ViewBuilder items: () -> Items) {
+        self.title = title
+        self.size = size
+        self.isPlaceholder = isPlaceholder
+        self.accessibilityLabel = accessibilityLabel
+        self.accessibilityValue = accessibilityValue
+        self.items = items()
+    }
+
+    var body: some View {
+        pill
+            .fixedSize()
+            .dsFocusRing(Capsule())
+            .accessibilityLabel(accessibilityLabel ?? title)
+            .accessibilityValue(accessibilityValue ?? "")
+    }
+
+    @ViewBuilder
+    private var pill: some View {
+        switch size {
+        case .small:
+            // Settings' pill draws itself: a 1pt border that answers to hover and disabling.
+            Menu { items } label: {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(DSFonts.font(DSFonts.monoRegular, size: 12))
+                        .tracking(0.5)
+                        .foregroundStyle(!isEnabled ? DS.Palette.inkDisabled : isPlaceholder ? DS.Palette.inkMuted : DS.Palette.ink)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(DS.Palette.inkMuted)
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 8)
+                .frame(height: 26)
+                .overlay(
+                    Capsule().strokeBorder(
+                        !isEnabled ? DS.Palette.line : isHovering ? DS.Palette.inkMuted : DS.Palette.lineStrong,
+                        lineWidth: 1
+                    )
+                )
+                .contentShape(Capsule())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .onHover { isHovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: isHovering)
+        case .regular, .large, .symbol:
+            // The form's pills are the secondary button, mono.
+            Menu { items } label: {
+                HStack(spacing: size == .symbol ? 2 : 6) {
+                    if size == .symbol {
+                        Text(title).font(DSFonts.font(DSFonts.monoRegular, size: 15))
+                    } else {
+                        Text(title).foregroundStyle(isPlaceholder ? DS.Palette.inkMuted : DS.Palette.ink)
+                    }
+                    Image(systemName: "chevron.down").font(.system(size: 10))
+                        .foregroundStyle(DS.Palette.inkMuted)
+                }
+                .frame(minWidth: size == .symbol ? 24 : nil)
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(DSSecondaryButtonStyle(height: size == .regular ? 28 : 30, mono: true))
+        }
+    }
+}

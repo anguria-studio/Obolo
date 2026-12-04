@@ -138,7 +138,7 @@ struct ImportExplanation: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("What Obolo looks for").dsStyle(.heading).foregroundStyle(DS.Palette.ink)
             Text(MailFinderPresentation.mailSourceDescription)
-            Text("Obolo lists billing messages, reads their headers and groups similar messages from one sender. It opens a sample of each group on this Mac, including readable PDFs, and applies what it found to the rest. A subscription is suggested from each merchant’s whole history: regular charges, stated terms, cancellations and refunds. Open a suggestion to see the emails behind it.")
+            Text("Obolo lists billing emails, reads their headers and groups similar emails from one sender. It opens a sample of each group on this Mac, including readable PDFs, and applies what it found to the rest. A subscription is suggested from each merchant’s whole history: regular charges, stated terms, cancellations and refunds. Open a suggestion to see the emails behind it.")
             if !modelAvailable {
                 Text("Apple Intelligence is unavailable. Receipts and membership terms that Obolo can read with rules are still included.")
             }

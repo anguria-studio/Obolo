@@ -163,7 +163,7 @@ struct RemindersPane: View {
                 if pending.isEmpty {
                     PrefValue("Nothing queued")
                 } else {
-                    PrefMenu("\(pending.count) queued", accessibilityLabel: "Scheduled reminders") {
+                    DSMenuPill("\(pending.count) queued", size: .small, accessibilityLabel: "Scheduled reminders") {
                         ForEach(pending) { reminder in
                             Text("\(reminder.title) · \(reminder.date.formatted(date: .abbreviated, time: .shortened))")
                         }

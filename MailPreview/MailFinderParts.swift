@@ -8,11 +8,15 @@ import OboloCore
 /// draws it, and above the results of files read on their own.
 struct FileSourceTile: View {
     var size: CGFloat = 36
+    /// Size / 4 unless set (the 34pt source row's tile is 8).
+    var cornerRadius: CGFloat?
+    /// The glyph's point size; size × 0.48 unless set.
+    var glyph: CGFloat?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size / 4, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius ?? size / 4, style: .continuous)
         Image(systemName: "doc.text")
-            .font(.system(size: size * 0.48, weight: .light))
+            .font(.system(size: glyph ?? size * 0.48, weight: .light))
             .foregroundStyle(DS.Palette.inkMuted)
             .frame(width: size, height: size)
             .background(shape.fill(DS.Palette.bg300))
@@ -22,14 +26,18 @@ struct FileSourceTile: View {
 }
 
 /// The square for the Mail source: the envelope on a `bg300` tile with a hairline, as the
-/// Import boards draw it (36pt on the Start screen, 28pt above the results).
+/// Import boards draw it (36pt on the Start screen, 34pt in the source row over the scan).
 struct MailSourceTile: View {
     var size: CGFloat = 36
+    /// Size / 4 unless set (the 34pt source row's tile is 8).
+    var cornerRadius: CGFloat?
+    /// The glyph's point size; half the size unless set.
+    var glyph: CGFloat?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size / 4, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius ?? size / 4, style: .continuous)
         Image(systemName: "envelope.open")
-            .font(.system(size: size * 0.5, weight: .light))
+            .font(.system(size: glyph ?? size * 0.5, weight: .light))
             .foregroundStyle(DS.Palette.inkMuted)
             .frame(width: size, height: size)
             .background(shape.fill(DS.Palette.bg300))
@@ -229,45 +237,6 @@ struct FinderTickBar: View {
         HStack(spacing: 3) {
             ForEach(0..<count, id: \.self) { index in
                 RoundedRectangle(cornerRadius: 1).fill(color(index))
-            }
-        }
-    }
-}
-
-/// The New subscription sheet's FOUND IN row, right of its label: the newest email's
-/// subject, its date and how many were found, what to check, and OPEN ↗ for a file
-/// still at hand. The sheet draws the label; this is the rest of the row.
-struct FoundInDetails: View {
-    let foundIn: MailFinderPresentation.FoundIn
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(foundIn.subject)
-                    .font(DSFonts.font(DSFonts.sansRegular, size: 14))
-                    .foregroundStyle(DS.Palette.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(foundIn.subject)
-                Text(foundIn.source)
-                    .dsStyle(.label)
-                    .font(DSFonts.font(DSFonts.monoMedium, size: 11))
-                    .foregroundStyle(DS.Palette.inkMuted)
-                    .lineLimit(1)
-                if let check = foundIn.check {
-                    Text(check)
-                        .dsStyle(.labelSmall)
-                        .foregroundStyle(DS.Palette.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.trailing)
-                        .padding(.top, 3)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.top, 1)
-            .accessibilityElement(children: .combine)
-            if let link = foundIn.link {
-                ViewMailLink(url: link, subject: foundIn.subject, title: foundIn.linkTitle, height: 30)
             }
         }
     }

@@ -2,52 +2,47 @@ import AppKit
 import SwiftUI
 import OboloCore
 
-/// One suggestion in the results list: a 60pt accordion row (chevron, icon, name, a mono
-/// meta line, the price and a 96pt action column) that opens on its evidence.
-struct MailFinderRow: View {
-    let candidate: SubscriptionCandidate
-    let action: MailFinderPresentation.RowAction
-    /// The stored row's category, once added.
-    var category: OboloCore.Category?
-    let now: Date
-    let isOpen: Bool
-    /// Library rows this suggestion is already stored as (the one added here, or matches).
-    let existing: [Subscription]
-    /// A logo fetched for the suggestion before it was added.
+/// One row of a results card: a 60pt accordion row (chevron, 32pt icon, name, a mono meta
+/// line, the price and a 96pt action column) that opens on its evidence. The found rows,
+/// "Already added" and "Not subscriptions" all use it, so they look and open alike.
+struct FinderCardRow<Action: View, Details: View>: View {
+    let name: String
+    var product: String?
+    /// The stored row whose icon the tile shows, once there is one.
+    var stored: Subscription?
     var logo: (logo: NSImage, dark: NSImage?)?
-    /// Why Add and Edit are off (the library is loading, or a dialog is open), or nil.
-    let unavailableReason: String?
+    let meta: MailFinderPresentation.MetaLine
+    /// The category's colour, for its square; nil draws none, or a grey one with `neutralMarker`.
+    var hue: CategoryHue?
+    /// The square is grey: the reason a row is not a subscription stands where a category does.
+    var neutralMarker = false
+    let price: MailFinderPresentation.PriceText
+    let isOpen: Bool
+    /// What VoiceOver says the row opens on: "emails", "files", "emails and files".
+    let sources: String
     let onToggle: () -> Void
-    let onAdd: () -> Void
-    let onOpenExisting: (Subscription) -> Void
+    @ViewBuilder let action: () -> Action
+    @ViewBuilder let details: () -> Details
 
-    @State private var showAll = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// "emails", "files" or "emails and files", for the hints.
-    private var sources: String { MailFinderPresentation.sourceNoun(candidate.evidence) }
-
     var body: some View {
-        let title = MailFinderPresentation.title(candidate)
-        let state = MailFinderPresentation.rowState(candidate, isAdded: action == .added)
-        let meta = MailFinderPresentation.metaLine(candidate, state: state, category: category?.name, now: now)
-        let price = MailFinderPresentation.price(candidate)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button(action: onToggle) {
                     HStack(spacing: 12) {
                         FinderChevron(isOpen: isOpen)
-                        CandidateTile(name: title.name, stored: action == .added ? existing.first : nil, logo: logo)
+                        CandidateTile(name: name, stored: stored, logo: logo)
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 6) {
-                                Text(title.name).foregroundStyle(DS.Palette.ink)
-                                if let product = title.product {
+                                Text(name).foregroundStyle(DS.Palette.ink)
+                                if let product {
                                     Text(product).foregroundStyle(DS.Palette.inkMuted)
                                 }
                             }
                             .font(DSFonts.font(DSFonts.sansRegular, size: 14))
                             .lineLimit(1)
-                            MetaLineView(meta: meta, hue: category?.tint)
+                            MetaLineView(meta: meta, hue: hue, neutralMarker: neutralMarker)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -73,53 +68,181 @@ struct MailFinderRow: View {
                 .focusEffectDisabled()
                 .dsFocusRing(Rectangle())
                 // The Button stays the accessibility element, so a plain press toggles it.
-                .accessibilityLabel([title.name, title.product, meta.accessibility, price.accessibility].compactMap { $0 }
+                .accessibilityLabel([name, product, meta.accessibility, price.accessibility].compactMap { $0 }
                     .filter { !$0.isEmpty }.joined(separator: ", "))
                 .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
-                .accessibilityHint(isOpen ? "Hides the \(sources)" : "Shows the \(sources) behind this suggestion")
+                .accessibilityHint(isOpen ? "Hides the \(sources)" : "Shows the \(sources) behind this row")
 
-                actionColumn
+                action()
                     .frame(width: 96, alignment: .trailing)
                     .padding(.trailing, 14)
             }
             .finderRowHover()
             if isOpen {
-                MailFinderRowBody(candidate: candidate, action: action, now: now, existing: existing,
-                                  unavailableReason: unavailableReason, onOpenExisting: onOpenExisting)
+                details()
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var actionColumn: some View {
-        switch action {
-        case .add:
-            Button("Add", action: onAdd)
-                .buttonStyle(DSSecondaryButtonStyle(height: 28))
-                .dsFocusRing(Capsule())
-                .disabled(unavailableReason != nil)
-                .help(unavailableReason ?? "Opens the add dialog in Obolo, filled in from these \(sources)")
-                .accessibilityLabel("Add \(MailFinderPresentation.title(candidate).name)")
-                .accessibilityHint(unavailableReason ?? "Opens the add dialog in Obolo, filled in from these \(sources)")
-        case .added:
-            AddedButton(isEnabled: unavailableReason == nil && existing.first != nil) {
-                if let stored = existing.first { onOpenExisting(stored) }
             }
         }
     }
 }
 
-/// A row's mono meta line: the category's square marker and name when known, then the
-/// status and next payment, or what to check in the warning colour.
+/// One suggestion in the found card.
+struct MailFinderRow: View {
+    let candidate: SubscriptionCandidate
+    let action: MailFinderPresentation.RowAction
+    /// The stored row's category, once added.
+    var category: OboloCore.Category?
+    let now: Date
+    let isOpen: Bool
+    /// Library rows this suggestion is already stored as (the one added here, or matches).
+    let existing: [Subscription]
+    /// A logo fetched for the suggestion before it was added.
+    var logo: (logo: NSImage, dark: NSImage?)?
+    /// Why Add and Edit are off (the library is loading, or a dialog is open), or nil.
+    let unavailableReason: String?
+    let onToggle: () -> Void
+    let onAdd: () -> Void
+    let onOpenExisting: (Subscription) -> Void
+
+    /// "emails", "files" or "emails and files", for the hints.
+    private var sources: String { MailFinderPresentation.sourceNoun(candidate.evidence) }
+
+    var body: some View {
+        let title = MailFinderPresentation.title(candidate)
+        let state = MailFinderPresentation.rowState(candidate, isAdded: action == .added)
+        FinderCardRow(
+            name: title.name, product: title.product, stored: action == .added ? existing.first : nil, logo: logo,
+            meta: MailFinderPresentation.metaLine(candidate, state: state, category: category?.name, now: now),
+            hue: category?.tint, price: MailFinderPresentation.price(candidate), isOpen: isOpen, sources: sources,
+            onToggle: onToggle
+        ) {
+            switch action {
+            case .add:
+                Button("Add", action: onAdd)
+                    .buttonStyle(DSSecondaryButtonStyle(height: 28))
+                    .dsFocusRing(Capsule())
+                    .disabled(unavailableReason != nil)
+                    .help(unavailableReason ?? "Opens the add dialog in Obolo, filled in from these \(sources)")
+                    .accessibilityLabel("Add \(title.name)")
+                    .accessibilityHint(unavailableReason ?? "Opens the add dialog in Obolo, filled in from these \(sources)")
+            case .added:
+                AddedButton(isEnabled: unavailableReason == nil && existing.first != nil) {
+                    if let stored = existing.first { onOpenExisting(stored) }
+                }
+            }
+        } details: {
+            FinderRowDetails(
+                basis: candidate.basis, warns: candidate.confidence == .review,
+                since: MailFinderPresentation.payingSince(candidate), evidence: candidate.evidence, showsStrip: true, now: now
+            ) {
+                OpenExistingButton(existing: existing, title: action == .added ? "Edit in Obolo…" : "Open existing…",
+                                   onOpen: onOpenExisting)
+                    .disabled(unavailableReason != nil)
+                    .help(unavailableReason ?? "")
+            }
+        }
+    }
+}
+
+/// A suggestion that matches rows the library already had: Open goes to the stored row.
+struct AlreadyAddedRow: View {
+    let match: MailFinderPresentation.LibraryMatch
+    /// The first stored row's category.
+    var category: OboloCore.Category?
+    let now: Date
+    let isOpen: Bool
+    var logo: (logo: NSImage, dark: NSImage?)?
+    let unavailableReason: String?
+    let onToggle: () -> Void
+    /// Adds it as a separate subscription, for a match that is not the same one.
+    let onAddSeparate: () -> Void
+    let onOpenExisting: (Subscription) -> Void
+
+    var body: some View {
+        let candidate = match.candidate
+        let title = MailFinderPresentation.title(candidate)
+        FinderCardRow(
+            name: title.name, product: title.product, stored: match.matches.first, logo: logo,
+            meta: MailFinderPresentation.alreadyAddedMeta(candidate, category: category?.name, now: now),
+            hue: category?.tint, price: MailFinderPresentation.price(candidate), isOpen: isOpen,
+            sources: MailFinderPresentation.sourceNoun(candidate.evidence), onToggle: onToggle
+        ) {
+            OpenExistingButton(existing: match.matches, title: "Open", onOpen: onOpenExisting)
+                .disabled(unavailableReason != nil)
+                .help(unavailableReason ?? "Opens it in Obolo")
+        } details: {
+            FinderRowDetails(
+                basis: MailFinderPresentation.alreadyAddedBasis(candidate, matches: match.matches), warns: false,
+                since: nil, evidence: candidate.evidence, showsStrip: true, now: now
+            ) {
+                Button("Add as separate…", action: onAddSeparate)
+                    .buttonStyle(DSSecondaryButtonStyle(height: 28))
+                    .dsFocusRing(Capsule())
+                    .disabled(unavailableReason != nil)
+                    .help(unavailableReason ?? "")
+                    .accessibilityLabel("Add \(title.name) as a separate subscription")
+            }
+        }
+    }
+}
+
+/// A merchant the scan left out, in "Not subscriptions": the reason where a category goes,
+/// the range of its payments, and a plain Add that opens the add dialog for review.
+struct NotSubscriptionRow: View {
+    let item: DismissedMerchant
+    let now: Date
+    let isOpen: Bool
+    /// The row an Add here stored, while it is still in the library.
+    let stored: Subscription?
+    var logo: (logo: NSImage, dark: NSImage?)?
+    let unavailableReason: String?
+    let onToggle: () -> Void
+    let onAdd: () -> Void
+    let onOpenExisting: (Subscription) -> Void
+
+    private var sources: String { MailFinderPresentation.sourceNoun(item.evidence) }
+
+    var body: some View {
+        FinderCardRow(
+            name: item.merchant.name, stored: stored, logo: logo,
+            meta: MailFinderPresentation.dismissedMeta(item, now: now), neutralMarker: true,
+            price: MailFinderPresentation.dismissedPrice(item), isOpen: isOpen, sources: sources, onToggle: onToggle
+        ) {
+            if let stored {
+                AddedButton(isEnabled: unavailableReason == nil) { onOpenExisting(stored) }
+            } else {
+                Button("Add", action: onAdd)
+                    .buttonStyle(DSSecondaryButtonStyle(height: 28))
+                    .dsFocusRing(Capsule())
+                    .disabled(unavailableReason != nil)
+                    .help(unavailableReason ?? "Opens the add dialog in Obolo, filled in from these \(sources)")
+                    .accessibilityLabel("Add \(item.merchant.name)")
+                    .accessibilityHint(unavailableReason ?? "Opens the add dialog in Obolo, filled in from these \(sources)")
+            }
+        } details: {
+            FinderRowDetails(basis: item.basis, warns: false, since: nil, evidence: item.evidence,
+                             showsStrip: MailFinderPresentation.showsMonthStrip(item.evidence), now: now) {
+                EmptyView()
+            }
+        }
+    }
+}
+
+/// A row's mono meta line: the category's square marker and name when known (or the reason,
+/// with a grey square), then the status and next payment, or what to check in the warning colour.
 struct MetaLineView: View {
     let meta: MailFinderPresentation.MetaLine
     var hue: CategoryHue?
+    var neutralMarker = false
 
     var body: some View {
         HStack(spacing: 6) {
             if let category = meta.category {
-                if let hue { CategoryMarker(hue, size: 7) }
+                if let hue {
+                    CategoryMarker(hue, size: 7)
+                } else if neutralMarker {
+                    CategoryMarker(color: DS.Palette.inkDisabled, size: 7)
+                }
                 Text(category).foregroundStyle(DS.Palette.inkMuted)
             }
             HStack(spacing: 0) {
@@ -137,30 +260,32 @@ struct MetaLineView: View {
     }
 }
 
-/// An opened row: why it was suggested, the months it was paid, and the emails behind it.
-struct MailFinderRowBody: View {
-    let candidate: SubscriptionCandidate
-    let action: MailFinderPresentation.RowAction
+/// An opened row: why it is listed, the months it was paid, the emails and files behind it,
+/// and the row's buttons at the bottom right.
+struct FinderRowDetails<Trailing: View>: View {
+    let basis: String
+    /// The sentence is about something to check: in the warning colour.
+    let warns: Bool
+    let since: String?
+    let evidence: [MailEvidence]
+    let showsStrip: Bool
     let now: Date
-    let existing: [Subscription]
-    let unavailableReason: String?
-    let onOpenExisting: (Subscription) -> Void
+    @ViewBuilder let trailing: () -> Trailing
 
     @State private var showsAll = false
     @State private var openMail: String?
 
     var body: some View {
-        let strip = MailFinderPresentation.monthStrip(candidate.evidence, now: now)
-        let mails = MailFinderPresentation.mailLines(candidate.evidence, now: now)
+        let mails = MailFinderPresentation.mailLines(evidence, now: now)
         let shown = showsAll ? mails : Array(mails.prefix(MailFinderPresentation.mailsShown))
         VStack(alignment: .leading, spacing: 0) {
-            Text(candidate.basis)
+            Text(basis)
                 .dsStyle(.bodySmall)
-                .foregroundStyle(candidate.confidence == .review ? DS.Palette.warning : DS.Palette.inkMuted)
+                .foregroundStyle(warns ? DS.Palette.warning : DS.Palette.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
 
-            if let since = MailFinderPresentation.payingSince(candidate) {
+            if let since {
                 Text(since)
                     .dsStyle(.labelSmall)
                     .foregroundStyle(DS.Palette.inkMuted)
@@ -169,22 +294,25 @@ struct MailFinderRowBody: View {
                     .padding(.top, 8)
             }
 
-            HStack(alignment: .bottom, spacing: 12) {
-                HStack(spacing: 3) {
-                    ForEach(Array(strip.paid.enumerated()), id: \.offset) { _, paid in
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(paid ? DS.Palette.accent : DS.Palette.bg400)
-                            .frame(width: 6, height: 14)
+            if showsStrip {
+                let strip = MailFinderPresentation.monthStrip(evidence, now: now)
+                HStack(alignment: .bottom, spacing: 12) {
+                    HStack(spacing: 3) {
+                        ForEach(Array(strip.paid.enumerated()), id: \.offset) { _, paid in
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(paid ? DS.Palette.accent : DS.Palette.bg400)
+                                .frame(width: 6, height: 14)
+                        }
                     }
+                    .accessibilityElement()
+                    .accessibilityLabel(strip.accessibility)
+                    .accessibilityAddTraits(.isImage)
+                    Text(strip.range)
+                        .dsStyle(.labelSmall)
+                        .foregroundStyle(DS.Palette.inkDisabled)
                 }
-                .accessibilityElement()
-                .accessibilityLabel(strip.accessibility)
-                .accessibilityAddTraits(.isImage)
-                Text(strip.range)
-                    .dsStyle(.labelSmall)
-                    .foregroundStyle(DS.Palette.inkDisabled)
+                .padding(.top, 12)
             }
-            .padding(.top, 12)
 
             VStack(spacing: 0) {
                 FinderDivider()
@@ -205,13 +333,10 @@ struct MailFinderRowBody: View {
                         .font(DSFonts.font(DSFonts.monoMedium, size: 11))
                         .foregroundStyle(DS.Palette.inkMuted)
                         .dsFocusRing(Capsule())
-                        .accessibilityLabel("\(more) \(MailFinderPresentation.sourceNoun(candidate.evidence))")
+                        .accessibilityLabel("\(more) \(MailFinderPresentation.sourceNoun(evidence))")
                 }
                 Spacer()
-                OpenExistingButton(existing: existing, title: action == .added ? "Edit in Obolo…" : "Open existing…",
-                                   onOpen: onOpenExisting)
-                    .disabled(unavailableReason != nil)
-                    .help(unavailableReason ?? "")
+                trailing()
             }
             .padding(.top, 10)
         }
@@ -302,7 +427,7 @@ struct MailFinderMailRow: View {
                 if mail.inferred {
                     Image(systemName: "circle.dotted")
                         .font(.system(size: 9))
-                        .help("Not opened · matched to similar messages from this sender")
+                        .help("Not opened · matched to similar emails from this sender")
                 }
             }
             .font(DSFonts.font(DSFonts.monoRegular, size: 12))
@@ -328,6 +453,7 @@ struct MailFinderMailRow: View {
         .contentShape(Rectangle())
     }
 }
+
 
 /// "✓ Added", which turns into "Edit…" under the pointer and opens the stored row in the
 /// editor with one click.
@@ -355,172 +481,5 @@ struct AddedButton: View {
         .onHover { isHovering = $0 }
         .help("Edit in Obolo")
         .accessibilityLabel("Added. Edit in Obolo")
-    }
-}
-
-/// A merchant the scan left out, in "Not subscriptions": a compact 42pt row (22pt icon,
-/// name, mono meta) that opens on why and on its emails. "Add anyway" shows under the
-/// pointer, while the row is open, and when it has keyboard focus; VoiceOver reaches it
-/// as an action on the row.
-struct NotSubscriptionRow: View {
-    let item: DismissedMerchant
-    let now: Date
-    let isOpen: Bool
-    let isAdded: Bool
-    var logo: (logo: NSImage, dark: NSImage?)?
-    let unavailableReason: String?
-    let onToggle: () -> Void
-    let onAddAnyway: () -> Void
-
-    @State private var isHovering = false
-    @State private var showAll = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// "emails", "files" or "emails and files", for the hints.
-    private var sources: String { MailFinderPresentation.sourceNoun(item.evidence) }
-
-    var body: some View {
-        let meta = MailFinderPresentation.dismissedMeta(item, now: now)
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Button(action: onToggle) {
-                    HStack(spacing: 12) {
-                        CandidateTile(name: item.merchant.name, logo: logo, size: 22)
-                        Text(item.merchant.name)
-                            .font(DSFonts.font(DSFonts.sansRegular, size: 14))
-                            .foregroundStyle(DS.Palette.ink)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(meta)
-                            .dsStyle(.labelSmall)
-                            .foregroundStyle(DS.Palette.inkDisabled)
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                    .padding(.leading, 28)
-                    .frame(height: 42)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(FinderRowPartStyle())
-                .focusEffectDisabled()
-                .dsFocusRing(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                .accessibilityLabel("\(item.merchant.name), \(meta)")
-                .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
-                .accessibilityHint(isOpen ? "Hides the \(sources)" : "Shows why it isn’t a subscription")
-                .accessibilityActions {
-                    if !isAdded && unavailableReason == nil {
-                        Button("Add anyway", action: onAddAnyway)
-                    }
-                }
-
-                Group {
-                    if isAdded {
-                        AddedMark()
-                    } else {
-                        Button("Add anyway", action: onAddAnyway)
-                            .buttonStyle(RevealedButtonStyle(isRevealed: isHovering || isOpen))
-                            .dsFocusRing(Capsule())
-                            .disabled(unavailableReason != nil)
-                            .help(unavailableReason ?? "Opens the add dialog in Obolo, filled in from these \(sources)")
-                            .accessibilityHidden(true)
-                    }
-                }
-                .padding(.trailing, 8)
-            }
-            if isOpen {
-                details(of: item)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))
-            }
-        }
-        .background(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-            .fill(isHovering || isOpen ? DS.Palette.bg300 : .clear))
-        .animation(.easeOut(duration: 0.12), value: isHovering)
-        .onHover { isHovering = $0 }
-        .padding(.horizontal, 6)
-    }
-
-    private func details(of item: DismissedMerchant) -> some View {
-        let mails = MailFinderPresentation.mailLines(item.evidence, now: now)
-        let shown = showAll ? mails : Array(mails.prefix(MailFinderPresentation.mailsShown))
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(item.basis)
-                .dsStyle(.bodySmall)
-                .foregroundStyle(DS.Palette.inkMuted)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.bottom, 6)
-            ForEach(shown) { mail in
-                FinderDivider()
-                HStack(spacing: 12) {
-                    Text(mail.date)
-                        .font(DSFonts.font(DSFonts.monoRegular, size: 12))
-                        .foregroundStyle(DS.Palette.inkMuted)
-                        .frame(width: 60, alignment: .leading)
-                    Text(mail.subject)
-                        .font(DSFonts.font(DSFonts.sansRegular, size: 13))
-                        .foregroundStyle(DS.Palette.ink)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let amount = mail.amount {
-                        Text(amount)
-                            .font(DSFonts.font(DSFonts.monoRegular, size: 13))
-                            .foregroundStyle(DS.Palette.ink)
-                            .fixedSize()
-                    }
-                    if let url = mail.sourceURL { ViewMailLink(url: url, subject: mail.subject, title: mail.linkTitle) }
-                }
-                .frame(height: 40)
-                .accessibilityElement(children: .combine)
-            }
-            if !showAll, let more = MailFinderPresentation.moreMails(mails.count) {
-                Button(more) { showAll = true }
-                    .buttonStyle(.plain)
-                    .dsStyle(.labelSmall)
-                    .foregroundStyle(DS.Palette.inkMuted)
-                    .padding(.top, 6)
-                    .dsFocusRing(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            }
-        }
-        .padding(.leading, 62)
-        .padding(.trailing, 16)
-        .padding(.bottom, 10)
-    }
-}
-
-/// The green "✓ Added" of a row saved from Import that has nothing more to offer.
-struct AddedMark: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
-            Text("Added")
-        }
-        .dsStyle(.label)
-        .font(DSFonts.font(DSFonts.monoMedium, size: 11))
-        .foregroundStyle(DS.Palette.positive)
-        .frame(height: 26)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Added")
-    }
-}
-
-/// The outline button, drawn only while `isRevealed` or while it has keyboard focus.
-private struct RevealedButtonStyle: ButtonStyle {
-    let isRevealed: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        Revealed(configuration: configuration, isRevealed: isRevealed)
-    }
-
-    private struct Revealed: View {
-        let configuration: ButtonStyleConfiguration
-        let isRevealed: Bool
-        @Environment(\.isFocused) private var isFocused
-
-        var body: some View {
-            DSSecondaryButtonStyle(height: 26).makeBody(configuration: configuration)
-                .font(DSFonts.font(DSFonts.sansRegular, size: 12))
-                .opacity(isRevealed || isFocused ? 1 : 0)
-                .animation(.easeOut(duration: 0.12), value: isRevealed || isFocused)
-        }
     }
 }

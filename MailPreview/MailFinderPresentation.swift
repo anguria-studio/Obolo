@@ -301,7 +301,7 @@ enum MailFinderPresentation {
         let notable: Bool
         let subject: String
         let amount: String?
-        /// Matched to similar messages from the sender rather than opened.
+        /// Matched to similar emails from the sender rather than opened.
         let inferred: Bool
         /// Introductory price, next charge, access until, how it was found.
         let details: [String]
@@ -321,7 +321,7 @@ enum MailFinderPresentation {
             if let next = item.nextChargeDate { details.append("Next charge \(day(next, locale: locale))") }
             if let ends = item.accessEnds { details.append("Access until \(day(ends, locale: locale))") }
             if let product = item.product { details.append(product) }
-            if item.certainty == .inferred { details.append("Not opened · matched to similar messages from this sender") }
+            if item.certainty == .inferred { details.append("Not opened · matched to similar emails from this sender") }
             let amount = item.amount.flatMap { amount in item.currency.map { MoneyFormatting.amount(amount, currency: $0, locale: locale) } }
             let file = item.file
             return MailLine(id: item.id, date: shortDay(item.date, now: now, locale: locale),

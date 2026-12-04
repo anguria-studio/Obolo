@@ -6,18 +6,19 @@ import OboloCore
 struct MailFinderActions {
     /// Opens the New subscription sheet over Import, prefilled from the suggestion.
     var add: (SubscriptionCandidate) -> Void
-    /// The same sheet for a merchant the scan left out.
+    /// The same sheet for a merchant the scan left out (a "Not subscriptions" row's Add).
     var addAnyway: (DismissedMerchant) -> Void
     var openExisting: (Subscription) -> Void
     /// Reads Mail again from the start.
     var newScan: () -> Void
 }
 
-/// Import while a scan reads and after: the source row with its status and Stop or New scan,
-/// the progress bar while reading, and the suggestions under it as they are found: ready to
-/// add, then to check, then added. Each can be opened and added while the scan goes on. A
-/// second panel holds "Already in Obolo" and "Not subscriptions", both closed at first.
-/// Import's footer says what was read.
+/// Import while a scan reads and after: the source row with its status, the time so far and
+/// Stop, or New scan; the progress bar while reading; and the cards under it. The found card
+/// fills as suggestions are found: ready to add, then to check, then added, each open and
+/// addable while the scan goes on. Once the scan has ended, two more cards follow with the
+/// same rows, each under its mono label: "Already added" (rows the library already had) and
+/// "Not subscriptions". Import's footer says what was read.
 struct MailFinderResultsView: View {
     let finder: MailFinder
     let library: [Subscription]
@@ -29,20 +30,19 @@ struct MailFinderResultsView: View {
     let unavailableReason: String?
     /// The logo fetched for a suggestion, if any.
     let logo: (MerchantIdentity) -> (logo: NSImage, dark: NSImage?)?
+    /// The provider logo of the one email account read, once fetched; nil shows the envelope.
+    var sourceLogo: (logo: NSImage, dark: NSImage?)? = nil
     /// A stored row's category.
     var category: (Subscription) -> OboloCore.Category? = { _ in nil }
     let actions: MailFinderActions
 
+    /// The open row, by card ("found:", "library:", "not:") and id: one at a time.
     @State private var openID: String?
-    @State private var openGroups: Set<FoldedGroup> = []
-    /// Not-subscription groups showing all their rows.
-    @State private var expandedKinds: Set<MailFinderPresentation.NotSubscriptionKind> = []
-    @State private var openDismissedID: String?
+    /// Cards showing all their rows.
+    @State private var expandedCards: Set<MailFinderPresentation.Card> = []
     /// The files notice shows every line, not only the first three.
     @State private var showsAllFileNotices = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    enum FoldedGroup: Hashable { case inLibrary, dismissed }
 
     private var progress: MailFinderPresentation.Progress {
         MailFinderPresentation.Progress(
@@ -79,6 +79,8 @@ struct MailFinderResultsView: View {
             MailFinderPresentation.sortsAsAdded(isAdded: actionsByID[$0.id] == .added,
                                                 addedThisVisit: addedThisVisit.contains($0.id))
         }
+        let cards = MailFinderPresentation.cards(state, alreadyAdded: groups.inLibrary.count,
+                                                 notSubscriptions: finder.dismissed.count)
         VStack(spacing: 0) {
             header(found: groups.main.count,
                    toCheck: MailFinderPresentation.toCheck(groups.main) { actionsByID[$0.id] == .added },
@@ -90,7 +92,10 @@ struct MailFinderResultsView: View {
                     // An error kept with results that are back on their Start phase.
                     if finder.phase == .connect, let error = finder.error { notice(error) }
                     listCard(ordered, actions: actionsByID)
-                    secondaryCard(groups.inLibrary)
+                    if cards.contains(.alreadyAdded) { alreadyAddedCard(groups.inLibrary) }
+                    if cards.contains(.notSubscriptions) {
+                        notSubscriptionsCard(MailFinderPresentation.notSubscriptionsOrdered(finder.dismissed))
+                    }
                     fileNotices
                     if finder.unavailableFolders > 0 {
                         notice(MailFinderPresentation.unavailableFoldersNotice)
@@ -105,21 +110,26 @@ struct MailFinderResultsView: View {
 
     // MARK: Header
 
+    /// The source row: a 34pt tile as tall as the two lines beside it (19 + 15), the source
+    /// and the status, then, while reading, the time so far just left of Stop.
     private func header(found: Int, toCheck: Int, added: Int) -> some View {
         HStack(spacing: 12) {
-            if finder.hasMail { MailSourceTile(size: 28) } else { FileSourceTile(size: 28) }
-            VStack(alignment: .leading, spacing: 1) {
+            sourceTile
+            VStack(alignment: .leading, spacing: 0) {
                 sourceTitle
                     .font(DSFonts.font(DSFonts.sansRegular, size: 14))
                     .lineLimit(1)
+                    .frame(height: 19)
                 Text(MailFinderPresentation.status(progress, found: found, toCheck: toCheck, added: added))
                     .dsStyle(.label)
                     .font(DSFonts.font(DSFonts.monoMedium, size: 11))
                     .foregroundStyle(DS.Palette.inkMuted)
                     .lineLimit(1)
+                    .frame(height: 15)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
+            if state == .scanning { timeSoFar }
             topButton
         }
         .padding(.horizontal, 22)
@@ -127,12 +137,43 @@ struct MailFinderResultsView: View {
         .padding(.bottom, 12)
     }
 
+    @ViewBuilder
+    private var sourceTile: some View {
+        if let sourceLogo {
+            CandidateTile(name: "Email", logo: sourceLogo, size: 34)
+        } else if finder.hasMail {
+            MailSourceTile(size: 34, cornerRadius: 8, glyph: 17)
+        } else {
+            FileSourceTile(size: 34, cornerRadius: 8, glyph: 17)
+        }
+    }
+
     private var sourceTitle: some View {
-        let source = MailFinderPresentation.source(accounts: finder.scanAccounts.count, files: finder.filesRead,
-                                                   mail: finder.hasMail)
-        return Text("\(source.name) \(Text(source.detail).foregroundStyle(DS.Palette.inkMuted))")
-            .foregroundStyle(DS.Palette.ink)
-            .help(finder.scanAccounts.map(\.account.name).joined(separator: "\n"))
+        let source = MailFinderPresentation.sourceTitle(addresses: finder.scanAccounts.map(\.account.name),
+                                                        files: finder.filesRead, mail: finder.hasMail)
+        return Group {
+            if source.detail.isEmpty {
+                Text(source.name)
+            } else {
+                Text("\(source.name) \(Text(source.detail).foregroundStyle(DS.Palette.inkMuted))")
+            }
+        }
+        .foregroundStyle(DS.Palette.ink)
+        .truncationMode(.middle)
+        .help(finder.scanAccounts.map(\.account.name).joined(separator: "\n"))
+    }
+
+    /// "6:12", counting up each second; no estimate of what is left.
+    private var timeSoFar: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            Text(MailFinderPresentation.clock(finder.elapsed(at: context.date)))
+                .font(DSFonts.font(DSFonts.monoRegular, size: 13))
+                .monospacedDigit()
+                .foregroundStyle(DS.Palette.inkMuted)
+                .fixedSize()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Time so far")
     }
 
     @ViewBuilder
@@ -174,9 +215,9 @@ struct MailFinderResultsView: View {
                 MailFinderRow(
                     candidate: candidate, action: rowAction,
                     category: rowAction == .added ? existing.first.flatMap(category) : nil, now: now,
-                    isOpen: openID == candidate.id, existing: existing, logo: logo(candidate.merchant),
+                    isOpen: openID == "found:" + candidate.id, existing: existing, logo: logo(candidate.merchant),
                     unavailableReason: unavailableReason,
-                    onToggle: { toggle(candidate.id) },
+                    onToggle: { toggle("found:" + candidate.id) },
                     onAdd: { actions.add(candidate) },
                     onOpenExisting: actions.openExisting
                 )
@@ -311,185 +352,82 @@ struct MailFinderResultsView: View {
         }
     }
 
-    // MARK: Already in Obolo, not subscriptions
+    // MARK: Already added, not subscriptions
 
-    @ViewBuilder
-    private func secondaryCard(_ inLibrary: [MailFinderPresentation.LibraryMatch]) -> some View {
-        let notSubscriptions = MailFinderPresentation.notSubscriptionGroups(finder.dismissed)
-        let hasLibrary = !inLibrary.isEmpty
-        let hasDismissed = !finder.dismissed.isEmpty
-        if hasLibrary || hasDismissed {
+    /// A card under its mono label ("Already added · 9"), its first rows, then "Show N more".
+    private func labeledCard<Item: Identifiable, Row: View>(_ card: MailFinderPresentation.Card, items: [Item],
+                                                            @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        let expanded = expandedCards.contains(card)
+        let shown = Array(items.prefix(MailFinderPresentation.shownRows(card, total: items.count, expanded: expanded)))
+        let label = MailFinderPresentation.cardLabel(card, count: items.count) ?? ""
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(label)
+                .dsStyle(.label)
+                .font(DSFonts.font(DSFonts.monoMedium, size: 11))
+                .foregroundStyle(DS.Palette.inkMuted)
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+                .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
-                if hasLibrary {
-                    groupHeader(.inLibrary, title: "Already in Obolo", count: "\(inLibrary.count)", first: true)
-                    if openGroups.contains(.inLibrary) {
-                        ForEach(inLibrary) { match in
-                            FinderDivider().padding(.leading, 40)
-                            libraryRow(match)
-                        }
-                    }
+                ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { FinderDivider() }
+                    row(item)
                 }
-                if hasDismissed {
-                    groupHeader(.dismissed, title: "Not subscriptions", count: "\(finder.dismissed.count)", first: !hasLibrary)
-                    if openGroups.contains(.dismissed) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(notSubscriptions) { group in
-                                notSubscriptionGroup(group)
-                            }
-                        }
-                        .padding(.bottom, 6)
+                if let more = MailFinderPresentation.showMore(total: items.count, shown: shown.count) {
+                    FinderDivider()
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { _ = expandedCards.insert(card) }
+                    } label: {
+                        Text(more)
+                            .dsStyle(.label)
+                            .font(DSFonts.font(DSFonts.monoMedium, size: 11))
+                            .foregroundStyle(DS.Palette.inkMuted)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(FinderRowStyle())
+                    .focusEffectDisabled()
+                    .dsFocusRing(Rectangle())
+                    .accessibilityLabel("\(more), \(label)")
                 }
             }
             .dsPanel()
         }
     }
 
-    /// One reason under "Not subscriptions": its mono label and count, why, two rows, then
-    /// "Show N more".
-    private func notSubscriptionGroup(_ group: MailFinderPresentation.NotSubscriptionGroup) -> some View {
-        let isExpanded = expandedKinds.contains(group.kind)
-        let shown = isExpanded ? group.items : Array(group.items.prefix(MailFinderPresentation.notSubscriptionsShown))
+    private func alreadyAddedCard(_ matches: [MailFinderPresentation.LibraryMatch]) -> some View {
         let now = Date()
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("\(group.kind.title) · \(group.items.count)")
-                    .dsStyle(.labelSmall)
-                    .foregroundStyle(DS.Palette.inkMuted)
-                Text(group.kind.reason)
-                    .font(DSFonts.font(DSFonts.sansRegular, size: 12))
-                    .foregroundStyle(DS.Palette.inkDisabled)
-                    .lineLimit(1)
-            }
-            .padding(.leading, 40)
-            .padding(.trailing, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 6)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            ForEach(shown) { item in
-                NotSubscriptionRow(
-                    item: item, now: now, isOpen: openDismissedID == item.id,
-                    isAdded: dismissedAdded(item), logo: logo(item.merchant), unavailableReason: unavailableReason,
-                    onToggle: {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                            openDismissedID = openDismissedID == item.id ? nil : item.id
-                        }
-                    },
-                    onAddAnyway: { actions.addAnyway(item) }
-                )
-            }
-            if let toggle = isExpanded
-                ? (group.items.count > MailFinderPresentation.notSubscriptionsShown ? "Show less" : nil)
-                : MailFinderPresentation.showMore(total: group.items.count, shown: shown.count) {
-                Button(toggle) {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        if isExpanded {
-                            expandedKinds.remove(group.kind)
-                            // A row hidden again does not stay open out of sight.
-                            let visible = group.items.prefix(MailFinderPresentation.notSubscriptionsShown).map(\.id)
-                            if let open = openDismissedID, group.items.contains(where: { $0.id == open }),
-                               !visible.contains(open) {
-                                openDismissedID = nil
-                            }
-                        } else {
-                            expandedKinds.insert(group.kind)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .dsStyle(.labelSmall)
-                .foregroundStyle(DS.Palette.inkMuted)
-                .frame(height: 26)
-                .dsFocusRing(Capsule())
-                .padding(.leading, 74)
-                .padding(.top, 2)
-                .accessibilityLabel("\(toggle), \(group.kind.title)")
-            }
+        return labeledCard(.alreadyAdded, items: matches) { match in
+            AlreadyAddedRow(
+                match: match, category: match.matches.first.flatMap(category), now: now,
+                isOpen: openID == "library:" + match.id, logo: logo(match.candidate.merchant),
+                unavailableReason: unavailableReason,
+                onToggle: { toggle("library:" + match.id) },
+                onAddSeparate: { actions.add(match.candidate) },
+                onOpenExisting: actions.openExisting
+            )
         }
     }
 
-    /// A left-out merchant whose "Add anyway" stored a row that is still in the library.
-    private func dismissedAdded(_ item: DismissedMerchant) -> Bool {
-        guard let id = added[item.id] else { return false }
-        return library.contains { $0.id == id }
-    }
-
-    private func groupHeader(_ group: FoldedGroup, title: String, count: String, first: Bool) -> some View {
-        let isOpen = openGroups.contains(group)
-        return VStack(spacing: 0) {
-            if !first { FinderDivider() }
-            Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                    if isOpen { openGroups.remove(group) } else { openGroups.insert(group) }
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    FinderChevron(isOpen: isOpen)
-                    Text(title)
-                        .font(DSFonts.font(DSFonts.sansRegular, size: 14))
-                        .foregroundStyle(DS.Palette.inkMuted)
-                    Spacer()
-                    Text(count).dsStyle(.data).foregroundStyle(DS.Palette.inkMuted)
-                }
-                .padding(.leading, 14)
-                .padding(.trailing, 18)
-                .frame(height: 48)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(FinderRowStyle())
-            .focusEffectDisabled()
-            .accessibilityLabel(count.isEmpty ? title : "\(title), \(count)")
-            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+    private func notSubscriptionsCard(_ items: [DismissedMerchant]) -> some View {
+        let now = Date()
+        return labeledCard(.notSubscriptions, items: items) { item in
+            NotSubscriptionRow(
+                item: item, now: now, isOpen: openID == "not:" + item.id, stored: dismissedStored(item),
+                logo: logo(item.merchant), unavailableReason: unavailableReason,
+                onToggle: { toggle("not:" + item.id) },
+                onAdd: { actions.addAnyway(item) },
+                onOpenExisting: actions.openExisting
+            )
         }
     }
 
-    private func libraryRow(_ match: MailFinderPresentation.LibraryMatch) -> some View {
-        let title = MailFinderPresentation.title(match.candidate)
-        let price = MailFinderPresentation.price(match.candidate)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                CandidateTile(name: title.name, logo: logo(match.candidate.merchant), size: 28)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(title.name).foregroundStyle(DS.Palette.ink)
-                        if let product = title.product { Text(product).foregroundStyle(DS.Palette.inkMuted) }
-                    }
-                    .font(DSFonts.font(DSFonts.sansRegular, size: 14))
-                    .lineLimit(1)
-                    Text(match.matches.count == 1 ? "Matches \(match.matches[0].name)" : "\(match.matches.count) possible matches in your library")
-                        .dsStyle(.labelSmall)
-                        .foregroundStyle(DS.Palette.inkMuted)
-                        .lineLimit(1)
-                }
-                Spacer()
-                HStack(spacing: 4) {
-                    HStack(spacing: 0) {
-                        if price.flagged { Text("~").foregroundStyle(DS.Palette.warning) }
-                        Text(price.amount)
-                    }
-                    Text(price.suffix).font(DSFonts.font(DSFonts.monoRegular, size: 11)).foregroundStyle(DS.Palette.inkDisabled)
-                }
-                .dsStyle(.data)
-                .fixedSize()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(price.accessibility)
-            }
-            HStack(spacing: 8) {
-                Spacer()
-                OpenExistingButton(existing: match.matches, onOpen: actions.openExisting)
-                Button("Add as separate…") { actions.add(match.candidate) }
-                    .buttonStyle(DSSecondaryButtonStyle(height: 28))
-                    .dsFocusRing(Capsule())
-                    .accessibilityLabel("Add \(title.name) as a separate subscription")
-            }
-            .disabled(unavailableReason != nil)
-            .help(unavailableReason ?? "")
-            .accessibilityHint(unavailableReason ?? "")
-        }
-        .padding(.leading, 40)
-        .padding(.trailing, 18)
-        .padding(.vertical, 12)
-        .finderRowHover()
+    /// The row a not-subscription's Add stored, while it is still in the library.
+    private func dismissedStored(_ item: DismissedMerchant) -> Subscription? {
+        guard let id = added[item.id] else { return nil }
+        return library.first { $0.id == id }
     }
 }

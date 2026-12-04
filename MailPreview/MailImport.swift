@@ -27,10 +27,6 @@ final class MailImport {
     private(set) var addedThisVisit: Set<String> = []
     /// The Add whose sheet is open, if any.
     @ObservationIgnored private var pending: MailFinderPresentation.PendingAdd?
-    /// Where the open Add's row was found, for that sheet's FOUND IN. It travels beside the
-    /// prefill (which lives in OboloCore and knows nothing of mail) and is dropped as soon as
-    /// its sheet saves, closes or gives way to another.
-    private(set) var sheetFoundIn: MailFinderPresentation.SheetFoundIn?
     /// Logos fetched for suggestions before anything is added.
     let logos = MailFinderLogos()
     /// Rows "added" in a demo: kept here, never in the library.
@@ -163,7 +159,6 @@ final class MailImport {
         demoAdded = []
         kept.scanStarted()
         pending = nil
-        sheetFoundIn = nil
         logos.cancel()
     }
 
@@ -226,31 +221,22 @@ final class MailImport {
     /// Opens the New subscription sheet over Import with the ledger's prefill, as the
     /// suggestion is right now.
     func add(_ candidate: SubscriptionCandidate, model: any MailImportHost) {
-        open(id: candidate.id, prefill: MailFinderPresentation.prefill(candidate),
-             foundIn: MailFinderPresentation.foundIn(candidate, now: Date()), model: model)
+        open(id: candidate.id, prefill: MailFinderPresentation.prefill(candidate), model: model)
     }
 
     /// "Add anyway" on a merchant the scan left out: the same sheet, filled in with what its
     /// emails say.
     func addAnyway(_ item: DismissedMerchant, model: any MailImportHost) {
-        open(id: item.id, prefill: MailFinderPresentation.prefill(item),
-             foundIn: MailFinderPresentation.foundIn(item, now: Date()), model: model)
+        open(id: item.id, prefill: MailFinderPresentation.prefill(item), model: model)
     }
 
-    private func open(id: String, prefill: SubscriptionFormPrefill, foundIn: MailFinderPresentation.FoundIn?,
-                      model: any MailImportHost) {
+    private func open(id: String, prefill: SubscriptionFormPrefill, model: any MailImportHost) {
         // A demo opens the same sheet, so Add can be looked at as it really works; what the
         // sheet saves stays out of the library (`keepsDemoRow`).
         guard unavailableReason(model) == nil, !(finder.isDemo && model.isImportFormPresented) else { return }
         model.presentImportAdd(prefill: prefill)
         guard let sheet = model.activeImportSheetID else { return }
         pending = MailFinderPresentation.PendingAdd(candidateID: id, sheetID: sheet)
-        sheetFoundIn = foundIn.map { MailFinderPresentation.SheetFoundIn(sheetID: sheet, foundIn: $0) }
-    }
-
-    /// FOUND IN for the New subscription sheet `sheetID`: only the sheet an Add here opened.
-    func foundIn(forSheet sheetID: UUID) -> MailFinderPresentation.FoundIn? {
-        MailFinderPresentation.foundIn(sheetFoundIn, forSheet: sheetID)
     }
 
     /// In a demo, the sheet an Add here opened saves into the demo's own rows, never into
@@ -261,7 +247,6 @@ final class MailImport {
         added[pending.candidateID] = subscription.id
         addedThisVisit.insert(pending.candidateID)
         self.pending = nil
-        sheetFoundIn = nil
         return true
     }
 
@@ -270,7 +255,6 @@ final class MailImport {
         guard case .added(let candidateID, let id) = MailFinderPresentation.outcome(
             of: pending, savedBy: sheetID, saved: subscription.id) else { return }
         pending = nil
-        sheetFoundIn = nil
         added[candidateID] = id
         addedThisVisit.insert(candidateID)
         kept.save(finder: finder, added: added)
@@ -284,8 +268,6 @@ final class MailImport {
     /// The open sheet changed: a pending Add whose sheet closed without a save is dropped.
     func sheetChanged(to openSheet: UUID?) {
         if MailFinderPresentation.outcome(of: pending, openSheet: openSheet) == .cancelled { pending = nil }
-        let keptFoundIn = MailFinderPresentation.kept(sheetFoundIn, openSheet: openSheet)
-        if keptFoundIn != sheetFoundIn { sheetFoundIn = keptFoundIn }
     }
 
     /// The editor on a stored row: "Open existing…" and "Edit…".
@@ -419,7 +401,6 @@ final class MailImport {
         addedThisVisit = []
         demoAdded = []
         pending = nil
-        sheetFoundIn = nil
         logos.cancel()
     }
 
@@ -449,12 +430,28 @@ final class MailImport {
 
     // MARK: Logos
 
-    /// Every merchant website the scan has surfaced: suggestions on screen, then dismissed.
+    /// The source row's provider logo first, then every merchant website the scan has
+    /// surfaced: suggestions on screen, then dismissed.
     func logoRequests(_ model: any MailImportHost, done: Set<String> = []) -> MailFinderPresentation.LogoRequests {
         let library = library(model)
         let groups = MailFinderPresentation.groups(finder.candidates, library: library, addedHere: Set(added.values))
         return MailFinderPresentation.logoRequests(suggestions: groups.main + groups.inLibrary.map(\.candidate),
-                                                   dismissed: finder.dismissed, done: done)
+                                                   dismissed: finder.dismissed, done: done, source: sourceLogoDomain)
+    }
+
+    /// The providers of the accounts the results read, in order: the one saved with the
+    /// account, else the one its address's domain names in the known table.
+    var sourceProviders: [EmailProvider.ID?] {
+        finder.scanAccounts.map { entry in
+            let address = entry.account.name
+            let saved = setup.accounts.first { $0.id == SavedEmailAccount.id(for: address) }?.providerID
+            return MailFinderPresentation.sourceProvider(address: address, saved: saved)
+        }
+    }
+
+    /// The provider's own public domain whose logo the source row shows, or nil for the envelope.
+    var sourceLogoDomain: String? {
+        MailFinderPresentation.sourceLogoDomain(providers: sourceProviders, files: finder.filesRead, mail: finder.hasMail)
     }
 
     /// Asks for the logos not fetched, failed or in flight yet.

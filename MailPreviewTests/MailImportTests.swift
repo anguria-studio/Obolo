@@ -206,7 +206,6 @@ import Testing
         mailImport.add(candidate, model: host)
         let sheetID = host.activeImportSheetID
         #expect(sheetID != nil && host.presentedAddPrefills.count == 1)
-        #expect(mailImport.foundIn(forSheet: sheetID!) != nil)
 
         let sub = Subscription(name: "Loomwise", categoryID: Category.ID(), price: Decimal(string: "9.99")!,
                                currency: "EUR", cycle: .monthly, website: "loomwise.example")
@@ -214,7 +213,6 @@ import Testing
         mailImport.sheetSaved(sub, sheetID: sheetID!, model: host)
         #expect(mailImport.added[candidate.id] == sub.id)
         #expect(mailImport.addedThisVisit.contains(candidate.id))
-        #expect(mailImport.foundIn(forSheet: sheetID!) == nil)
 
         // Demo pre-added helper marks a row added without presenting a modal sheet.
         mailImport.finder.showDemo(MailFinder.DemoSnapshot(phase: .finished, candidates: [candidate]))

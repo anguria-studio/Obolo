@@ -240,68 +240,16 @@ struct PrefValue: View {
 
 // MARK: - Pills
 
-/// A pop-up drawn as the window's pill: 26pt, full radius, 1pt `lineStrong` border (on
-/// hover `inkMuted`), the value in mono 12 and a small chevron. The menu itself is the
-/// system's.
-struct PrefMenu<Items: View>: View {
-    let value: String
-    var accessibilityLabel: String?
-    @ViewBuilder let items: Items
-
-    @State private var isHovering = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    init(_ value: String, accessibilityLabel: String? = nil, @ViewBuilder items: () -> Items) {
-        self.value = value
-        self.accessibilityLabel = accessibilityLabel
-        self.items = items()
-    }
-
-    var body: some View {
-        Menu {
-            items
-        } label: {
-            HStack(spacing: 6) {
-                Text(value)
-                    .font(DSFonts.font(DSFonts.monoRegular, size: 12))
-                    .tracking(0.5)
-                    .foregroundStyle(isEnabled ? DS.Palette.ink : DS.Palette.inkDisabled)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(DS.Palette.inkMuted)
-            }
-            .padding(.leading, 12)
-            .padding(.trailing, 8)
-            .frame(height: 26)
-            .overlay(
-                Capsule().strokeBorder(
-                    !isEnabled ? DS.Palette.line : isHovering ? DS.Palette.inkMuted : DS.Palette.lineStrong,
-                    lineWidth: 1
-                )
-            )
-            .contentShape(Capsule())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: isHovering)
-        .dsFocusRing(Capsule())
-        .accessibilityLabel(accessibilityLabel ?? value)
-    }
-}
-
-/// A `PrefMenu` that picks one of a list of values.
+/// Settings' menu pill (`DSMenuPill`, small) that picks one of a list of values.
 struct PrefPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
     var accessibilityLabel: String?
 
     var body: some View {
-        PrefMenu(
+        DSMenuPill(
             options.first { $0.value == selection }?.title ?? "–",
+            size: .small,
             accessibilityLabel: accessibilityLabel
         ) {
             Picker(accessibilityLabel ?? "", selection: $selection) {

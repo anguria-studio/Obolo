@@ -2,7 +2,7 @@ import Foundation
 import OboloCore
 import Testing
 
-/// The redesigned results list and the Add sheet's FOUND IN, from synthetic candidates.
+/// The redesigned results list, from synthetic candidates.
 @Suite struct MailFinderResultsTests {
     typealias P = MailFinderPresentation
     typealias T = MailFinderPresentationTests
@@ -148,34 +148,36 @@ import Testing
         #expect(P.notSubscriptionKind(.ended) == .noCharges)
         #expect(P.notSubscriptionKind(.refunded) == .noCharges)
         #expect(P.NotSubscriptionKind.allCases.map(\.title) == ["Usage-based", "One-off", "No charges"])
-        #expect(P.NotSubscriptionKind.allCases.allSatisfy { !$0.reason.isEmpty })
     }
 
-    @Test func groupsAreInOrderNewestFirstAndSkipEmptyOnes() {
-        let groups = P.notSubscriptionGroups([
+    @Test func notSubscriptionsSortByReasonThenNewestFirst() {
+        let ordered = P.notSubscriptionsOrdered([
             Self.dismissed("Gamma", .noBillingEvidence, newest: T.date(2026, 6, 1)),
             Self.dismissed("Alpha", .usage, newest: T.date(2026, 9, 1)),
+            Self.dismissed("Zeta", .oneOff, newest: T.date(2026, 1, 1)),
             Self.dismissed("Beta", .usage, newest: T.date(2026, 11, 1)),
             Self.dismissed("Delta", .ended, newest: T.date(2026, 10, 1)),
             Self.dismissed("Epsilon", .refunded, newest: T.date(2026, 2, 1))
         ])
-        #expect(groups.map(\.kind) == [.usage, .noCharges])
-        #expect(groups[0].items.map(\.merchant.name) == ["Beta", "Alpha"])
-        #expect(groups[1].items.map(\.merchant.name) == ["Delta", "Gamma", "Epsilon"])
-        #expect(P.showMore(total: groups[1].items.count, shown: P.notSubscriptionsShown) == "Show 1 more")
-        #expect(P.notSubscriptionGroups([]).isEmpty)
+        #expect(ordered.map(\.merchant.name) == ["Beta", "Alpha", "Zeta", "Delta", "Gamma", "Epsilon"])
+        #expect(P.notSubscriptionsOrdered([]).isEmpty)
     }
 
-    @Test func dismissedRowsCountTheirEmails() {
+    @Test func dismissedRowsPutTheReasonWhereTheCategoryGoes() {
         let one = Self.dismissed("Alpha", .oneOff, newest: T.date(2026, 12, 1))
-        #expect(P.dismissedMeta(one, now: Self.now, locale: Self.locale) == "1 email · 1 Dec")
+        #expect(P.dismissedMeta(one, now: Self.now, locale: Self.locale)
+                == P.MetaLine(category: "One-off", info: "1 Dec", warning: nil))
         let many = Self.dismissed("Beta", .usage, newest: T.date(2026, 12, 2),
                                   evidence: [Self.mail(T.date(2026, 11, 1), id: "b2"), Self.mail(T.date(2025, 3, 1), id: "b3")])
-        #expect(P.dismissedMeta(many, now: Self.now, locale: Self.locale) == "3 emails · last 2 Dec")
+        #expect(P.dismissedMeta(many, now: Self.now, locale: Self.locale)
+                == P.MetaLine(category: "Usage-based", info: "3 emails", warning: nil))
         let ended = Self.dismissed("Gamma", .ended, newest: T.date(2025, 4, 9))
-        #expect(P.dismissedMeta(ended, now: Self.now, locale: Self.locale) == "Ended · 1 email · 9 Apr 2025")
+        #expect(P.dismissedMeta(ended, now: Self.now, locale: Self.locale)
+                == P.MetaLine(category: "No charges", info: "Ended · 1 email", warning: nil))
         let refunded = Self.dismissed("Delta", .refunded, newest: T.date(2026, 12, 1))
-        #expect(P.dismissedMeta(refunded, now: Self.now, locale: Self.locale) == "Refunded · 1 email · 1 Dec")
+        #expect(P.dismissedMeta(refunded, now: Self.now, locale: Self.locale).info == "Refunded · 1 email")
+        let notice = Self.dismissed("Eta", .noBillingEvidence, newest: T.date(2026, 12, 1))
+        #expect(P.dismissedMeta(notice, now: Self.now, locale: Self.locale).category == "No charges")
     }
 
     @Test func addAnywayFillsInWhatTheEmailsSay() {
@@ -201,79 +203,15 @@ import Testing
         #expect(P.warning(P.prefill(noPrice)) == "No price found")
     }
 
-    // MARK: Found in
-
-    @Test func foundInNamesTheNewestEmailAndHowManyWereFound() throws {
-        let evidence = [
-            Self.mail(T.date(2026, 7, 20), id: "<renewal@mail.example>", subject: "Your policy renewal notice"),
-            Self.mail(T.date(2026, 3, 2), id: "local-1-2-3", subject: "Your documents are ready"),
-            Self.mail(T.date(2025, 7, 20), id: "old@mail.example", subject: "Welcome")
-        ]
-        let candidate = Self.candidate("a", confidence: .review, evidence: evidence)
-        let found = try #require(P.foundIn(candidate, now: Self.now, locale: Self.locale))
-        #expect(found.subject == "Your policy renewal notice")
-        #expect(found.source == "20 Jul 2026 · Email · 1 of 3 found")
-        #expect(found.check == "Check the price")
-        #expect(found.link == nil)
-        #expect(found.summary == "From email · 20 Jul")
-    }
-
-    @Test func foundInForOneEmailWithoutAMessageIDOrAnythingToCheck() throws {
-        let candidate = Self.candidate("a", evidence: [Self.mail(T.date(2026, 1, 7), id: "local-9-9-9", subject: "")])
-        let found = try #require(P.foundIn(candidate, now: Self.now, locale: Self.locale))
-        #expect(found.subject == "(no subject)")
-        #expect(found.source == "7 Jan 2026 · Email · 1 email")
-        #expect(found.check == nil)
-        #expect(found.link == nil)
-        #expect(P.foundIn(Self.candidate("b", evidence: []), now: Self.now, locale: Self.locale) == nil)
-    }
-
-    @Test func foundInJoinsWhatToCheck() throws {
-        let evidence = [Self.mail(T.date(2025, 7, 20), id: "a@mail.example")]
-        let found = try #require(P.foundIn(evidence, check: ["Check the price", "The date is a guess"], now: Self.now, locale: Self.locale))
-        #expect(found.check == "Check the price · The date is a guess")
-        #expect(found.summary == "From email · 20 Jul 2025")
-    }
-
-    @Test func theDrawerSummaryPutsTheSourceInFront() throws {
-        // No FOUND IN: the sheet's own summary, whatever it is.
-        #expect(P.drawerSummary("Active · Remind 1 week", status: .active, reminder: "Remind 1 week", foundIn: nil)
-            == "Active · Remind 1 week")
-        #expect(P.drawerSummary("Cancelled", status: .cancelled, reminder: nil, foundIn: nil) == "Cancelled")
-        let found = try #require(P.foundIn([Self.mail(T.date(2026, 7, 20), id: "a@mail.example")], check: [],
-                                           now: Self.now, locale: Self.locale))
-        // The default status is left out; any other stays.
-        #expect(P.drawerSummary("Active · Remind 1 week", status: .active, reminder: "Remind 1 week", foundIn: found)
-            == "From email · 20 Jul · Remind 1 week")
-        #expect(P.drawerSummary("Trial · Remind 1 week", status: .trial, reminder: "Remind 1 week", foundIn: found)
-            == "From email · 20 Jul · Trial · Remind 1 week")
-        #expect(P.drawerSummary("Cancelled", status: .cancelled, reminder: nil, foundIn: found)
-            == "From email · 20 Jul · Cancelled")
-    }
-
     @Test func theFooterSaysHowManyMessagesWereNotRead() {
-        #expect(P.footer(.init(state: .scanning, skipped: 2)) == "Keeps reading if you leave · 2 not read")
+        #expect(P.footer(.init(state: .scanning, skipped: 2)) == "Keeps reading until you quit Obolo · 2 not read")
         #expect(P.footer(.init(state: .scanning, skipped: 1, skippedAccounts: 1))
-            == "Keeps reading if you leave · 1 not read · 1 account skipped")
+            == "Keeps reading until you quit Obolo · 1 not read · 1 account skipped")
+        // No "matched" count: only what could not be read follows.
         #expect(P.footer(.init(state: .finished, checked: 141, inferred: 23, skipped: 3, elapsed: 742, skippedAccounts: 2))
-            == "141 messages read on this Mac in 12 min · 23 matched · 3 not read · 2 accounts skipped")
-        #expect(P.footer(.init(state: .incomplete, skipped: 4)) == "No messages read · 4 not read")
+            == "141 emails read in 12 min · 3 not read · 2 accounts skipped")
+        #expect(P.footer(.init(state: .incomplete, skipped: 4)) == "No emails read · 4 not read")
         // None skipped: nothing added.
-        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742)) == "141 messages read on this Mac in 12 min")
-    }
-
-    @Test func foundInBelongsToTheSheetImportOpened() throws {
-        let sheet = UUID()
-        let found = try #require(P.foundIn([Self.mail(T.date(2026, 7, 20), id: "a@mail.example")], check: [],
-                                           now: Self.now, locale: Self.locale))
-        let kept = P.SheetFoundIn(sheetID: sheet, foundIn: found)
-        // Only that sheet shows it: a manual Add or an edit opens another sheet.
-        #expect(P.foundIn(kept, forSheet: sheet) == found)
-        #expect(P.foundIn(kept, forSheet: UUID()) == nil)
-        #expect(P.foundIn(nil, forSheet: sheet) == nil)
-        // Cleared once the sheet closes or another takes its place.
-        #expect(P.kept(kept, openSheet: sheet) == kept)
-        #expect(P.kept(kept, openSheet: nil) == nil)
-        #expect(P.kept(kept, openSheet: UUID()) == nil)
+        #expect(P.footer(.init(state: .finished, checked: 141, elapsed: 742)) == "141 emails read in 12 min")
     }
 }

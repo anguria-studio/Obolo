@@ -31,9 +31,14 @@ enum MailFinderDemo {
         }
     }
 
-    /// Library rows the demo matches against, in place of the real library.
+    /// Library rows the demo matches against, in place of the real library: the suggestions
+    /// that match them make the "Already added" card, more than it shows at first.
     static let library: [Subscription] = [
-        Subscription(name: "Orbitly VPN", categoryID: UUID(), price: money(69), currency: "EUR", cycle: .yearly, website: "orbitly.example")
+        Subscription(name: "Orbitly VPN", categoryID: UUID(), price: money(69), currency: "EUR", cycle: .yearly, website: "orbitly.example"),
+        Subscription(name: "Streamly", categoryID: UUID(), price: money(13.99), currency: "EUR", cycle: .monthly, website: "streamly.example"),
+        Subscription(name: "Cloudnest", categoryID: UUID(), price: money(2.99), currency: "EUR", cycle: .monthly, website: "cloudnest.example"),
+        Subscription(name: "Pulse Gym", categoryID: UUID(), price: money(14.99), currency: "EUR", cycle: .monthly, website: "pulsegym.example"),
+        Subscription(name: "Inkwell Notes", categoryID: UUID(), price: money(39.99), currency: "EUR", cycle: .yearly, website: "inkwell.example")
     ]
 
     /// The invented accounts a demo scan reads.
@@ -131,7 +136,8 @@ enum MailFinderDemo {
         simulation = Task { @MainActor in
             var total = 0
             var checked = 0
-            var snapshot = MailFinder.DemoSnapshot(phase: .scanning, accounts: accounts, detail: "Listing…", clockRuns: true)
+            // One account, so the source row shows its address.
+            var snapshot = MailFinder.DemoSnapshot(phase: .scanning, accounts: [accounts[0]], detail: "Listing…", clockRuns: true)
             @MainActor func show() {
                 snapshot.elapsed = Date().timeIntervalSince(started)
                 finder.showDemo(snapshot)
@@ -161,6 +167,7 @@ enum MailFinderDemo {
             }
             var done = finished(candidates: all, elapsed: Date().timeIntervalSince(started))
             done.skipReasons = ["The message is no longer available": 2, "A PDF couldn’t be read": 1]
+            done.accounts = [accounts[0]]
             finder.showDemo(done)
         }
     }
@@ -337,6 +344,7 @@ enum MailFinderDemo {
                                   subject: "Your energy bill is ready")
             )
         ]
+        all += alreadyInLibrary()
         // Paying since: Tidewave is still billed on the day it started; Glowpath's billing
         // day moved after its first payment.
         for index in all.indices {
@@ -351,6 +359,41 @@ enum MailFinderDemo {
             }
         }
         return all
+    }
+
+    /// Suggestions matching the demo library's rows (besides Orbitly VPN): the "Already added" card.
+    private static func alreadyInLibrary() -> [SubscriptionCandidate] {
+        let streamly = merchant("Streamly", "streamly.example")
+        let cloudnest = merchant("Cloudnest", "cloudnest.example")
+        let pulse = merchant("Pulse Gym", "pulsegym.example")
+        let inkwell = merchant("Inkwell Notes", "inkwell.example")
+        return [
+            SubscriptionCandidate(
+                id: "streamly", merchant: streamly, status: .active, confidence: .confirmed,
+                price: money(13.99), currency: "EUR", cycle: .monthly, lastCharge: day(-25), nextCharge: day(5),
+                basis: "24 monthly payments, the last 25 days ago.",
+                evidence: monthly(streamly, from: -25, count: 24, amount: { _ in 13.99 }, subject: "Your Streamly payment")
+            ),
+            SubscriptionCandidate(
+                id: "cloudnest", merchant: cloudnest, status: .active, confidence: .confirmed,
+                price: money(2.99), currency: "EUR", cycle: .monthly, lastCharge: day(-19), nextCharge: day(11),
+                basis: "20 monthly receipts, the last 19 days ago.",
+                evidence: monthly(cloudnest, from: -19, count: 20, amount: { _ in 2.99 }, subject: "Your Cloudnest receipt")
+            ),
+            SubscriptionCandidate(
+                id: "pulse", merchant: pulse, status: .active, confidence: .confirmed,
+                price: money(14.99), currency: "EUR", cycle: .monthly, lastCharge: day(-29), nextCharge: day(1),
+                basis: "11 monthly payments, the last 29 days ago.",
+                evidence: monthly(pulse, from: -29, count: 11, amount: { _ in 14.99 }, subject: "Your Pulse Gym membership payment")
+            ),
+            SubscriptionCandidate(
+                id: "inkwell", merchant: inkwell, status: .active, confidence: .confirmed,
+                price: money(44.99), currency: "EUR", cycle: .yearly, lastCharge: day(-60), nextCharge: day(305),
+                basis: "2 yearly payments, the last 60 days ago.",
+                evidence: [mail(inkwell, -60, .charge, "Inkwell Notes · annual renewal", amount: 44.99, cycle: .yearly),
+                           mail(inkwell, -425, .charge, "Inkwell Notes · annual renewal", amount: 39.99, cycle: .yearly)]
+            )
+        ]
     }
 
     static func dismissed() -> [DismissedMerchant] {

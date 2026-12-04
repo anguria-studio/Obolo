@@ -141,12 +141,12 @@ import Testing
         let finished = P.Progress(state: .finished, checked: 141, elapsed: 742)
         let read = T.date(2026, 12, 2, hour: 9)
         #expect(P.footer(finished, storedEnd: read, now: T.now, locale: T.locale, timeZone: gmt)
-                == "141 messages read on this Mac in 12 min · read 2 Dec")
+                == "141 emails read in 12 min · read 2 Dec")
         #expect(P.footer(finished, storedEnd: T.date(2025, 11, 30), now: T.now, locale: T.locale, timeZone: gmt)
-                == "141 messages read on this Mac in 12 min · read 30 Nov 2025")
+                == "141 emails read in 12 min · read 30 Nov 2025")
         // Results of a scan run since launch say nothing more.
         #expect(P.footer(finished, storedEnd: nil, now: T.now, locale: T.locale, timeZone: gmt)
-                == "141 messages read on this Mac in 12 min")
+                == "141 emails read in 12 min")
         // The day is the Mac's own: 23:30 GMT on 1 Dec is 2 Dec in Rome.
         let rome = try #require(TimeZone(identifier: "Europe/Rome"))
         let lateEvening = T.date(2026, 12, 1, hour: 23).addingTimeInterval(30 * 60)
