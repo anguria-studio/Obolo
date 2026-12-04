@@ -130,12 +130,12 @@ import Testing
 
     @Test func gmailLinkFindsTheMessageByItsMessageID() throws {
         let plain = try #require(P.gmailMessageURL(account: "you@gmail.com", messageID: "abc123@mail.example"))
-        #expect(plain.absoluteString == "https://mail.google.com/mail/u/you@gmail.com/#search/rfc822msgid%3Aabc123%40mail.example")
+        #expect(plain.absoluteString == "https://mail.google.com/mail/?authuser=you@gmail.com#search/rfc822msgid%3Aabc123%40mail.example")
         let odd = try #require(P.gmailMessageURL(account: "you@gmail.com", messageID: "<a+b/c=d%e@mail.example>"))
-        #expect(odd.absoluteString == "https://mail.google.com/mail/u/you@gmail.com/#search/rfc822msgid%3Aa%2Bb%2Fc%3Dd%25e%40mail.example")
-        // The address is one path component.
-        let tagged = try #require(P.gmailMessageURL(account: "pat/x@example.com", messageID: "<id@mail.example>"))
-        #expect(tagged.absoluteString == "https://mail.google.com/mail/u/pat%2Fx@example.com/#search/rfc822msgid%3Aid%40mail.example")
+        #expect(odd.absoluteString == "https://mail.google.com/mail/?authuser=you@gmail.com#search/rfc822msgid%3Aa%2Bb%2Fc%3Dd%25e%40mail.example")
+        // Reserved query characters (including `+` for plus-addressing) stay inside the authuser value.
+        let tagged = try #require(P.gmailMessageURL(account: "pat/x+tag@example.com", messageID: "<id@mail.example>"))
+        #expect(tagged.absoluteString == "https://mail.google.com/mail/?authuser=pat%2Fx%2Btag@example.com#search/rfc822msgid%3Aid%40mail.example")
         #expect(tagged.host() == "mail.google.com")
         #expect(P.gmailMessageURL(account: "you@gmail.com", messageID: "<>") == nil)
     }
@@ -161,7 +161,7 @@ import Testing
                                       saved: [Self.saved("pat@example.com", nil, host: "imap.gmail.com")]) == "pat@example.com")
         let line = try #require(P.mailLines([Self.mail(T.date(2026, 11, 1), id: "<abc@mail.example>")], now: T.now,
                                             locale: T.locale, gmailAccount: "you@gmail.com").first)
-        #expect(line.link == .gmail(try #require(URL(string: "https://mail.google.com/mail/u/you@gmail.com/#search/rfc822msgid%3Aabc%40mail.example"))))
+        #expect(line.link == .gmail(try #require(URL(string: "https://mail.google.com/mail/?authuser=you@gmail.com#search/rfc822msgid%3Aabc%40mail.example"))))
         #expect(line.linkTitle == "View")
     }
 

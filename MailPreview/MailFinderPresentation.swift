@@ -368,18 +368,20 @@ enum MailFinderPresentation {
     }
 
     /// The message in Gmail's web app, in `account`, found by its Message-ID:
-    /// "https://mail.google.com/mail/u/you@gmail.com/#search/rfc822msgid%3Aabc%40mail.example".
-    /// Angle brackets are stripped; everything but unreserved characters is percent-encoded.
+    /// "https://mail.google.com/mail/?authuser=you@gmail.com#search/rfc822msgid%3Aabc%40mail.example".
+    /// Uses `?authuser=` rather than `/mail/u/<email>/` (which expects a numeric session slot
+    /// and can return Temporary Error 404). Angle brackets are stripped; everything but
+    /// unreserved characters is percent-encoded in the search term.
     static func gmailMessageURL(account: String, messageID: String) -> URL? {
         var id = messageID.trimmingCharacters(in: .whitespacesAndNewlines)
         if id.hasPrefix("<") { id.removeFirst() }
         if id.hasSuffix(">") { id.removeLast() }
-        var pathAllowed = CharacterSet.urlPathAllowed
-        pathAllowed.remove(charactersIn: "/?#%")
+        var queryValueAllowed = CharacterSet.urlQueryAllowed
+        queryValueAllowed.remove(charactersIn: "/?#%&+=")
         let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        guard !id.isEmpty, let user = account.addingPercentEncoding(withAllowedCharacters: pathAllowed),
+        guard !id.isEmpty, let user = account.addingPercentEncoding(withAllowedCharacters: queryValueAllowed),
               let search = id.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
-        return URL(string: "https://mail.google.com/mail/u/\(user)/#search/rfc822msgid%3A\(search)")
+        return URL(string: "https://mail.google.com/mail/?authuser=\(user)#search/rfc822msgid%3A\(search)")
     }
 
     /// The popover of what Obolo kept of an email.

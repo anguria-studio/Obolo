@@ -168,40 +168,75 @@ extension SubscriptionLedger {
         }
         // A fixed fee among irregular extra payments: the equal amounts carry the series.
         // When a plan upgrades mid-cycle and shifts the billing day (e.g. 0.99 € on the 8th,
-        // a prorated 2.26 € charge on the 17th, then 2.99 € on the 17th), each tier forms its
-        // own equal-amount class; stitch strictly sequential same-cycle, same-currency tiers
-        // back into one series so the prior price survives as a price change.
-        let byAmount = Dictionary(grouping: occurrences.filter { $0.amount != nil }) { "\($0.currency ?? ""):\($0.amount!)" }
-        let fitted: [(currency: String, series: Series)] = byAmount.values.compactMap { members in
-            guard members.count >= 2, let fit = bestFit(members.map(\.date)) else { return nil }
-            if members.count == 2, (fit.cycle.months ?? 0) >= 12, !similar(members[0], members[1]) { return nil }
-            return (members[0].currency ?? "", Series(cycle: fit.cycle, members: members, gaps: fit.gaps, partial: false))
+        // a prorated 2.26 € charge on the 17th, then 2.99 € on the 17th), each tier sits in its
+        // own equal-amount bucket. Walk backward from the latest prior occurrence in each
+        // same-currency bucket that stopped before the current tier began, extracting its
+        // trailing contiguous `cycle`-spaced run so older pre-gap or unrelated same-price
+        // payments (e.g. a 2023–2025 plan on the 19th) never block stitching the recent tier.
+        func trailingRun(in members: [Occurrence], cycle: BillingCycle) -> (members: [Occurrence], gaps: Int)? {
+            guard members.count >= 2 else { return nil }
+            var chain = [members.count - 1], gaps = 0, singles = 0
+            while let current = chain.last {
+                func previous(_ steps: Int) -> Int? {
+                    let expected = advance(members[current].date, cycle, by: -steps)
+                    return (0..<current)
+                        .map { ($0, abs(days(from: expected, to: members[$0].date))) }
+                        .filter { $0.1 <= tolerance(cycle) }
+                        .min { $0.1 < $1.1 }?.0
+                }
+                if let one = previous(1) {
+                    singles += 1
+                    chain.append(one)
+                } else if gaps < 1, let two = previous(2) {
+                    gaps += 1
+                    chain.append(two)
+                } else {
+                    break
+                }
+            }
+            guard chain.count >= 2, singles >= 1 else { return nil }
+            let run = chain.reversed().map { members[$0] }
+            if run.count == 2, (cycle.months ?? 0) >= 12, !similar(run[0], run[1]) { return nil }
+            return (run, gaps)
         }
-        let primaries = fitted.filter { $0.series.members.count >= 3 }
+        let byAmount = Dictionary(grouping: occurrences.filter { $0.amount != nil }) { "\($0.currency ?? ""):\($0.amount!)" }
+        let primaries: [(key: String, currency: String, series: Series)] = byAmount.compactMap { key, members in
+            guard members.count >= 3, let fit = bestFit(members.map(\.date)) else { return nil }
+            return (key, members[0].currency ?? "", Series(cycle: fit.cycle, members: members, gaps: fit.gaps, partial: false))
+        }
         let stitched: [Series] = primaries.map { primary in
             var tiers = [primary.series]
+            var usedKeys: Set<String> = [primary.key]
             var earliest = primary.series.members.first!.date
-            let maxHandoff = 2 * nominalDays(primary.series.cycle) + tolerance(primary.series.cycle)
+            let cycle = primary.series.cycle
+            let maxHandoff = 2 * nominalDays(cycle) + tolerance(cycle)
             while tiers.count < 3 {
-                let candidates = fitted.filter { item in
-                    guard item.currency == primary.currency,
-                          item.series.cycle == primary.series.cycle,
-                          let end = item.series.members.last?.date,
-                          end < earliest else { return false }
+                let candidates: [(key: String, series: Series)] = byAmount.compactMap { key, members in
+                    guard !usedKeys.contains(key),
+                          (members.first?.currency ?? "") == primary.currency else { return nil }
+                    let prior = members.filter { $0.date < earliest }
+                    guard let end = prior.last?.date else { return nil }
                     let gap = days(from: end, to: earliest)
-                    guard gap > 0, gap <= maxHandoff else { return false }
-                    // At most two stray charges (e.g. a mid-cycle proration) may sit in the handoff gap.
-                    let between = occurrences.filter { $0.date > end && $0.date < earliest && $0.amount != nil }.count
-                    return between <= 2
+                    guard gap > 0, gap <= maxHandoff else { return nil }
+                    // A concurrent subscription at the old price continues after `earliest`; never stitch it.
+                    let after = members.filter { $0.date >= earliest }
+                    let continues = after.count > 1 || after.contains { item in
+                        (1...2).contains { abs(days(from: advance(end, cycle, by: $0), to: item.date)) <= tolerance(cycle) }
+                    }
+                    guard !continues, let run = trailingRun(in: prior, cycle: cycle) else { return nil }
+                    return (key, Series(cycle: cycle, members: run.members, gaps: run.gaps, partial: false))
                 }
-                guard let prev = candidates.max(by: { $0.series.members.last!.date < $1.series.members.last!.date }) else { break }
+                guard let prev = candidates.max(by: {
+                    ($0.series.members.last!.date, $0.series.members.count) < ($1.series.members.last!.date, $1.series.members.count)
+                }) else { break }
                 tiers.insert(prev.series, at: 0)
+                usedKeys.insert(prev.key)
                 earliest = prev.series.members.first!.date
             }
             guard tiers.count > 1 else { return primary.series }
             let combined = tiers.flatMap(\.members).sorted { $0.date < $1.date }
             let totalGaps = tiers.reduce(0) { $0 + $1.gaps }
-            return Series(cycle: primary.series.cycle, members: combined, gaps: totalGaps, partial: false)
+            return Series(cycle: cycle, members: combined, gaps: totalGaps, partial: false)
         }
         if let series = stitched.max(by: { ($0.members.count, $0.members.last!.date) < ($1.members.count, $1.members.last!.date) }) {
             return series

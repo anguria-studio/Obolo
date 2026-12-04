@@ -1731,6 +1731,42 @@ struct LedgerPrefillTests {
         #expect(ledger.summary(id: saved.id)?.nextPayment == Fixture.day("2026-12-17"))
     }
 
+    // Real-world Apple account with older pre-gap 0.99 € history (2024–Feb 2025 on the 19th)
+    // plus unrelated App Store purchases in the handoff window: trailing-run tier stitching
+    // still recovers the recent 0.99 € tier (Jul–Aug 2026 on the 8th) before the 2.99 € upgrade.
+    @Test func midCycleUpgradeStitchesAcrossOlderPreGapSamePriceHistory() throws {
+        let sender = "Apple <no_reply@email.apple.com>"
+        var evidence = Fixture.series("ancient", from: "2024-11-19", count: 4, sender: sender, name: "iCloud+",
+                                      product: "50 GB", amount: "0.99")
+        evidence += Fixture.series("old", from: "2026-07-08", count: 2, sender: sender, name: "iCloud+",
+                                   product: "50 GB", amount: "0.99")
+        evidence.append(Fixture.mail("prorate", "2026-08-17", from: sender, name: "iCloud+",
+                                     product: "200 GB", amount: "2.26"))
+        // Unrelated App Store purchases during the handoff window must not block tier stitching.
+        evidence.append(Fixture.mail("app1", "2026-08-20", from: sender, name: "Apple", amount: "4.99"))
+        evidence.append(Fixture.mail("app2", "2026-08-29", from: sender, name: "Apple", amount: "1.99"))
+        evidence.append(Fixture.mail("app3", "2026-09-05", from: sender, name: "Apple", amount: "9.99"))
+        evidence += Fixture.series("new", from: "2026-09-17", count: 3, sender: sender, name: "iCloud+",
+                                   product: "200 GB", amount: "2.99")
+        let candidate = try #require(build(evidence).candidates.first)
+        #expect(!candidate.priceVaries)
+        #expect(candidate.price == Decimal(string: "2.99"))
+        #expect(candidate.priceTimeline.count == 2)
+        let prefill = candidate.prefill
+        #expect(prefill.priceTimeline.count == 2)
+        #expect(prefill.priceTimeline[0].price == Decimal(string: "0.99"))
+        #expect(prefill.priceTimeline[0].effectiveFrom == day("2026-07-08"))
+        #expect(prefill.priceTimeline[1].price == Decimal(string: "2.99"))
+        #expect(prefill.priceTimeline[1].effectiveFrom == day("2026-09-17"))
+        #expect(prefill.anchorDate == day("2026-07-08"))
+        let template = Subscription(name: "", categoryID: Category.unknown.id, price: 0, currency: "EUR", cycle: .monthly)
+        let draft = SubscriptionDraft(template, isNew: true, prefill: prefill, calendar: Fixture.calendar)
+        let saved = try #require(draft.subscription())
+        let ledger = Ledger(document: StoreDocument(subscriptions: [saved]),
+                            today: Fixture.day("2026-12-04"), calendar: Fixture.calendar)
+        #expect(ledger.summary(id: saved.id)?.nextPayment == Fixture.day("2026-12-17"))
+    }
+
     @Test func varyingUtilityHasNoAnchor() throws {
         let candidate = try #require(build(LedgerSecondMailboxShapes.utility("")).candidates.first)
         #expect(candidate.priceVaries && candidate.prefill.anchorDate == nil)
