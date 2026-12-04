@@ -161,6 +161,8 @@ public struct SubscriptionDraft: Equatable, Sendable {
         notes = subscription.notes
         if let name = prefill?.name { self.name = name }
         if let website = prefill?.website { websiteText = website }
+        if let categoryID = prefill?.categoryID { self.categoryID = categoryID }
+        if let manageURLText = prefill?.manageURLText { self.manageURLText = manageURLText }
         if prefilledRates.isEmpty {
             if let price = prefill?.price {
                 priceText = Self.format(price, currency: prefill?.currency ?? currency)

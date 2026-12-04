@@ -36,8 +36,8 @@ struct MailFinderResultsView: View {
     var sourceLogo: (logo: NSImage, dark: NSImage?)? = nil
     /// The day the results on screen were read, when they were read back from disk.
     var storedEnd: Date? = nil
-    /// The Gmail account VIEW ↗ opens emails in; nil: VIEW ↗ shows what Obolo kept.
-    var gmailAccount: String? = nil
+    /// The Gmail account VIEW ↗ opens each email in; with none, VIEW ↗ shows what Obolo kept.
+    var gmailLinks: MailFinderPresentation.GmailLinks = .none
     /// A stored row's category.
     var category: (Subscription) -> OboloCore.Category? = { _ in nil }
     let actions: MailFinderActions
@@ -117,7 +117,7 @@ struct MailFinderResultsView: View {
             }
             .scrollIndicators(.automatic)
         }
-        .environment(\.finderGmailAccount, gmailAccount)
+        .environment(\.finderGmailLinks, gmailLinks)
     }
 
     // MARK: Header

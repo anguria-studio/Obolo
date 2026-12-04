@@ -146,7 +146,7 @@ import Testing
         #expect(!P.hasMessageID("local-1-2-3"))
         #expect(!P.hasMessageID(""))
         let line = P.mailLines([Self.mail(T.date(2026, 11, 1), id: "nomsgid-0f3a")], now: T.now, locale: T.locale,
-                               gmailAccount: "you@gmail.com")
+                               gmailLinks: .init(fallback: "you@gmail.com"))
         #expect(line.first?.link == nil)
     }
 
@@ -160,7 +160,7 @@ import Testing
         #expect(P.certainGmailAccount(addresses: ["pat@example.com"],
                                       saved: [Self.saved("pat@example.com", nil, host: "imap.gmail.com")]) == "pat@example.com")
         let line = try #require(P.mailLines([Self.mail(T.date(2026, 11, 1), id: "<abc@mail.example>")], now: T.now,
-                                            locale: T.locale, gmailAccount: "you@gmail.com").first)
+                                            locale: T.locale, gmailLinks: .init(fallback: "you@gmail.com")).first)
         #expect(line.link == .gmail(try #require(URL(string: "https://mail.google.com/mail/?authuser=you@gmail.com#search/rfc822msgid%3Aabc%40mail.example"))))
         #expect(line.linkTitle == "View")
     }
@@ -174,10 +174,87 @@ import Testing
         #expect(P.certainGmailAccount(addresses: [EmailSetupPresentation.forgottenAccount], saved: [gmail]) == nil)
         #expect(P.certainGmailAccount(addresses: [], saved: [gmail]) == nil)
         let line = try #require(P.mailLines([Self.mail(T.date(2026, 11, 1), id: "abc@mail.example")], now: T.now,
-                                            locale: T.locale, gmailAccount: nil).first)
+                                            locale: T.locale, gmailLinks: .none).first)
         #expect(line.link == .kept)
         #expect(line.linkTitle == "View")
         #expect(line.sourceURL == nil)
+    }
+
+    // MARK: Each email in its own account
+
+    static func links(_ addresses: [String], _ saved: [SavedEmailAccount], _ records: [String: Int]) -> P.GmailLinks {
+        P.gmailLinks(addresses: addresses, messageAccounts: records, saved: saved)
+    }
+
+    static func link(_ id: String, _ links: P.GmailLinks) throws -> P.SourceLink? {
+        try #require(P.mailLines([Self.mail(T.date(2026, 11, 1), id: id)], now: T.now, locale: T.locale,
+                                 gmailLinks: links).first).link
+    }
+
+    @Test func twoGmailAccountsOpenEachEmailInItsOwn() throws {
+        let links = Self.links(["you@gmail.com", "work@example.com"],
+                               [Self.saved("you@gmail.com", .gmail), Self.saved("work@example.com", .googleWorkspace)],
+                               ["a@mail.example": 0, "b@mail.example": 1])
+        #expect(P.gmailAccount(for: "a@mail.example", in: links) == "you@gmail.com")
+        #expect(P.gmailAccount(for: "b@mail.example", in: links) == "work@example.com")
+        #expect(try Self.link("a@mail.example", links)
+                == .gmail(try #require(P.gmailMessageURL(account: "you@gmail.com", messageID: "a@mail.example"))))
+        #expect(try Self.link("b@mail.example", links)
+                == .gmail(try #require(P.gmailMessageURL(account: "work@example.com", messageID: "b@mail.example"))))
+    }
+
+    @Test func gmailAndICloudOpenOnlyTheGmailEmailsInGmail() throws {
+        let links = Self.links(["you@gmail.com", "me@icloud.com"],
+                               [Self.saved("you@gmail.com", .gmail), Self.saved("me@icloud.com", .icloud)],
+                               ["a@mail.example": 0, "b@mail.example": 1])
+        #expect(try Self.link("a@mail.example", links)
+                == .gmail(try #require(P.gmailMessageURL(account: "you@gmail.com", messageID: "a@mail.example"))))
+        #expect(try Self.link("b@mail.example", links) == .kept)
+        // A recorded account that is not Gmail is never overridden, even with one Gmail account read.
+        let alone = Self.links(["you@gmail.com"], [], ["b@mail.example": 3])
+        #expect(alone.fallback == "you@gmail.com")
+        #expect(try Self.link("b@mail.example", alone) == .kept)
+    }
+
+    @Test func googleWorkspaceOnItsOwnDomainOpensInGmail() throws {
+        let bySaved = Self.links(["me@icloud.com", "work@example.com"], [Self.saved("work@example.com", .googleWorkspace)],
+                                 ["w@mail.example": 1])
+        #expect(P.gmailAccount(for: "w@mail.example", in: bySaved) == "work@example.com")
+        let byHost = Self.links(["me@icloud.com", "work@example.com"],
+                                [Self.saved("work@example.com", nil, host: "IMAP.gmail.com")], ["w@mail.example": 1])
+        #expect(P.gmailAccount(for: "w@mail.example", in: byHost) == "work@example.com")
+        // The same domain on another server stays in the popover.
+        let other = Self.links(["work@example.com"], [Self.saved("work@example.com", nil)], ["w@mail.example": 0])
+        #expect(try Self.link("w@mail.example", other) == .kept)
+    }
+
+    @Test func anEmailWithNoRecordFallsBackToTheOneGmailAccount() throws {
+        // Results kept by an earlier build: no record of any message.
+        let one = Self.links(["you@gmail.com"], [Self.saved("you@gmail.com", .gmail)], [:])
+        #expect(try Self.link("old@mail.example", one)
+                == .gmail(try #require(P.gmailMessageURL(account: "you@gmail.com", messageID: "old@mail.example"))))
+        let two = Self.links(["you@gmail.com", "work@example.com"], [Self.saved("work@example.com", .googleWorkspace)], [:])
+        #expect(two.fallback == nil)
+        #expect(try Self.link("old@mail.example", two) == .kept)
+    }
+
+    @Test func aRemovedAccountsEmailsStayInThePopover() throws {
+        let gmail = Self.saved("you@gmail.com", .gmail)
+        let links = Self.links([EmailSetupPresentation.forgottenAccount, "work@example.com"],
+                               [gmail, Self.saved("work@example.com", .googleWorkspace)],
+                               ["a@mail.example": 0, "b@mail.example": 1])
+        #expect(try Self.link("a@mail.example", links) == .kept)
+        #expect(P.gmailAccount(for: "b@mail.example", in: links) == "work@example.com")
+        #expect(Self.links([EmailSetupPresentation.forgottenAccount], [gmail], [:]).fallback == nil)
+    }
+
+    @Test func noGmailLinkWithoutAMessageIDOrInADemo() throws {
+        let links = Self.links(["you@gmail.com"], [Self.saved("you@gmail.com", .gmail)], ["nomsgid-0f3a": 0])
+        #expect(P.gmailAccount(for: "nomsgid-0f3a", in: links) == nil)
+        #expect(try Self.link("nomsgid-0f3a", links) == nil)
+        #expect(P.gmailAccount(for: "file:f", in: links) == nil)
+        // A demo hands the rows `.none`.
+        #expect(try Self.link("a@mail.example", .none) == .kept)
     }
 
     @Test func filesKeepOpen() throws {
@@ -185,7 +262,7 @@ import Testing
         var file = MailEvidence(messageID: "file:f", date: T.date(2026, 7, 1), channel: .direct, merchant: T.merchant,
                                 kind: .charge, file: FileSource(name: "fernhill-july.pdf"))
         file.sourceURL = url
-        let line = try #require(P.mailLines([file], now: T.now, locale: T.locale, gmailAccount: "you@gmail.com").first)
+        let line = try #require(P.mailLines([file], now: T.now, locale: T.locale, gmailLinks: .init(fallback: "you@gmail.com")).first)
         #expect(line.link == .file(url))
         #expect(line.linkTitle == "Open")
     }

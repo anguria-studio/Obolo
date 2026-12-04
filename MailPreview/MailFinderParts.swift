@@ -101,9 +101,9 @@ struct FinderPillStyle: ButtonStyle {
 }
 
 extension EnvironmentValues {
-    /// The Gmail account that holds every email in the results
-    /// (`MailFinderPresentation.certainGmailAccount`): VIEW ↗ opens a message there.
-    @Entry var finderGmailAccount: String? = nil
+    /// Which Gmail account, if any, holds each email in the results
+    /// (`MailFinderPresentation.gmailAccount(for:in:)`): VIEW ↗ opens a message there.
+    @Entry var finderGmailLinks: MailFinderPresentation.GmailLinks = .none
 }
 
 /// "Open ↗" on a file chosen this session, in its default app; "View ↗" on an email in

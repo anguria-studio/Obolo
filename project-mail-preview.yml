@@ -79,6 +79,7 @@ targets:
       - MailPreview/ImportResultsStore.swift
       - MailPreview/ImportFiles.swift
       - MailPreview/StatementCSVParser.swift
+      - MailPreview/ImportDrop.swift
       - MailPreview/StatementMerchantNormalizer.swift
       - MailPreview/MailScanScope.swift
       - MailPreview/MailReader.swift
@@ -100,6 +101,9 @@ targets:
       - MailPreview/AccountLogos.swift
       - MailPreview/MailImport.swift
       - MailPreview/PriceCardPresentation.swift
+      - MailPreview/ServiceCatalog.swift
+      - MailPreview/ServiceSuggest.swift
+      - MailPreview/ServiceLogos.swift
       - path: MailPreview/MailEvidence.swift
         optional: true
       - path: MailPreview/MerchantResolver.swift

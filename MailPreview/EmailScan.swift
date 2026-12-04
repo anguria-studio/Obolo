@@ -211,6 +211,10 @@ struct EmailScanPlan {
     let scopes: [MailScan.Scope]
     let source: MailScan.Source
     let sessions: [IMAPAccountSession]
+    /// The index in the scan's accounts of the account a listed message is credited to; nil
+    /// for one never listed: the account it was read from, or a Gmail account that holds it
+    /// too (`EmailScanSource.linkAccount`).
+    var messageAccount: @MainActor (String) -> Int? = { _ in nil }
 
     /// Signs out of every account.
     func close() async {
@@ -238,6 +242,8 @@ enum EmailImport {
                                      timeouts: IMAPTimeouts = .standard) async throws -> EmailScanPlan {
         var sessions = [IMAPAccountSession]()
         var read = [(narrowed: Bool, folders: [IMAPFolder])]()
+        // Per account: the server is Gmail's (Google Workspace too), by what it says of itself.
+        var gmail = [Bool]()
         do {
             for account in accounts {
                 let session = IMAPAccountSession(account: account, timeouts: timeouts)
@@ -246,6 +252,7 @@ enum EmailImport {
                 let folders = IMAPFolder.select(try await session.folders())
                 let narrowed = capabilities.contains("x-gm-ext-1") && folders.count == 1 && folders[0].has("\\All")
                 read.append((narrowed, folders))
+                gmail.append(capabilities.contains("x-gm-ext-1"))
             }
         } catch {
             for session in sessions { await session.close() }
@@ -255,10 +262,11 @@ enum EmailImport {
         let window = EmailScanWindow(now: now, calendar: calendar)
         let searches = EmailSearch.plan(window: window, accounts: read)
         let reader = EmailScanSource(accounts: accounts, sessions: sessions, searches: searches,
-                                     folders: read.map(\.folders), narrowed: read.map(\.narrowed),
+                                     folders: read.map(\.folders), narrowed: read.map(\.narrowed), gmail: gmail,
                                      window: window.start..<window.end, calendar: calendar)
         return EmailScanPlan(window: window, searches: searches, scopes: searches.map { reader.scope($0) },
-                             source: reader.source(), sessions: sessions)
+                             source: reader.source(), sessions: sessions,
+                             messageAccount: { [reader] id in reader.linkAccount(id) })
     }
 
     /// Signs in, lists the folders and signs out: what the setup screens check. Throws `EmailError`.
@@ -309,6 +317,11 @@ final class EmailScanSource {
     /// Per account: Gmail narrowing is in use. Turned off for good when the server refuses it.
     private(set) var narrowed: [Bool]
     private(set) var located: [String: Located] = [:]
+    /// Per account: the server is Gmail's, where a message can be opened by its Message-ID.
+    let gmail: [Bool]
+    /// A message first listed by an account that is not Gmail, and the first Gmail account
+    /// that listed it too.
+    private var gmailCopy: [String: Int] = [:]
     private var listings: [String: Listing] = [:]
     private struct PendingSurvey {
         let id: UUID
@@ -338,14 +351,26 @@ final class EmailScanSource {
     static let smallFolderLimit = 300
 
     init(accounts: [EmailAccount], sessions: [IMAPAccountSession], searches: [EmailSearch], folders: [[IMAPFolder]],
-         narrowed: [Bool], window: Range<Date>, calendar: Calendar) {
+         narrowed: [Bool], gmail: [Bool] = [], window: Range<Date>, calendar: Calendar) {
         self.window = window
+        self.gmail = gmail
         self.accounts = accounts
         self.sessions = sessions
         self.searches = searches
         self.folders = folders
         self.narrowed = narrowed
         self.calendar = calendar
+    }
+
+    private func isGmail(_ account: Int) -> Bool {
+        gmail.indices.contains(account) && gmail[account]
+    }
+
+    /// The account a listed message is credited to, for VIEW ↗: the one it was read from,
+    /// unless that one is not Gmail and a Gmail account holds the message too. Gmail wins,
+    /// because only there does the email have a link. Nil for a message never listed.
+    func linkAccount(_ id: String) -> Int? {
+        gmailCopy[id] ?? located[id]?.account
     }
 
     func scope(_ search: EmailSearch) -> MailScan.Scope {
@@ -544,7 +569,16 @@ final class EmailScanSource {
             }
             let header = MailTriage.Header(id: envelope.scanID, sender: envelope.from, subject: envelope.subject,
                                            date: envelope.date, snippet: "", to: envelope.to)
-            if located[header.id] == nil {
+            // The same Message-ID listed by two accounts (a message sent to both) stays with
+            // the first that listed it: it is read from there, and the scan's order of listings
+            // is fixed, so that account is the same in every scan. When that account is not
+            // Gmail and a Gmail account lists it too, the Gmail one is remembered beside it:
+            // only there can the email be opened (`linkAccount`).
+            if let first = located[header.id] {
+                if first.account != account, isGmail(account), !isGmail(first.account), gmailCopy[header.id] == nil {
+                    gmailCopy[header.id] = account
+                }
+            } else {
                 located[header.id] = Located(account: account, folder: folder, uidValidity: listing.uidValidity, uid: envelope.uid,
                                              header: header, hasMessageID: envelope.messageID != nil)
             }

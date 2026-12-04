@@ -69,6 +69,13 @@ struct StoredImportResults: Codable, Sendable {
     /// when it starts; files read later keep it). Rebuilding with files uses it, so a file
     /// never changes a mail row. Absent from files kept before files could be read.
     var mailAsOf: Date? = nil
+    /// Message-ID → the index in `counts.accounts` of the account the email was read from,
+    /// for the emails in the results that have a Message-ID: VIEW ↗ opens each in its own
+    /// Gmail account. An index, so the file holds no address beyond `counts.accounts`, and a
+    /// removed account's placeholder there covers its emails too. Absent from files kept
+    /// before it was recorded, and with no email to record: VIEW ↗ then falls back to the
+    /// one Gmail account that holds every email, if there is one.
+    var messageAccounts: [String: Int]? = nil
 }
 
 extension MailFinder {
@@ -87,7 +94,16 @@ extension MailFinder {
         )
         return StoredImportResults(ending: ending, endedAt: endedAt, counts: counts, error: phase == .incomplete ? error : nil,
                                    candidates: candidates, dismissed: dismissed, added: added, unseen: unseen,
-                                   mailAsOf: mailAsOf)
+                                   mailAsOf: mailAsOf, messageAccounts: storedMessageAccounts())
+    }
+
+    /// `messageAccounts`, for the emails the stored results list and accounts they count;
+    /// nil with none.
+    private func storedMessageAccounts() -> [String: Int]? {
+        let listed = Set(ImportFileRules.evidence(of: LedgerResult(candidates: candidates, dismissed: dismissed))
+            .map(\.messageID))
+        let kept = messageAccounts.filter { listed.contains($0.key) && scanAccounts.indices.contains($0.value) }
+        return kept.isEmpty ? nil : kept
     }
 }
 
@@ -225,7 +241,8 @@ final class ImportKeptResults {
     }
 
     /// An email account was removed: its address leaves the kept results, which call it
-    /// `placeholder` from now on.
+    /// `placeholder` from now on. Its emails' record (`messageAccounts`) points at that
+    /// placeholder from then on, so none opens in Gmail and no address is left behind.
     func forget(accountName: String, placeholder: String) {
         let target = SavedEmailAccount.id(for: accountName)
         guard let store, var results = store.load(),

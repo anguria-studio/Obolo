@@ -648,9 +648,10 @@ import Testing
 
     @Test func startAndSettingsWords() {
         #expect(P.privacyNote == "To read your email, Obolo connects only to your mail server, read-only, and Apple Intelligence reads everything on this Mac. It keeps the subscriptions you add and the last scan’s results, never whole emails or files.")
-        #expect(P.filesTitle == "Choose invoices, receipts, or statements")
-        #expect(P.filesTypes == "PDF, CSV")
-        #expect(P.filesDescription == "Invoices, receipts, and bank statements: PDF, CSV.")
+        #expect(P.filesTitle == "Drop statements, invoices or exports")
+        #expect(P.filesTypes == "PDF · CSV")
+        #expect(P.filesDescription == "Bank statements, invoices and CSV exports: PDF · CSV.")
+        #expect(P.filesHelp == "PDF invoices and receipts, or CSV bank statements, read on this Mac")
         #expect(P.emptyList(finished: true, mail: false) == "No subscriptions in these files.")
         #expect(P.emptyList(finished: true, mail: true) == "No new subscriptions in the emails checked.")
         #expect(P.screen(.connect, files: true) == .results)

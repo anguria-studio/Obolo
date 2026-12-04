@@ -47,7 +47,6 @@ struct ImportStartView: View {
                 .padding(.top, 10)
                 .accessibilityAddTraits(.isHeader)
             filesRow
-                .padding(.horizontal, 18)
                 .dsPanel()
             Spacer(minLength: 12)
             privacyNote
@@ -82,10 +81,11 @@ struct ImportStartView: View {
         .padding(.bottom, 6)
     }
 
-    /// The Files card in its plain style: no drop border until files can be dropped.
+    /// The Files card: a dashed drop area 8pt inside the panel. Files dropped anywhere on the
+    /// window are read (`ImportDropTarget`); the border says so where the files are.
     private var filesRow: some View {
         HStack(spacing: 14) {
-            FileSourceTile()
+            FileSourceTile(glyph: 20)
             VStack(alignment: .leading, spacing: 4) {
                 Text(MailFinderPresentation.filesTitle)
                     .font(DSFonts.font(DSFonts.sansRegular, size: 14))
@@ -102,11 +102,19 @@ struct ImportStartView: View {
                 .buttonStyle(DSSecondaryButtonStyle(height: 30))
                 .dsFocusRing(Capsule())
                 .disabled(!mailImport.canChooseFiles)
-                .help(mailImport.chooseFilesUnavailableReason ?? "PDF invoices and receipts, or CSV bank statements, read on this Mac")
+                .help(mailImport.chooseFilesUnavailableReason ?? MailFinderPresentation.filesHelp)
                 .accessibilityIdentifier("import.chooseFiles")
         }
-        .frame(minHeight: 68)
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
         .padding(.vertical, 12)
+        .frame(minHeight: 76)
+        .overlay {
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .strokeBorder(DS.Palette.lineStrong, style: StrokeStyle(lineWidth: DS.hairline, dash: [6, 4]))
+                .accessibilityHidden(true)
+        }
+        .padding(8)
     }
 
     private var privacyNote: some View {

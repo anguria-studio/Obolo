@@ -330,7 +330,7 @@ import Testing
         let rows = P.addMenu(keptEnd: T.date(2026, 12, 2), canChooseFiles: false, now: T.now, locale: T.locale, timeZone: gmt)
         #expect(!rows[2].isEnabled)
         #expect(rows[2].help == "Available once the current reading ends.")
-        #expect(rows[2].detail == "PDF, CSV")
+        #expect(rows[2].detail == "PDF · CSV")
         #expect(rows[0].isEnabled && rows[1].isEnabled)
     }
 
@@ -497,6 +497,113 @@ import Testing
         #expect(store.load()?.counts.accounts == [EmailSetupPresentation.forgottenAccount])
         finder.forgetAccount(address: "ada.rowe@example.com", placeholder: EmailSetupPresentation.forgottenAccount)
         #expect(finder.scanAccounts.map(\.account.name) == [EmailSetupPresentation.forgottenAccount])
+    }
+
+    // MARK: Which account each email was read from
+
+    /// The sample, read from a Gmail account and a Google Workspace one, with the Tinfoil
+    /// emails recorded under the first and the Parkly one under the second.
+    static func twoAccountSample() -> StoredImportResults {
+        var sample = Self.sample(unseen: false)
+        sample.counts.accounts = ["you@gmail.com", "work@example.com"]
+        var record = Dictionary(uniqueKeysWithValues: sample.candidates.flatMap(\.evidence).map { ($0.messageID, 0) })
+        record["parkly-1@mail.example"] = 1
+        sample.messageAccounts = record
+        return sample
+    }
+
+    static let twoAccountsSaved = [MailFinderResultsTests.saved("you@gmail.com", .gmail),
+                                   MailFinderResultsTests.saved("work@example.com", .googleWorkspace)]
+
+    @MainActor
+    static func links(_ finder: MailFinder) -> MailFinderPresentation.GmailLinks {
+        MailFinderPresentation.gmailLinks(addresses: finder.scanAccounts.map(\.account.name),
+                                          messageAccounts: finder.messageAccounts, saved: twoAccountsSaved)
+    }
+
+    @Test @MainActor func resultsKeptByAnEarlierBuildStillDecode() throws {
+        let store = Self.temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory.deletingLastPathComponent()) }
+        // Without the record the file is exactly as an earlier build wrote it.
+        try store.save(Self.sample())
+        let raw = try String(contentsOf: store.fileURL, encoding: .utf8)
+        #expect(!raw.contains("messageAccounts"))
+        let loaded = try #require(store.load())
+        #expect(loaded.messageAccounts == nil)
+        let finder = MailFinder()
+        finder.reportDirectory = nil
+        finder.showStored(loaded)
+        #expect(finder.messageAccounts.isEmpty)
+        #expect(finder.storedResults(endedAt: T.now, added: [:], unseen: false)?.messageAccounts == nil)
+    }
+
+    @Test @MainActor func theRecordIsKeptWithTheResultsAndSurvivesFiles() throws {
+        let store = Self.temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory.deletingLastPathComponent()) }
+        var sample = Self.twoAccountSample()
+        let expected = try #require(sample.messageAccounts)
+        // Messages no longer in the results, or an account the results do not count, are not kept.
+        sample.messageAccounts?["gone@mail.example"] = 0
+        try store.save(sample)
+        let raw = try String(contentsOf: store.fileURL, encoding: .utf8)
+        #expect(raw.contains("\"messageAccounts\":{"))
+        let loaded = try #require(store.load())
+        #expect(loaded.messageAccounts == sample.messageAccounts)
+
+        let finder = MailFinder()
+        finder.reportDirectory = nil
+        finder.showStored(loaded)
+        #expect(finder.storedResults(endedAt: T.now, added: [:], unseen: false)?.messageAccounts == expected)
+        let tinfoil = try #require(finder.candidates.first?.evidence.first { P.hasMessageID($0.messageID) })
+        #expect(P.gmailAccount(for: tinfoil.messageID, in: Self.links(finder)) == "you@gmail.com")
+        #expect(P.gmailAccount(for: "parkly-1@mail.example", in: Self.links(finder)) == "work@example.com")
+
+        // A file read into the kept results changes no email's account.
+        var bill = ImportFilesTests.evidence(ImportFilesTests.loom, .charge, amount: "9.99", id: "file:2", date: T.date(2026, 11, 28))
+        bill.file = FileSource(name: "loomwise.pdf")
+        finder.record(ImportFileReader.Read(name: "loomwise.pdf", key: "file:2", outcome: .found, evidence: [bill]))
+        #expect(finder.candidates.flatMap(\.evidence).contains { $0.file != nil })
+        let merged = try #require(finder.storedResults(endedAt: T.now, added: [:], unseen: false))
+        #expect(merged.messageAccounts == expected)
+        #expect(P.gmailAccount(for: "parkly-1@mail.example", in: Self.links(finder)) == "work@example.com")
+
+        // An index past the accounts counted is dropped.
+        sample.messageAccounts = ["parkly-1@mail.example": 7]
+        let odd = MailFinder()
+        odd.reportDirectory = nil
+        odd.showStored(sample)
+        #expect(odd.storedResults(endedAt: T.now, added: [:], unseen: false)?.messageAccounts == nil)
+        #expect(P.gmailAccount(for: "parkly-1@mail.example", in: Self.links(odd)) == nil)
+    }
+
+    @Test @MainActor func aRemovedAccountLeavesNoAddressAndNoGmailLink() throws {
+        let store = Self.temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory.deletingLastPathComponent()) }
+        try store.save(Self.twoAccountSample())
+        let finder = MailFinder()
+        finder.reportDirectory = nil
+        let kept = ImportKeptResults(store: store)
+        _ = kept.restore(into: finder)
+
+        kept.forget(accountName: "Work@Example.com", placeholder: EmailSetupPresentation.forgottenAccount)
+        finder.forgetAccount(address: "work@example.com", placeholder: EmailSetupPresentation.forgottenAccount)
+        let raw = try String(contentsOf: store.fileURL, encoding: .utf8).lowercased()
+        #expect(!raw.contains("work@example.com"))
+        #expect(raw.contains("you@gmail.com"))
+        let loaded = try #require(store.load())
+        #expect(loaded.messageAccounts?["parkly-1@mail.example"] == 1)
+        let reopened = MailFinderPresentation.gmailLinks(addresses: loaded.counts.accounts,
+                                                         messageAccounts: loaded.messageAccounts ?? [:], saved: Self.twoAccountsSaved)
+        let parkly = try #require(loaded.dismissed.first?.evidence.first)
+        #expect(MailFinderPresentation.sourceLink(parkly, gmailLinks: reopened) == .kept)
+        // In memory too, at once; the other account's emails still open in Gmail.
+        #expect(MailFinderPresentation.sourceLink(parkly, gmailLinks: Self.links(finder)) == .kept)
+        let tinfoil = try #require(finder.candidates.first?.evidence.first { P.hasMessageID($0.messageID) })
+        #expect(P.gmailAccount(for: tinfoil.messageID, in: Self.links(finder)) == "you@gmail.com")
+        // What is stored next holds no address of it either.
+        let next = try #require(finder.storedResults(endedAt: T.now, added: [:], unseen: false))
+        let encoded = try #require(String(data: JSONEncoder().encode(next), encoding: .utf8)).lowercased()
+        #expect(!encoded.contains("work@example.com"))
     }
 }
 

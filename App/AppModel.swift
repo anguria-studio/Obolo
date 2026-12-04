@@ -2399,6 +2399,7 @@ final class AppModel {
 extension AppModel: MailImportHost {
     var importLibrary: [Subscription] { document.subscriptions }
     var importBaseCurrency: String { document.settings.baseCurrency }
+    var importCategories: [OboloCore.Category] { document.categories }
     var isImportLibraryLoaded: Bool { isLoaded }
     var isImportFormPresented: Bool { isFormPresented }
     var activeImportSheetID: UUID? { activeSheet?.id }

@@ -491,6 +491,106 @@ struct IMAPReaderTests {
         return scan
     }
 
+    @Test func eachListedMessageKeepsTheAccountThatListedItFirst() async throws {
+        // The same Message-ID in both accounts: newer in the second, so its listing comes first;
+        // and in the same month in both, where the first account's listing comes first.
+        let first = try Self.serve(.init(folders: [TestFolder(name: "INBOX", mails: [
+            Self.receipt(1, "2026-10-05", brand: "Quillwave", amount: "9.99", messageID: "<shared-new@quillwave.example>"),
+            Self.receipt(2, "2026-09-05", brand: "Quillwave", amount: "9.99", messageID: "<shared-month@quillwave.example>"),
+            Self.receipt(3, "2026-08-05", brand: "Quillwave", amount: "9.99", messageID: "<own-first@quillwave.example>"),
+        ])]))
+        defer { first.shutdown() }
+        let second = try Self.serve(.init(username: "ada.work@example.org", folders: [TestFolder(name: "INBOX", mails: [
+            Self.receipt(1, "2026-11-05", brand: "Quillwave", amount: "9.99", messageID: "<shared-new@quillwave.example>"),
+            Self.receipt(2, "2026-09-07", brand: "Quillwave", amount: "9.99", messageID: "<shared-month@quillwave.example>"),
+            Self.receipt(3, "2026-08-07", brand: "Brambleport", amount: "4.50", messageID: "<own-second@brambleport.example>"),
+        ])]))
+        defer { second.shutdown() }
+        let plan = try await Self.prepare([first, second])
+        defer { Task { await plan.close() } }
+        var listed = [String]()
+        for index in plan.searches.indices { listed += try await Self.listAll(plan, index).ids }
+        #expect(Set(listed) == ["shared-new@quillwave.example", "shared-month@quillwave.example",
+                                "own-first@quillwave.example", "own-second@brambleport.example"])
+        #expect(plan.messageAccount("shared-new@quillwave.example") == 1)
+        #expect(plan.messageAccount("shared-month@quillwave.example") == 0)
+        #expect(plan.messageAccount("own-first@quillwave.example") == 0)
+        #expect(plan.messageAccount("own-second@brambleport.example") == 1)
+        #expect(plan.messageAccount("never-listed@mail.example") == nil)
+    }
+
+    @Test func aMessageInTwoAccountsIsCreditedToGmailWhenOneIsGmail() async throws {
+        // The same Message-ID in an ordinary account and in a Gmail one. Whichever lists it
+        // first, the Gmail account is the one it can be opened in.
+        let gmail = ["IMAP4rev1", "X-GM-EXT-1"]
+        let plain = try Self.serve(.init(folders: [TestFolder(name: "INBOX", mails: [
+            Self.receipt(1, "2026-09-05", brand: "Quillwave", amount: "9.99", messageID: "<plain-lists-first@quillwave.example>"),
+            Self.receipt(2, "2026-10-05", brand: "Quillwave", amount: "9.99", messageID: "<gmail-lists-first@quillwave.example>"),
+            Self.receipt(3, "2026-08-05", brand: "Quillwave", amount: "9.99", messageID: "<only-plain@quillwave.example>"),
+        ])]))
+        defer { plain.shutdown() }
+        let google = try Self.serve(.init(capabilities: gmail, username: "ada.work@example.org",
+                                          folders: [TestFolder(name: "INBOX", mails: [
+            Self.receipt(1, "2026-09-07", brand: "Quillwave", amount: "9.99", messageID: "<plain-lists-first@quillwave.example>"),
+            Self.receipt(2, "2026-11-05", brand: "Quillwave", amount: "9.99", messageID: "<gmail-lists-first@quillwave.example>"),
+        ])]))
+        defer { google.shutdown() }
+        let plan = try await Self.prepare([plain, google])
+        defer { Task { await plan.close() } }
+        for index in plan.searches.indices { _ = try await Self.listAll(plan, index) }
+        #expect(plan.messageAccount("plain-lists-first@quillwave.example") == 1)
+        #expect(plan.messageAccount("gmail-lists-first@quillwave.example") == 1)
+        #expect(plan.messageAccount("only-plain@quillwave.example") == 0)
+    }
+
+    @Test func aScanRecordsWhichAccountEachEmailInTheResultsCameFrom() async throws {
+        let months = ["2026-04", "2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+        let quillwave = months.enumerated().map { Self.receipt(UInt32(100 + $0.offset), $0.element + "-05", brand: "Quillwave", amount: "9.99") }
+        let brambleport = months.enumerated().map { Self.receipt(UInt32(200 + $0.offset), $0.element + "-17", brand: "Brambleport", amount: "4.50") }
+        let first = try Self.serve(.init(folders: [TestFolder(name: "INBOX", mails: quillwave)]))
+        defer { first.shutdown() }
+        let second = try Self.serve(.init(username: "ada.work@example.org", folders: [TestFolder(name: "INBOX", mails: brambleport)]))
+        defer { second.shutdown() }
+        let finder = MailFinder()
+        finder.reportDirectory = nil
+        finder.emailPreparer = { accounts, _ in
+            let plan = try await EmailImport.prepareNamingAccount(accounts: accounts, now: Self.now, calendar: Self.calendar,
+                                                                  timeouts: Self.quick)
+            var source = plan.source
+            source.extract = { message, date, id in Self.evidence(message, date, id) }
+            source.extractCompletion = nil
+            source.extractionStats = { nil }
+            return EmailScanPlan(window: plan.window, searches: plan.searches, scopes: plan.scopes, source: source,
+                                 sessions: plan.sessions, messageAccount: plan.messageAccount)
+        }
+        finder.startEmail([first.account(), second.account()])
+        for _ in 0..<500 where finder.phase != .finished && finder.phase != .incomplete {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(finder.phase == .finished)
+        #expect(Set(finder.candidates.map(\.merchant.name)) == ["Quillwave", "Brambleport"])
+        let evidence = finder.candidates.flatMap(\.evidence)
+        #expect(!evidence.isEmpty)
+        for item in evidence {
+            #expect(finder.messageAccounts[item.messageID] == (item.merchant.name == "Quillwave" ? 0 : 1), "\(item.messageID)")
+        }
+        #expect(finder.messageAccounts.count == Set(evidence.map(\.messageID)).count)
+        let stored = try #require(finder.storedResults(endedAt: Self.now, added: [:], unseen: false))
+        #expect(stored.messageAccounts == finder.messageAccounts)
+        #expect(stored.counts.accounts == ["ada.rowe@example.com", "ada.work@example.org"])
+        // Each opens in its own account once both are Gmail (here by their saved provider).
+        let saved = stored.counts.accounts.map {
+            SavedEmailAccount(address: $0, providerID: .googleWorkspace, host: "imap.gmail.com", port: 993, userName: $0,
+                              added: Self.now, lastRead: nil)
+        }
+        let links = MailFinderPresentation.gmailLinks(addresses: finder.scanAccounts.map(\.account.name),
+                                                      messageAccounts: finder.messageAccounts, saved: saved)
+        for item in evidence {
+            let expected = item.merchant.name == "Quillwave" ? "ada.rowe@example.com" : "ada.work@example.org"
+            #expect(MailFinderPresentation.gmailAccount(for: item.messageID, in: links) == expected)
+        }
+    }
+
     @Test func aScanOfTwoAccountsEndsInLedgerCandidates() async throws {
         let months = ["2026-04", "2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
         let quillwave = months.enumerated().map { Self.receipt(UInt32(100 + $0.offset), $0.element + "-05", brand: "Quillwave", amount: "9.99") }

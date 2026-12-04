@@ -34,7 +34,11 @@ struct ImportScreen: View {
         // Looked at, a scan's results are seen: the bottom bar's done chip goes. On appear,
         // and when the window comes forward again (un-minimised, uncovered, the app back in
         // front) with Import still showing; also when a scan ends while it is in front.
-        .onAppear { mailImport.importShown(windowActive: appearsActive) }
+        .onAppear {
+            mailImport.importShown(windowActive: appearsActive)
+            // The service list's logos, fetched ahead once per launch from here or the New sheet.
+            mailImport.startServiceLogos(model)
+        }
         // Leaving Import: results come back over Start, and a typed password is forgotten.
         .onDisappear { mailImport.importHidden() }
         .onChange(of: appearsActive) { _, active in mailImport.importShown(windowActive: active) }
@@ -54,11 +58,11 @@ struct ImportScreen: View {
                 finder: finder, library: mailImport.library(model), added: mailImport.added,
                 addedThisVisit: mailImport.addedThisVisit,
                 unavailableReason: mailImport.unavailableReason(model),
-                logo: { mailImport.logos.images(for: MailFinderPresentation.logoDomain($0)) },
+                logo: { mailImport.logoImages(for: MailFinderPresentation.logoDomain($0)) },
                 sourceTile: mailImport.sourceTile,
                 sourceLogo: mailImport.accountLogos.images(for: mailImport.sourceLogoDomain),
                 storedEnd: mailImport.storedEnd,
-                gmailAccount: mailImport.gmailAccount,
+                gmailLinks: mailImport.gmailLinks,
                 category: { model.category($0.categoryID) },
                 actions: MailFinderActions(
                     add: { mailImport.add($0, model: model) },
@@ -99,7 +103,7 @@ private struct ImportFooter: View {
                 .buttonStyle(DSSecondaryButtonStyle())
                 .dsFocusRing(Capsule())
                 .disabled(!model.mailImport.canChooseFiles)
-                .help(model.mailImport.chooseFilesUnavailableReason ?? "PDF invoices and receipts, read on this Mac")
+                .help(model.mailImport.chooseFilesUnavailableReason ?? MailFinderPresentation.filesHelp)
                 .accessibilityIdentifier("import.addFiles")
             }
             Button(MailFinderPresentation.doneLabel(finder.phase)) { model.closeImport() }

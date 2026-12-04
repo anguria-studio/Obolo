@@ -33,6 +33,11 @@ final class MailImport {
     let accountLogos = AccountLogos()
     /// Rows "added" in a demo: kept here, never in the library.
     private(set) var demoAdded: [Subscription] = []
+    /// Obolo's list of well-known services: the Name field's suggestions, and what an Add
+    /// from here knows about a service the scan did not say. Empty in hostless tests unless set.
+    @ObservationIgnored var services = ServiceCatalog.bundled
+    /// The list's logos, kept on this Mac and fetched ahead (`startServiceLogos`).
+    let serviceLogos = ServiceLogos()
 
     // MARK: Library
 
@@ -227,13 +232,23 @@ final class MailImport {
     /// Opens the New subscription sheet over Import with the ledger's prefill, as the
     /// suggestion is right now.
     func add(_ candidate: SubscriptionCandidate, model: any MailImportHost) {
-        open(id: candidate.id, prefill: MailFinderPresentation.prefill(candidate), model: model)
+        open(id: candidate.id, prefill: listFilled(MailFinderPresentation.prefill(candidate), merchant: candidate.merchant,
+                                                   model: model), model: model)
     }
 
     /// "Add anyway" on a merchant the scan left out: the same sheet, filled in with what its
     /// emails say.
     func addAnyway(_ item: DismissedMerchant, model: any MailImportHost) {
-        open(id: item.id, prefill: MailFinderPresentation.prefill(item), model: model)
+        open(id: item.id, prefill: listFilled(MailFinderPresentation.prefill(item), merchant: item.merchant, model: model),
+             model: model)
+    }
+
+    /// The prefill with what Obolo's list knows about the merchant (found by its name, else
+    /// by its website), where the scan found nothing.
+    func listFilled(_ prefill: SubscriptionFormPrefill, merchant: MerchantIdentity,
+                    model: any MailImportHost) -> SubscriptionFormPrefill {
+        let service = services.service(forDomain: MailFinderPresentation.logoDomain(merchant), name: merchant.name)
+        return ServiceCatalog.filling(prefill, from: service, categories: model.importCategories)
     }
 
     private func open(id: String, prefill: SubscriptionFormPrefill, model: any MailImportHost) {
@@ -243,7 +258,7 @@ final class MailImport {
         var prefill = prefill
         if prefill.logoData == nil,
            let domain = Subscription.normalizedDomain(prefill.website),
-           let logo = logos.logo(for: domain) {
+           let logo = logo(for: domain) {
             prefill.logoData = logo.data.logo
             prefill.darkLogoData = logo.data.dark
         }
@@ -273,7 +288,7 @@ final class MailImport {
         kept.save(finder: finder, added: added)
         // The logo already fetched for the suggestion, unless the sheet stored its own.
         if let stored = model.importSubscription(id), stored.icon == .initial,
-           let logo = logos.logo(for: stored.effectiveDomain) {
+           let logo = logo(for: stored.effectiveDomain) {
             _ = model.applyImportLogo(logo.data.logo, dark: logo.data.dark, to: id)
         }
     }
@@ -313,10 +328,12 @@ final class MailImport {
     /// `logoStore` keeps the accounts' provider logos; nil in a demo, which fetches none.
     func begin(model: any MailImportHost, store: ImportResultsStore?, reportsDirectory: URL?,
                accounts: (any EmailAccountStore)? = nil, resolver: (any EmailDNSResolver)? = nil,
-               logoStore: AccountLogoStore? = nil) {
+               logoStore: AccountLogoStore? = nil, serviceLogoDirectory: URL? = nil) {
         self.model = model
         if let accounts, let resolver { setup.replace(store: accounts, resolver: resolver) }
         accountLogos.load(logoStore)
+        let serviceStore = serviceLogoDirectory.map { ServiceLogoStore(directory: $0, domains: Set(services.domains)) }
+        Task { await serviceLogos.load(serviceStore) }
         kept = ImportKeptResults(store: store, reportsDirectory: reportsDirectory)
         kept.storedAccountName = { [weak setup] name in
             EmailSetupPresentation.storedAccountName(name, saved: setup?.isSaved(name) ?? false)
@@ -345,6 +362,7 @@ final class MailImport {
     private func finderChanged() {
         let phase = finder.phase
         lastPhase = phase
+        serviceLogos.resume()
         if phase == .scanning {
             dock?.show(MailFinderPresentation.fraction(progress(at: Date())))
             return
@@ -470,12 +488,12 @@ final class MailImport {
         MailFinderPresentation.sourceLogoDomain(providers: sourceProviders, files: finder.filesRead, mail: finder.hasMail)
     }
 
-    /// The Gmail account VIEW ↗ opens emails in, when it certainly holds them all. Never in a
-    /// demo, whose messages are invented.
-    var gmailAccount: String? {
-        guard !finder.isDemo else { return nil }
-        return MailFinderPresentation.certainGmailAccount(addresses: finder.scanAccounts.map(\.account.name),
-                                                          saved: setup.accounts)
+    /// The Gmail account VIEW ↗ opens each email in: the one it was read from, when that is
+    /// Gmail. Never in a demo, whose messages are invented.
+    var gmailLinks: MailFinderPresentation.GmailLinks {
+        guard !finder.isDemo else { return .none }
+        return MailFinderPresentation.gmailLinks(addresses: finder.scanAccounts.map(\.account.name),
+                                                 messageAccounts: finder.messageAccounts, saved: setup.accounts)
     }
 
     /// The source row's tile: the provider's logo once held, else the envelope or the document.
@@ -483,10 +501,21 @@ final class MailImport {
         MailFinderPresentation.sourceTile(logoDomain: sourceLogoDomain, held: accountLogos.held, mail: finder.hasMail)
     }
 
-    /// Asks for the logos not fetched, failed or in flight yet.
+    /// A merchant's logo: the service list's kept one first, else one fetched for the scan.
+    func logo(for domain: String?) -> MailFinderLogos.Logo? {
+        serviceLogos.logo(for: domain) ?? logos.logo(for: domain)
+    }
+
+    /// The images a result row shows for `domain`.
+    func logoImages(for domain: String?) -> (logo: NSImage, dark: NSImage?)? {
+        logo(for: domain).map { ($0.image, $0.dark) }
+    }
+
+    /// Asks for the logos not fetched, failed or in flight yet. Websites whose logo the
+    /// service list already keeps are not asked for.
     func fetchLogos(_ model: any MailImportHost) {
         guard !finder.isDemo else { return }
-        let requests = logoRequests(model, done: logos.done)
+        let requests = logoRequests(model, done: logos.done.union(serviceLogos.held))
         guard !requests.isEmpty else { return }
         logos.request(requests) { [model] domain in await model.fetchImportLogo(for: domain) }
     }
@@ -506,5 +535,20 @@ final class MailImport {
         accountLogos.request(requests, keep: { [weak self] in
             MailFinderPresentation.keptLogoDomains(self?.setup.accounts ?? [])
         }) { [model] domain in await model.fetchImportLogo(for: domain) }
+    }
+
+    // MARK: Service logos
+
+    /// A mail scan or a file read is under way: the prefetch starts no new fetch meanwhile.
+    var readsNow: Bool { finder.phase == .scanning || finder.phase == .connecting }
+
+    /// The first time Import is shown or a New subscription sheet opens in this launch: the
+    /// list's logos not on this Mac yet (or old), two at a time. Never in a demo, and not
+    /// before the library is loaded (a later call starts it then).
+    func startServiceLogos(_ model: any MailImportHost) {
+        guard !finder.isDemo, model.isImportLibraryLoaded else { return }
+        serviceLogos.start(domains: services.domains, paused: { [weak self] in self?.readsNow ?? true }) { [model] domain in
+            await model.fetchImportLogo(for: domain)
+        }
     }
 }

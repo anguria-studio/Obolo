@@ -153,9 +153,15 @@ struct MainWindow: View {
         // Drop a CSV anywhere on the window. The whole window rather than a strip of it:
         // there is no "drop zone" in this design, and aiming at one would be worse than
         // the gesture it replaces.
+        #if OBOLO_MAIL_PREVIEW
+        // The same one destination, which also takes files for Import to read and shows
+        // the drop overlay while they hover. A backup still goes to `ImportCoordinator`.
+        .modifier(ImportDropTarget(model: model))
+        #else
         .onDrop(of: [.fileURL], isTargeted: nil) { providers, _ in
             ImportCoordinator.handleDrop(providers: providers, model: model)
         }
+        #endif
     }
 
     private var searchAction: (() -> Void)? {

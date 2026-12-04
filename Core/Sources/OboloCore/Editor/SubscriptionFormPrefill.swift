@@ -25,6 +25,10 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
     /// the logo immediately before Save instead of waiting until after Save.
     public var logoData: Data?
     public var darkLogoData: Data?
+    /// The category a known service belongs in. Nil leaves the template's.
+    public var categoryID: Category.ID?
+    /// The service's account page, as text for the More options field. Nil leaves it empty.
+    public var manageURLText: String?
 
     public init(
         name: String? = nil,
@@ -41,7 +45,9 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
         paymentMethod: String? = nil,
         nextRenewalDate: BillingDay? = nil,
         logoData: Data? = nil,
-        darkLogoData: Data? = nil
+        darkLogoData: Data? = nil,
+        categoryID: Category.ID? = nil,
+        manageURLText: String? = nil
     ) {
         self.name = name
         self.price = price
@@ -58,5 +64,7 @@ public struct SubscriptionFormPrefill: Equatable, Sendable {
         self.nextRenewalDate = nextRenewalDate
         self.logoData = logoData
         self.darkLogoData = darkLogoData
+        self.categoryID = categoryID
+        self.manageURLText = manageURLText
     }
 }

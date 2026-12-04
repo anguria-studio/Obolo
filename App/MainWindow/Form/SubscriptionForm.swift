@@ -63,6 +63,12 @@ struct SubscriptionForm: View {
     /// The earlier prices added while this sheet is open: removing one puts the start
     /// date back as it was.
     @State private var earlierAdded: [PriceCardPresentation.Earlier] = []
+    /// The services matching the name typed so far (New only).
+    @State private var suggest = ServiceSuggest()
+    /// Which of website, category and account page the list filled, and which are the user's.
+    @State private var serviceFill: ServiceFill
+    /// The panel's keys, while it shows.
+    @State private var suggestKeys = ServiceSuggestKeys()
     #endif
 
     private enum LogoFetchState: Equatable {
@@ -113,6 +119,13 @@ struct SubscriptionForm: View {
             draft = SubscriptionDraft(copy, isNew: false, calendar: model.calendar)
         }
         _draft = State(initialValue: draft)
+        #if OBOLO_MAIL_PREVIEW
+        if case .add(let prefill) = mode {
+            _serviceFill = State(initialValue: ServiceFill(newSheet: draft, prefill: prefill))
+        } else {
+            _serviceFill = State(initialValue: ServiceFill(opened: ServiceFill.Values(draft), fillable: []))
+        }
+        #endif
         _cancelEnd = State(initialValue: BillingDay(model.today, calendar: model.calendar))
         _isOtherCycle = State(initialValue: Self.isOther(draft.cycle))
 
@@ -221,6 +234,18 @@ struct SubscriptionForm: View {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(DS.Palette.lineStrong, lineWidth: DS.hairline)
         )
+        #if OBOLO_MAIL_PREVIEW
+        // Above the cards and outside the sheet's click-outside, so a click on a row reaches
+        // the row and the Name field keeps the keyboard.
+        .overlayPreferenceValue(NameFieldAnchor.self) { anchor in suggestionPanel(under: anchor) }
+        .onChange(of: draft.name) { _, _ in nameChanged() }
+        .onChange(of: focus) { left, new in focusChanged(from: left, to: new) }
+        .onChange(of: suggest.isOpen) { _, open in suggestOpenChanged(open) }
+        .onChange(of: isIconOpen || isCategoryOpen) { _, open in if open { suggest.close() } }
+        .onChange(of: draftDomain) { _, _ in websiteChanged() }
+        .onAppear { suggestAppeared() }
+        .onDisappear { suggestKeys.stop() }
+        #endif
         // A price stays as typed while its field has focus, and is written out with the
         // currency's fraction digits once the person leaves it: "108,8" → "108,80".
         .onChange(of: focus) { left, _ in
@@ -349,6 +374,9 @@ struct SubscriptionForm: View {
                         .font(DSFonts.font(DSFonts.sansRegular, size: 22))
                         .foregroundStyle(DS.Palette.ink)
                         .focused($focus, equals: .name)
+                        #if OBOLO_MAIL_PREVIEW
+                        .anchorPreference(key: NameFieldAnchor.self, value: .bounds) { $0 }
+                        #endif
                 }
             }
             .padding(.vertical, 14)
@@ -568,6 +596,9 @@ struct SubscriptionForm: View {
                         trailing: isSelected ? "✓" : "\(model.activeCount(in: category.id))"
                     ) {
                         draft.categoryID = category.id
+                        #if OBOLO_MAIL_PREVIEW
+                        serviceFill.choose(.category)
+                        #endif
                         isCategoryOpen = false
                     }
                     .id(category.id)
@@ -1080,6 +1111,14 @@ struct SubscriptionForm: View {
     // MARK: - Save
 
     private func submit() {
+        #if OBOLO_MAIL_PREVIEW
+        // ↩ straight from the Name field never leaves it: a name typed out exactly is filled
+        // from the list here, by the same rule, and takes the logo the list keeps.
+        if isNew, let service = services.service(named: draft.name) {
+            fill(from: service, setsName: false)
+            websiteChanged()
+        }
+        #endif
         guard hasConfirmedCycle, !isPriceBlocked, model.activeSheet?.id == sheetID,
               let subscription = draft.subscription() else { return }
         #if OBOLO_MAIL_PREVIEW
@@ -1907,6 +1946,96 @@ extension SubscriptionForm {
             let target = field(for: change.focus)
             Task { @MainActor in focus = target }
         }
+    }
+
+    // MARK: Services (New only)
+
+    /// The sheet is a New subscription (also from Import); never Edit or Duplicate.
+    private var isNew: Bool {
+        if case .add = mode { return true }
+        return false
+    }
+
+    private var services: ServiceCatalog { model.mailImport.services }
+
+    /// The panel under the Name field, while it is open.
+    @ViewBuilder
+    private func suggestionPanel(under anchor: Anchor<CGRect>?) -> some View {
+        if isNew, suggest.isOpen, let anchor {
+            GeometryReader { proxy in
+                let field = proxy[anchor]
+                ServiceSuggestPanel(
+                    rows: suggest.rows,
+                    highlighted: suggest.highlighted,
+                    category: { model.category(ServiceCatalog.categoryID(for: $0.category, in: model.document.categories)) },
+                    logo: { model.mailImport.serviceLogos.images(for: $0) },
+                    onHover: { suggest.hover($0) },
+                    onPick: { index in
+                        if let service = suggest.click(index) { fill(from: service, setsName: true) }
+                    }
+                )
+                // Its left edge under the name's first letter, just below the field.
+                .offset(x: field.minX, y: field.maxY + 10)
+            }
+        }
+    }
+
+    /// Fills the name (from a pick) and the website, category and account page the user has
+    /// not made their own, by `ServiceFill`'s rule.
+    private func fill(from service: ServiceCatalog.Service, setsName: Bool) {
+        let categoryID = ServiceCatalog.categoryID(for: service.category, in: model.document.categories)
+        (draft, serviceFill) = serviceFill.applying(service, categoryID: categoryID, to: draft, setsName: setsName)
+    }
+
+    /// The Name field changed while it had focus: the panel follows what was typed.
+    private func nameChanged() {
+        guard isNew, focus == .name else { return }
+        suggest.typed(draft.name, in: services)
+    }
+
+    /// Focus moved. Leaving Name closes the panel, and a name that is a service's exactly
+    /// fills what the user has not made their own.
+    private func focusChanged(from left: Field?, to new: Field?) {
+        guard isNew, left == .name, new != .name else { return }
+        suggest.close()
+        if let service = services.service(named: draft.name) { fill(from: service, setsName: false) }
+    }
+
+    /// A key while the panel shows: true when the panel used it.
+    private func suggestKey(_ key: ServiceSuggest.Key) -> Bool {
+        guard isNew, focus == .name else { return false }
+        switch suggest.press(key, typed: draft.name) {
+        case .passOn: return false
+        case .handled: return true
+        case .pick(let service):
+            fill(from: service, setsName: true)
+            return true
+        }
+    }
+
+    /// The panel opened or closed: its keys go to it only while it shows.
+    private func suggestOpenChanged(_ open: Bool) {
+        if open {
+            suggestKeys.start { suggestKey($0) }
+        } else {
+            suggestKeys.stop()
+        }
+    }
+
+    /// The website changed: a logo the service list keeps for it is shown at once, with no
+    /// request. Anything else is fetched after Save, as before.
+    private func websiteChanged() {
+        guard isNew, let domain = draftDomain, fetchedLogoDomain != domain, Self.isLogoMode(draft.icon),
+              let cached = model.mailImport.serviceLogos.logo(for: domain) else { return }
+        fetchedLogo = AppModel.FetchedLogo(logo: cached.data.logo, dark: cached.data.dark)
+        fetchedLogoDomain = domain
+    }
+
+    /// The sheet opened: a New one starts the service logo prefetch (once per launch).
+    private func suggestAppeared() {
+        guard isNew else { return }
+        model.mailImport.startServiceLogos(model)
+        websiteChanged()
     }
 
     /// A click on the sheet outside every control. One that lands in a text field is that

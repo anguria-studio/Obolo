@@ -90,6 +90,15 @@ final class MailFinder {
     /// The day the mail's results on screen were built as of (the scan's): a rebuild with
     /// files uses it, so adding a file never changes a mail row. Nil with no mail results.
     @ObservationIgnored private(set) var mailAsOf: Date?
+    /// Message-ID → the index in `scanAccounts` of the account the message was read from, for
+    /// the emails behind the results: VIEW ↗ opens each in its own account
+    /// (`MailFinderPresentation.gmailAccount(for:in:)`). An index, never an address, so a
+    /// removed account's placeholder in `scanAccounts` covers its messages too. Kept with the
+    /// results; empty for results kept by an earlier build, and for files.
+    private(set) var messageAccounts: [String: Int] = [:]
+    /// The running email scan, and where it says each listed message was read from. Dropped as
+    /// the scan ends, with the listings it holds.
+    @ObservationIgnored private var scanMessageAccount: (scan: MailScan, account: @MainActor (String) -> Int?)?
     @ObservationIgnored private var fileWork: Task<Void, Never>?
     /// What Import showed before the files were read, to return to as they end.
     @ObservationIgnored private var phaseBeforeFiles: Phase = .connect
@@ -226,6 +235,8 @@ final class MailFinder {
         Task.detached(priority: .utility) { MailExtraction.prewarmSession() }
         Self.log.notice("Email scan started. Accounts: \(plan.sessions.count). Listings: \(plan.scopes.count).")
         let scan = MailScan(scopes: plan.scopes, asOf: asOf)
+        scanMessageAccount = (scan, plan.messageAccount)
+        defer { if scanMessageAccount?.scan === scan { scanMessageAccount = nil } }
         attach(scan)
         do {
             try await scan.run(using: plan.source)
@@ -389,6 +400,8 @@ final class MailFinder {
         currentScan = nil
         stored = nil
         mailAsOf = nil
+        messageAccounts = [:]
+        scanMessageAccount = nil
         lastReport = nil
         hasReport = false
         candidates = []
@@ -456,6 +469,19 @@ final class MailFinder {
                                             files: fileEvidence, asOf: mailAsOf ?? Date())
         candidates = result.candidates
         dismissed = result.dismissed
+        recordMessageAccounts(scan: scan, result: result)
+    }
+
+    /// While an email scan runs, which account each email behind the results was read from.
+    /// Afterwards the record stays as it was: files read later add no email to it.
+    private func recordMessageAccounts(scan: MailScan?, result: LedgerResult) {
+        guard let scan, let record = scanMessageAccount, record.scan === scan else { return }
+        var recorded = [String: Int]()
+        for item in ImportFileRules.evidence(of: result)
+        where item.file == nil && MailFinderPresentation.hasMessageID(item.messageID) {
+            if let index = record.account(item.messageID) { recorded[item.messageID] = index }
+        }
+        if recorded != messageAccounts { messageAccounts = recorded }
     }
 
     // MARK: Apple Mail
@@ -751,6 +777,7 @@ extension MailFinder {
         // Results of files alone are rebuilt as of now.
         mailAsOf = hasMail ? stored.mailAsOf ?? stored.endedAt : nil
         self.stored = (result, ImportFileRules.evidence(of: result), mailAsOf)
+        messageAccounts = stored.messageAccounts ?? [:]
         storedFiles = counts.files ?? 0
         error = stored.error
         phase = stored.ending.phase
@@ -776,7 +803,13 @@ extension MailFinder {
         var reader = fileReader
         if reader.defaultCurrency == nil { reader.defaultCurrency = defaultCurrency }
         let configuredReader = reader
+        // Chosen and dropped files are outside the sandbox container. Access is opened for
+        // every file before the read starts and closed when it ends or is stopped, so a
+        // file further down the list is still readable when its turn comes. URLs that
+        // carry no security scope answer false here and are read as before.
+        let access = picked.map { ($0, $0.startAccessingSecurityScopedResource()) }
         fileWork = Task { [weak self] in
+            defer { for (url, started) in access where started { url.stopAccessingSecurityScopedResource() } }
             for url in picked {
                 guard let self, !Task.isCancelled else { return }
                 let known = self.knownFileKeys()

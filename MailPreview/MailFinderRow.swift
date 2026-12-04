@@ -275,10 +275,10 @@ struct FinderRowDetails<Trailing: View>: View {
     @ViewBuilder let trailing: () -> Trailing
 
     @State private var showsAll = false
-    @Environment(\.finderGmailAccount) private var gmailAccount
+    @Environment(\.finderGmailLinks) private var gmailLinks
 
     var body: some View {
-        let mails = MailFinderPresentation.mailLines(evidence, now: now, gmailAccount: gmailAccount)
+        let mails = MailFinderPresentation.mailLines(evidence, now: now, gmailLinks: gmailLinks)
         let shown = showsAll ? mails : Array(mails.prefix(MailFinderPresentation.mailsShown))
         VStack(alignment: .leading, spacing: 0) {
             Text(basis)

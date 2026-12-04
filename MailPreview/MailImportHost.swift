@@ -21,6 +21,8 @@ protocol ImportDockSink: AnyObject {
 protocol MailImportHost: AnyObject {
     var importLibrary: [Subscription] { get }
     var importBaseCurrency: String { get }
+    /// The user's categories, which a service from Obolo's list is filed under.
+    var importCategories: [OboloCore.Category] { get }
     var isImportLibraryLoaded: Bool { get }
     var isImportFormPresented: Bool { get }
     var activeImportSheetID: UUID? { get }
@@ -36,4 +38,5 @@ protocol MailImportHost: AnyObject {
 
 extension MailImportHost {
     var importBaseCurrency: String { "EUR" }
+    var importCategories: [OboloCore.Category] { OboloCore.Category.seeded }
 }

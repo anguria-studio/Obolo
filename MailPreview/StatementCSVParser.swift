@@ -75,6 +75,13 @@ enum StatementCSVParser {
         return detectLayout(in: text) != nil
     }
 
+    /// A transaction table `parse` would read: date, description and amount headers in one of
+    /// the first rows, with any of the delimiters. A dropped CSV with one is a statement,
+    /// whatever else its header says (`ImportDrop.csvKind`).
+    static func recognizesLayout(_ text: String) -> Bool {
+        detectLayout(in: text) != nil
+    }
+
     /// Decodes UTF-8 (with or without BOM), UTF-16 (with BOM), or Windows-1252 / Latin-1.
     static func decodeText(_ data: Data) -> String? {
         guard !data.isEmpty else { return nil }

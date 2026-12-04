@@ -342,29 +342,70 @@ enum MailFinderPresentation {
     }
 
     /// The pill of one source: a file chosen this session opens; an email with a Message-ID
-    /// opens in Gmail when `gmailAccount` (`certainGmailAccount`) holds it, else shows what
-    /// Obolo kept; anything else has none.
-    static func sourceLink(_ item: MailEvidence, gmailAccount: String?) -> SourceLink? {
+    /// opens in Gmail when `gmailAccount(for:in:)` names the account holding it, else shows
+    /// what Obolo kept; anything else has none.
+    static func sourceLink(_ item: MailEvidence, gmailLinks: GmailLinks) -> SourceLink? {
         if item.file != nil { return item.sourceURL.map(SourceLink.file) }
         guard hasMessageID(item.messageID) else { return nil }
-        if let gmailAccount, let url = gmailMessageURL(account: gmailAccount, messageID: item.messageID) {
+        if let account = gmailAccount(for: item.messageID, in: gmailLinks),
+           let url = gmailMessageURL(account: account, messageID: item.messageID) {
             return .gmail(url)
         }
         return .kept
     }
 
-    /// The one Gmail account that certainly holds every email in the results: exactly one
-    /// email account was read, it is Gmail (Google Workspace too) by its saved provider, the
-    /// known table, or its saved IMAP host, and its address is known (not the placeholder of
-    /// a removed account). Nil otherwise: which account holds a message is not kept.
-    static func certainGmailAccount(addresses: [String], saved: [SavedEmailAccount]) -> String? {
-        guard addresses.count == 1, let address = addresses.first,
-              address != EmailSetupPresentation.forgottenAccount, EmailProviders.isValidAddress(address) else { return nil }
+    /// What VIEW ↗ needs to open an email in the Gmail account it was read from.
+    struct GmailLinks: Equatable, Sendable {
+        /// Message-ID → the index of the account it was read from (`MailFinder.messageAccounts`).
+        var messageAccounts: [String: Int] = [:]
+        /// Per account read, in order: its address when it is Gmail, else nil
+        /// (`gmailAddress`). A removed account's placeholder is nil.
+        var gmailAccounts: [String?] = []
+        /// For a message with no record (results kept by an earlier build):
+        /// `certainGmailAccount`, the one Gmail account that holds every email.
+        var fallback: String? = nil
+
+        /// No email opens in Gmail: a demo, or nothing read.
+        static let none = GmailLinks()
+    }
+
+    /// The accounts read (`addresses`, in the scan's order, as `messageAccounts` counts them)
+    /// and the record of which account each message was read from, made ready for VIEW ↗.
+    static func gmailLinks(addresses: [String], messageAccounts: [String: Int],
+                           saved: [SavedEmailAccount]) -> GmailLinks {
+        GmailLinks(messageAccounts: messageAccounts,
+                   gmailAccounts: addresses.map { gmailAddress($0, saved: saved) },
+                   fallback: certainGmailAccount(addresses: addresses, saved: saved))
+    }
+
+    /// The Gmail account to open one message in, or nil to show what Obolo kept. A message
+    /// whose account is recorded opens there only when that account is Gmail; the record is
+    /// never overridden by the fallback, so a message read from iCloud never opens in Gmail.
+    /// A message with no record opens only where every email certainly is.
+    static func gmailAccount(for messageID: String, in links: GmailLinks) -> String? {
+        guard hasMessageID(messageID) else { return nil }
+        guard let index = links.messageAccounts[messageID] else { return links.fallback }
+        return links.gmailAccounts.indices.contains(index) ? links.gmailAccounts[index] : nil
+    }
+
+    /// `address` when it is a Gmail account (Google Workspace too) by its saved provider, the
+    /// known table, or its saved IMAP host, and a real address (not the placeholder of a
+    /// removed account). Nil otherwise.
+    static func gmailAddress(_ address: String, saved: [SavedEmailAccount]) -> String? {
+        guard address != EmailSetupPresentation.forgottenAccount, EmailProviders.isValidAddress(address) else { return nil }
         let account = saved.first { $0.id == SavedEmailAccount.id(for: address) }
         let provider = sourceProvider(address: address, saved: account?.providerID)
         let google = provider == .gmail || provider == .googleWorkspace
             || account?.host.lowercased() == EmailProvider.gmail.host
         return google ? address : nil
+    }
+
+    /// The one Gmail account that certainly holds every email in the results: exactly one
+    /// email account was read and it is Gmail (`gmailAddress`). Nil otherwise. What a message
+    /// with no record of its account falls back to.
+    static func certainGmailAccount(addresses: [String], saved: [SavedEmailAccount]) -> String? {
+        guard addresses.count == 1, let address = addresses.first else { return nil }
+        return gmailAddress(address, saved: saved)
     }
 
     /// The message in Gmail's web app, in `account`, found by its Message-ID:
@@ -401,9 +442,9 @@ enum MailFinderPresentation {
                     excerpt: line.excerpt.isEmpty ? nil : "“\(line.excerpt)”")
     }
 
-    /// The evidence, newest first. `gmailAccount`: see `sourceLink`.
+    /// The evidence, newest first. `gmailLinks`: see `sourceLink`.
     static func mailLines(_ evidence: [MailEvidence], now: Date, locale: Locale = .current,
-                          gmailAccount: String? = nil) -> [MailLine] {
+                          gmailLinks: GmailLinks = .none) -> [MailLine] {
         evidence.sorted { $0.date > $1.date }.map { item in
             var details: [String] = []
             if item.isIntroductoryAmount { details.append("Introductory price") }
@@ -419,7 +460,7 @@ enum MailFinderPresentation {
                             notable: [.priceChange, .paymentFailed, .refund].contains(item.kind),
                             subject: file.map(fileTitle) ?? (item.subject.isEmpty ? "(no subject)" : item.subject), amount: amount,
                             inferred: item.certainty == .inferred, details: details, excerpt: item.excerpt,
-                            link: sourceLink(item, gmailAccount: gmailAccount), sender: item.sender,
+                            link: sourceLink(item, gmailLinks: gmailLinks), sender: item.sender,
                             fullDate: day(item.date, locale: locale), isFile: file != nil)
         }
     }

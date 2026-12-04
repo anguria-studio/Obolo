@@ -471,11 +471,14 @@ extension MailFinderPresentation {
 
     // MARK: - Files
 
-    /// The Files card: PDF invoices/receipts and CSV bank statements (no drag-and-drop yet).
-    static let filesTitle = "Choose invoices, receipts, or statements"
-    static let filesTypes = "PDF, CSV"
+    /// The Files card, a drop area for PDF invoices/receipts and CSV bank statements.
+    static let filesTitle = "Drop statements, invoices or exports"
+    /// The types Import reads: the Files card, Add ▾ › Import files… and Settings › Data.
+    static let filesTypes = "PDF · CSV"
     /// Settings › Data's Files row.
-    static let filesDescription = "Invoices, receipts, and bank statements: PDF, CSV."
+    static let filesDescription = "Bank statements, invoices and CSV exports: \(filesTypes)."
+    /// Choose files… and Add files… while they work.
+    static let filesHelp = "PDF invoices and receipts, or CSV bank statements, read on this Mac"
     /// Why choosing files is off: email or files are being read.
     static let filesUnavailable = "Available once the current reading ends."
 
@@ -495,10 +498,12 @@ extension MailFinderPresentation {
         /// Why the row is off, when it is.
         let help: String?
 
-        /// What VoiceOver reads: "Import files, PDF".
+        /// What VoiceOver reads: "Import files, PDF, CSV". A middle dot is read as a comma,
+        /// the pause it stands for, rather than spoken.
         var accessibilityLabel: String {
             let name = title.hasSuffix("…") ? String(title.dropLast()) : title
             return ([name] + [detail, shortcut].compactMap { $0 }).joined(separator: ", ")
+                .replacingOccurrences(of: " · ", with: ", ")
         }
     }
 
