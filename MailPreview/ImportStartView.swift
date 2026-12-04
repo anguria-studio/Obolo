@@ -102,7 +102,7 @@ struct ImportStartView: View {
                 .buttonStyle(DSSecondaryButtonStyle(height: 30))
                 .dsFocusRing(Capsule())
                 .disabled(!mailImport.canChooseFiles)
-                .help(mailImport.chooseFilesUnavailableReason ?? "PDF invoices and receipts, read on this Mac")
+                .help(mailImport.chooseFilesUnavailableReason ?? "PDF invoices and receipts, or CSV bank statements, read on this Mac")
                 .accessibilityIdentifier("import.chooseFiles")
         }
         .frame(minHeight: 68)

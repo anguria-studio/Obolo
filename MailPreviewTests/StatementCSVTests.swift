@@ -1,0 +1,286 @@
+import Foundation
+import OboloCore
+import Testing
+
+/// Bank and card statement CSV parsing, merchant normalization (deterministic + mocked LLM
+/// fallback), and end-to-end integration into `ImportFileReader` and `SubscriptionLedger`.
+@Suite struct StatementCSVTests {
+    typealias P = MailFinderPresentation
+
+    private static let gmtCalendar: Calendar = {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .gmt
+        return cal
+    }()
+
+    private func day(_ iso: String) -> Date {
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        return DateComponents(calendar: Self.gmtCalendar, timeZone: .gmt, year: parts[0], month: parts[1], day: parts[2]).date!
+    }
+
+    // MARK: - Parser: Real-world bank & card statement shapes
+
+    @Test func revolutStyleCSVSkipsPendingRevertedAndInternalMovements() throws {
+        let csv = """
+        Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance
+        TOPUP,Current,2026-07-01 09:00:00,2026-07-01 09:00:01,Apple Pay Top-Up,500.00,0.00,EUR,COMPLETED,500.00
+        CARD_PAYMENT,Current,2026-07-10 11:20:00,2026-07-11 04:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,0.00,EUR,COMPLETED,486.01
+        CARD_PAYMENT,Current,2026-07-12 08:00:00,,NETFLIX.COM AMSTERDAM NL,-13.99,0.00,EUR,REVERTED,486.01
+        CARD_PAYMENT,Current,2026-07-15 10:15:00,,APPLE.COM/BILL 800-275-2273 IE,-2.99,0.00,EUR,PENDING,483.02
+        EXCHANGE,Current,2026-07-18 12:00:00,2026-07-18 12:00:00,Exchanged to USD,-50.00,0.00,EUR,COMPLETED,436.01
+        CARD_PAYMENT,Current,2026-08-10 11:20:00,2026-08-11 04:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,0.00,EUR,COMPLETED,422.02
+        CARD_PAYMENT,Current,2026-09-10 11:20:00,2026-09-11 04:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,0.00,EUR,COMPLETED,408.03
+        CARD_PAYMENT,Current,2026-10-10 11:20:00,2026-10-11 04:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,0.00,EUR,COMPLETED,394.04
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv))
+        #expect(parsed.transactions.count == 4)
+        #expect(parsed.transactions.allSatisfy { $0.direction == .debit && $0.amount == Decimal(string: "13.99") && $0.currency == "EUR" })
+        #expect(parsed.transactions.map(\.date) == [day("2026-07-10"), day("2026-08-10"), day("2026-09-10"), day("2026-10-10")])
+        #expect(parsed.transactions[0].rowNumber == 3)
+    }
+
+    @Test func italianBankSemicolonCSVWithPreambleSplitDebitCreditAndWindows1252() throws {
+        let csv = """
+        Banca Esempio S.p.A.;;;;
+        Conto corrente;IT60X0542811101000000123456;;;
+        Divisa;EUR;;;
+        ;;;;
+        Data operazione;Data valuta;Descrizione;Addebiti;Accrediti
+        15/06/2026;15/06/2026;ADDEBITO DIRETTO SDD FASTWEB SPA;29,95;
+        15/07/2026;15/07/2026;ADDEBITO DIRETTO SDD FASTWEB SPA;29,95;
+        20/07/2026;20/07/2026;Stipendio luglio;;2.450,00
+        15/08/2026;15/08/2026;ADDEBITO DIRETTO SDD FASTWEB SPA;29,95;
+        15/09/2026;15/09/2026;ADDEBITO DIRETTO SDD FASTWEB SPA;29,95;
+        18/09/2026;18/09/2026;PAGAMENTO POS CAFÉ ROMA;3,50;
+        """
+        let data = try #require(csv.data(using: .windowsCP1252))
+        let parsed = try #require(StatementCSVParser.parse(data))
+        #expect(parsed.inferredCurrency == "EUR")
+        // Stipendio matches salary/stipendio noise filter; 4 Fastweb + 1 Café Roma remain.
+        #expect(parsed.transactions.count == 5)
+        let fastweb = parsed.transactions.filter { $0.rawDescription.contains("FASTWEB") }
+        #expect(fastweb.count == 4)
+        #expect(fastweb.map(\.date) == [day("2026-06-15"), day("2026-07-15"), day("2026-08-15"), day("2026-09-15")])
+        #expect(fastweb.allSatisfy { $0.amount == Decimal(string: "29.95") && $0.currency == "EUR" && $0.direction == .debit })
+        #expect(parsed.transactions.last?.rawDescription.contains("CAFÉ") == true)
+    }
+
+    @Test func usCreditCardPositiveChargesAndMDYDateDisambiguation() throws {
+        let csv = """
+        Transaction Date,Clearing Date,Description,Merchant,Category,Type,Amount (USD)
+        07/20/2026,07/21/2026,SPOTIFY USA NEW YORK NY,Spotify,Entertainment,Purchase,11.99
+        08/20/2026,08/21/2026,SPOTIFY USA NEW YORK NY,Spotify,Entertainment,Purchase,11.99
+        08/25/2026,08/25/2026,ACH DEPOSIT INTERNET TRANSFER,Autopay Payment Thank You,Payment,Payment,-250.00
+        09/20/2026,09/21/2026,SPOTIFY USA NEW YORK NY,Spotify,Entertainment,Purchase,11.99
+        10/20/2026,10/21/2026,SPOTIFY USA NEW YORK NY,Spotify,Entertainment,Purchase,11.99
+        10/22/2026,10/23/2026,SPOTIFY USA NEW YORK NY,Spotify,Entertainment,Refund,(11.99)
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv))
+        #expect(parsed.inferredCurrency == "USD")
+        // Autopay payment is filtered as internal noise; 4 Spotify purchases + 1 refund remain.
+        #expect(parsed.transactions.count == 5)
+        let debits = parsed.transactions.filter { $0.direction == .debit }
+        let credits = parsed.transactions.filter { $0.direction == .credit }
+        #expect(debits.count == 4)
+        #expect(credits.count == 1)
+        #expect(debits.map(\.date) == [day("2026-07-20"), day("2026-08-20"), day("2026-09-20"), day("2026-10-20")])
+        #expect(credits[0].date == day("2026-10-22") && credits[0].amount == Decimal(string: "11.99"))
+    }
+
+    @Test func dutchINGStyleCompactDateAndDirectionColumn() throws {
+        let csv = """
+        Datum;Naam / Omschrijving;Af Bij;Bedrag (EUR);Mededelingen
+        20260705;CLAUDE.AI SAN FRANCISCO US;Af;20,00;Betaalautomaat
+        20260805;CLAUDE.AI SAN FRANCISCO US;Af;20,00;Betaalautomaat
+        20260810;ACME CORP;Bij;100,00;Overboeking
+        20260905;CLAUDE.AI SAN FRANCISCO US;Af;20,00;Betaalautomaat
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv))
+        #expect(parsed.transactions.count == 4)
+        #expect(parsed.transactions[0].date == day("2026-07-05") && parsed.transactions[0].direction == .debit)
+        #expect(parsed.transactions[2].direction == .credit)
+    }
+
+    @Test func oboloSubscriptionListCSVIsNotMistakenForABankStatement() {
+        let subscriptionCSV = """
+        Name,Price,Currency,Billing Cycle,First Payment,Status
+        Netflix,13.99,EUR,Monthly,2026-01-10,Active
+        Spotify,10.99,EUR,Monthly,2026-02-10,Active
+        """
+        #expect(StatementCSVParser.parse(subscriptionCSV) == nil)
+    }
+
+    // MARK: - Merchant normalization & batched LLM fallback
+
+    @Test func deterministicCleanerNormalizesCommonCardAndDirectDebitDescriptors() {
+        let apple = StatementMerchantNormalizer.clean("APPLE.COM/BILL 800-275-2273 IE")
+        #expect(apple.merchant.name == "Apple")
+        #expect(apple.merchant.domain == "apple.com")
+        #expect(apple.channel == .appStore)
+        #expect(!apple.needsLLM)
+
+        let netflix = StatementMerchantNormalizer.clean("CRV*NETFLIX.COM AMSTERDAM NL")
+        #expect(netflix.merchant.key == "netflix")
+        #expect(netflix.merchant.domain == "netflix.com")
+        #expect(netflix.channel == .processor)
+        #expect(!netflix.needsLLM)
+
+        let spotify = StatementMerchantNormalizer.clean("PAYPAL *SPOTIFY 35314369001 LU")
+        #expect(spotify.merchant.key == "spotify")
+        #expect(spotify.channel == .payPal)
+        #expect(!spotify.needsLLM)
+
+        let youtube = StatementMerchantNormalizer.clean("GOOGLE *YOUTUBE PREMIUM G.CO/HELPPAY#")
+        #expect(youtube.channel == .googlePlay)
+        #expect(youtube.merchant.key.contains("youtube"))
+
+        let cryptic = StatementMerchantNormalizer.clean("MSFT *E0100Q9X2 IE")
+        #expect(cryptic.needsLLM)
+
+        // Clean multi-word merchant names (as in Revolut/N26 statements) never trigger the LLM.
+        #expect(!StatementMerchantNormalizer.clean("Bar Tabacchi San Marco").needsLLM)
+        #expect(!StatementMerchantNormalizer.clean("Carrefour Express Via Roma").needsLLM)
+        #expect(!StatementMerchantNormalizer.clean("Farmacia Centrale Srl").needsLLM)
+    }
+
+    @Test func personalTransfersAreFilteredOutOfStatementTransactions() throws {
+        let csv = """
+        Date,Description,Amount,Currency
+        2026-07-05,Transfer to Marco Rossi,-45.00,EUR
+        2026-07-10,Payment from Jane Smith,30.00,EUR
+        2026-07-12,Bonifico a Luca Bianchi,-120.00,EUR
+        2026-07-15,NETFLIX.COM AMSTERDAM NL,-13.99,EUR
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv))
+        #expect(parsed.transactions.count == 1)
+        #expect(parsed.transactions[0].rawDescription.contains("NETFLIX"))
+    }
+
+    @Test func batchedLLMFallbackOnlyRunsForRecurringCrypticDescriptors() async throws {
+        let csv = """
+        Date,Description,Amount,Currency
+        2026-07-05,NETFLIX.COM AMSTERDAM NL,-13.99,EUR
+        2026-08-05,NETFLIX.COM AMSTERDAM NL,-13.99,EUR
+        2026-09-05,NETFLIX.COM AMSTERDAM NL,-13.99,EUR
+        2026-10-05,NETFLIX.COM AMSTERDAM NL,-13.99,EUR
+        2026-07-12,MSFT *E0100Q IE,-7.00,EUR
+        2026-08-12,MSFT *E0100Q IE,-7.00,EUR
+        2026-09-12,MSFT *E0100Q IE,-7.00,EUR
+        2026-10-12,MSFT *E0100Q IE,-7.00,EUR
+        2026-08-19,SHP*ONE-OFF 8821,-19.50,EUR
+        2026-07-01,BNK FEE*001,-2.00,EUR
+        2026-08-01,BNK FEE*001,-2.00,EUR
+        """
+        let statement = try #require(StatementCSVParser.parse(csv))
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var batches: [[String]] = []
+            func record(_ batch: [String]) { lock.withLock { batches.append(batch) } }
+        }
+        let recorder = Recorder()
+
+        let evidence = try await StatementMerchantNormalizer.evidence(
+            from: statement,
+            fileKey: "file:abc123",
+            fileName: "bank.csv",
+            sourceURL: nil
+        ) { descriptors in
+            recorder.record(descriptors)
+            var result: [String: StatementMerchantNormalizer.ModelMerchant] = [:]
+            for d in descriptors {
+                if d.contains("MSFT") {
+                    result[d] = .init(name: "Microsoft 365", domain: "microsoft.com", isNonMerchant: false)
+                } else if d.contains("BNK FEE") {
+                    result[d] = .init(name: "", domain: nil, isNonMerchant: true)
+                }
+            }
+            return result
+        }
+
+        // Only the 2 recurring cryptic descriptors were sent in 1 batch; Netflix (clean domain)
+        // and the single one-off cryptic row were never sent to the model.
+        #expect(recorder.batches.count == 1)
+        #expect(recorder.batches[0].count == 2)
+        #expect(recorder.batches[0].contains { $0.contains("MSFT") })
+        #expect(recorder.batches[0].contains { $0.contains("BNK FEE") })
+        #expect(!recorder.batches[0].contains { $0.contains("NETFLIX") })
+        #expect(!recorder.batches[0].contains { $0.contains("SHP*ONE-OFF") })
+
+        // BNK FEE rows were filtered out via isNonMerchant=true; MSFT became Microsoft 365.
+        let msft = evidence.filter { $0.merchant.name == "Microsoft 365" }
+        #expect(msft.count == 4)
+        #expect(msft.first?.merchant.domain == "microsoft.com")
+        #expect(!evidence.contains { $0.excerpt.contains("BNK FEE") })
+    }
+
+    // MARK: - End-to-end ImportFileReader + SubscriptionLedger + Email Merge
+
+    @Test func csvStatementDetectsSubscriptionsAndMergesWithEmailReceipts() async throws {
+        let csv = """
+        Started Date,Description,Amount,Currency,State
+        2026-07-17 09:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,EUR,COMPLETED
+        2026-08-17 09:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,EUR,COMPLETED
+        2026-09-19 09:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,EUR,COMPLETED
+        2026-10-17 09:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,EUR,COMPLETED
+        2026-11-17 09:00:00,NETFLIX.COM AMSTERDAM NL,-13.99,EUR,COMPLETED
+        2026-07-22 10:00:00,BLUE BOTTLE COFFEE,-5.40,EUR,COMPLETED
+        2026-08-03 10:00:00,LOCAL SUPERMARKET,-64.20,EUR,COMPLETED
+        """
+        let data = Data(csv.utf8)
+        let reader = ImportFileReader(extractDocument: { _ in [] }, defaultCurrency: "EUR")
+        let read = await reader.read(data, name: "revolut-2026.csv", fileDate: nil, url: nil)
+        #expect(read.outcome == .found)
+        #expect(read.evidence.count == 7)
+
+        // All rows share one base file key so duplicate detection and source counts treat the CSV as 1 file.
+        let baseKeys = Set(read.evidence.map { ImportFileReader.baseKey(of: $0.messageID) })
+        #expect(baseKeys == [read.key!])
+        #expect(P.sources(read.evidence) == "1 file")
+
+        // An email receipt on 17 Sep for the same 13.99 € merges with the 19 Sep bank settlement
+        // into one payment (within the 5-day restated charge window), leaving 5 total monthly payments.
+        let emailReceipt = MailEvidence(
+            messageID: "<sep@netflix.com>",
+            date: day("2026-09-17"),
+            channel: .direct,
+            merchant: MerchantIdentity(name: "Netflix", key: "netflix", domain: "netflix.com"),
+            kind: .charge,
+            amount: Decimal(string: "13.99"),
+            currency: "EUR",
+            subject: "Your Netflix receipt"
+        )
+        let merged = ImportFileRules.merged(mail: [emailReceipt], files: read.evidence)
+        let ledger = SubscriptionLedger.build(from: merged, asOf: day("2026-12-04"))
+
+        let netflix = try #require(ledger.candidates.first { $0.merchant.key == "netflix" })
+        #expect(netflix.confidence == .confirmed)
+        #expect(netflix.cycle == .monthly)
+        #expect(netflix.price == Decimal(string: "13.99"))
+        #expect(netflix.currency == "EUR")
+        #expect(P.sources(netflix.evidence) == "1 email and 1 file")
+
+        // One-off coffee and supermarket purchases are dismissed, never proposed as subscriptions.
+        #expect(!ledger.candidates.contains { $0.merchant.key.contains("coffee") || $0.merchant.key.contains("supermarket") })
+
+        // A CSV-only candidate must never claim its date came from a purchase confirmation email.
+        let csvOnlyLedger = SubscriptionLedger.build(from: read.evidence, asOf: day("2026-12-04"))
+        let csvOnlyNetflix = try #require(csvOnlyLedger.candidates.first { $0.merchant.key == "netflix" })
+        #expect(!csvOnlyNetflix.prefill.usesPurchaseEmailDate)
+
+        // Presentation formats CSV evidence with "Payment · CSV" and row number.
+        let lines = P.mailLines(netflix.evidence, now: day("2026-12-04"))
+        let csvLine = try #require(lines.first { $0.isFile })
+        #expect(csvLine.kind == "Payment · CSV")
+        #expect(csvLine.subject.hasPrefix("revolut-2026.csv, row "))
+    }
+
+    @Test func fileSourceDecodesLegacyPDFPayloadWithoutKindOrRow() throws {
+        let legacy = Data(#"{"name":"invoice.pdf","page":2}"#.utf8)
+        let decoded = try JSONDecoder().decode(FileSource.self, from: legacy)
+        #expect(decoded.name == "invoice.pdf")
+        #expect(decoded.kind == .pdf)
+        #expect(decoded.page == 2)
+        #expect(decoded.row == nil)
+        #expect(!decoded.dateIsGuess)
+    }
+}

@@ -85,6 +85,8 @@ struct MailFinderResultsView: View {
             MailFinderPresentation.sortsAsAdded(isAdded: actionsByID[$0.id] == .added,
                                                 addedThisVisit: addedThisVisit.contains($0.id))
         }
+        let libraryByID = Dictionary(library.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let now = Calendar.current.startOfDay(for: Date())
         let cards = MailFinderPresentation.cards(state, alreadyAdded: groups.inLibrary.count,
                                                  notSubscriptions: finder.dismissed.count)
         VStack(spacing: 0) {
@@ -93,14 +95,17 @@ struct MailFinderResultsView: View {
                    added: actionsByID.values.filter { $0 == .added }.count)
             if finder.phase == .scanning { progressArea }
             ScrollView(.vertical) {
-                VStack(spacing: 8) {
+                // LazyVStack all the way down so expanding hundreds/thousands of bank-statement
+                // rows in "Not subscriptions" materializes only the rows visible in the viewport.
+                LazyVStack(spacing: 8) {
                     if let interruption = MailFinderPresentation.interruption(progress) { interruptionCard(interruption) }
                     // An error kept with results that are back on their Start phase.
                     if finder.phase == .connect, let error = finder.error { notice(error) }
-                    listCard(ordered, actions: actionsByID)
-                    if cards.contains(.alreadyAdded) { alreadyAddedCard(groups.inLibrary) }
+                    listCard(ordered, actions: actionsByID, libraryByID: libraryByID, now: now)
+                    if cards.contains(.alreadyAdded) { alreadyAddedCard(groups.inLibrary, now: now) }
                     if cards.contains(.notSubscriptions) {
-                        notSubscriptionsCard(MailFinderPresentation.notSubscriptionsOrdered(finder.dismissed))
+                        notSubscriptionsCard(MailFinderPresentation.notSubscriptionsOrdered(finder.dismissed),
+                                             libraryByID: libraryByID, now: now)
                     }
                     fileNotices
                     if finder.unavailableFolders > 0 {
@@ -213,13 +218,14 @@ struct MailFinderResultsView: View {
 
     // MARK: List
 
-    private func listCard(_ main: [SubscriptionCandidate], actions rowActions: [String: MailFinderPresentation.RowAction]) -> some View {
-        let now = Date()
-        return VStack(spacing: 0) {
-            ForEach(Array(main.enumerated()), id: \.element.id) { index, candidate in
-                if index > 0 { FinderDivider() }
+    private func listCard(_ main: [SubscriptionCandidate], actions rowActions: [String: MailFinderPresentation.RowAction],
+                          libraryByID: [Subscription.ID: Subscription], now: Date) -> some View {
+        let firstID = main.first?.id
+        return LazyVStack(spacing: 0) {
+            ForEach(main) { candidate in
+                if candidate.id != firstID { FinderDivider() }
                 let addedID = addedID(candidate)
-                let existing = addedID.flatMap { id in library.first { $0.id == id } }.map { [$0] }
+                let existing = addedID.flatMap { libraryByID[$0] }.map { [$0] }
                     ?? MailFinderPresentation.libraryMatches(candidate, in: library)
                 let rowAction = rowActions[candidate.id] ?? .add
                 MailFinderRow(
@@ -365,12 +371,15 @@ struct MailFinderResultsView: View {
     // MARK: Already added, not subscriptions
 
     /// A card under its mono label ("Already added · 9"), its first rows, then "Show N more".
+    /// Uses `LazyVStack` at both the card and row levels so expanding large statement lists stays fluid.
     private func labeledCard<Item: Identifiable, Row: View>(_ card: MailFinderPresentation.Card, items: [Item],
                                                             @ViewBuilder row: @escaping (Item) -> Row) -> some View {
         let expanded = expandedCards.contains(card)
-        let shown = Array(items.prefix(MailFinderPresentation.shownRows(card, total: items.count, expanded: expanded)))
+        let shownCount = MailFinderPresentation.shownRows(card, total: items.count, expanded: expanded)
+        let shown = items.prefix(shownCount)
+        let firstID = shown.first?.id
         let label = MailFinderPresentation.cardLabel(card, count: items.count) ?? ""
-        return VStack(alignment: .leading, spacing: 0) {
+        return LazyVStack(alignment: .leading, spacing: 0) {
             Text(label)
                 .dsStyle(.label)
                 .font(DSFonts.font(DSFonts.monoMedium, size: 11))
@@ -380,15 +389,19 @@ struct MailFinderResultsView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
-                ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
-                    if index > 0 { FinderDivider() }
+            LazyVStack(spacing: 0) {
+                ForEach(shown) { item in
+                    if item.id != firstID { FinderDivider() }
                     row(item)
                 }
                 if let more = MailFinderPresentation.showMore(total: items.count, shown: shown.count) {
                     FinderDivider()
                     Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { _ = expandedCards.insert(card) }
+                        if reduceMotion || items.count > 40 {
+                            _ = expandedCards.insert(card)
+                        } else {
+                            withAnimation(.easeOut(duration: 0.16)) { _ = expandedCards.insert(card) }
+                        }
                     } label: {
                         Text(more)
                             .dsStyle(.label)
@@ -408,9 +421,8 @@ struct MailFinderResultsView: View {
         }
     }
 
-    private func alreadyAddedCard(_ matches: [MailFinderPresentation.LibraryMatch]) -> some View {
-        let now = Date()
-        return labeledCard(.alreadyAdded, items: matches) { match in
+    private func alreadyAddedCard(_ matches: [MailFinderPresentation.LibraryMatch], now: Date) -> some View {
+        labeledCard(.alreadyAdded, items: matches) { match in
             AlreadyAddedRow(
                 match: match, category: match.matches.first.flatMap(category), now: now,
                 isOpen: openID == "library:" + match.id, logo: logo(match.candidate.merchant),
@@ -422,11 +434,10 @@ struct MailFinderResultsView: View {
         }
     }
 
-    private func notSubscriptionsCard(_ items: [DismissedMerchant]) -> some View {
-        let now = Date()
-        return labeledCard(.notSubscriptions, items: items) { item in
+    private func notSubscriptionsCard(_ items: [DismissedMerchant], libraryByID: [Subscription.ID: Subscription], now: Date) -> some View {
+        labeledCard(.notSubscriptions, items: items) { item in
             NotSubscriptionRow(
-                item: item, now: now, isOpen: openID == "not:" + item.id, stored: dismissedStored(item),
+                item: item, now: now, isOpen: openID == "not:" + item.id, stored: dismissedStored(item, libraryByID: libraryByID),
                 logo: logo(item.merchant), unavailableReason: unavailableReason,
                 onToggle: { toggle("not:" + item.id) },
                 onAdd: { actions.addAnyway(item) },
@@ -436,8 +447,8 @@ struct MailFinderResultsView: View {
     }
 
     /// The row a not-subscription's Add stored, while it is still in the library.
-    private func dismissedStored(_ item: DismissedMerchant) -> Subscription? {
+    private func dismissedStored(_ item: DismissedMerchant, libraryByID: [Subscription.ID: Subscription]) -> Subscription? {
         guard let id = added[item.id] else { return nil }
-        return library.first { $0.id == id }
+        return libraryByID[id]
     }
 }

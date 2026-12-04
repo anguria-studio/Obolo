@@ -471,11 +471,11 @@ extension MailFinderPresentation {
 
     // MARK: - Files
 
-    /// The Files card: only what works today, no drop and no statements yet.
-    static let filesTitle = "Choose invoices or receipts"
-    static let filesTypes = "PDF"
+    /// The Files card: PDF invoices/receipts and CSV bank statements (no drag-and-drop yet).
+    static let filesTitle = "Choose invoices, receipts, or statements"
+    static let filesTypes = "PDF, CSV"
     /// Settings › Data's Files row.
-    static let filesDescription = "Invoices and receipts: PDF."
+    static let filesDescription = "Invoices, receipts, and bank statements: PDF, CSV."
     /// Why choosing files is off: email or files are being read.
     static let filesUnavailable = "Available once the current reading ends."
 
@@ -539,7 +539,7 @@ extension MailFinderPresentation {
         case .statement: "looks like a bank statement, not read yet"
         case .noText: "no text to read"
         case .tooLarge: "too large"
-        case .notPDF: "not a PDF"
+        case .notPDF: "not a PDF or CSV"
         case .couldNotOpen: "couldn’t be opened"
         case .couldNotRead: "couldn’t be read"
         }
@@ -552,20 +552,29 @@ extension MailFinderPresentation {
             + (leftOut > 0 ? ["\(leftOut) more \(leftOut == 1 ? "file" : "files") not read · up to \(ImportFileReader.maxFiles) at a time"] : [])
     }
 
-    /// An opened row's kind for a file: "Receipt · PDF", "Invoice · PDF", or the event's own
-    /// kind ("Price change · PDF").
+    /// An opened row's kind for a file: "Receipt · PDF", "Invoice · PDF", "Payment · CSV",
+    /// or the event's own kind ("Price change · PDF", "Refund · CSV").
     static func fileKind(_ item: MailEvidence, source: FileSource) -> String {
-        let name = switch item.kind {
-        case .charge: "Receipt"
-        case .upcomingCharge: "Invoice"
-        default: eventName(item.kind)
+        switch source.kind {
+        case .pdf:
+            let name = switch item.kind {
+            case .charge: "Receipt"
+            case .upcomingCharge: "Invoice"
+            default: eventName(item.kind)
+            }
+            return name + " · PDF"
+        case .csv:
+            return eventName(item.kind) + " · CSV"
         }
-        return name + " · PDF"
     }
 
-    /// The file's name where an email has its subject, with ", page 2" when the payment was
-    /// read on a known page.
+    /// The file's name where an email has its subject, with ", page 2" for a PDF or ", row 14" for a CSV.
     static func fileTitle(_ source: FileSource) -> String {
-        source.page.map { "\(source.name), page \($0)" } ?? source.name
+        switch source.kind {
+        case .pdf:
+            source.page.map { "\(source.name), page \($0)" } ?? source.name
+        case .csv:
+            source.row.map { "\(source.name), row \($0)" } ?? source.name
+        }
     }
 }

@@ -104,13 +104,19 @@ extension MailFinderPresentation {
     /// Not subscriptions in one list: by reason (usage-based, one-off, no charges), each
     /// reason's newest email first. No sub-headers: the reason is on every row.
     static func notSubscriptionsOrdered(_ dismissed: [DismissedMerchant]) -> [DismissedMerchant] {
-        let newest = { (item: DismissedMerchant) in item.evidence.map(\.date).max() ?? .distantPast }
-        return dismissed.enumerated().sorted { first, second in
-            let one = notSubscriptionKind(first.element.reason), two = notSubscriptionKind(second.element.reason)
-            if one != two { return one < two }
-            let a = newest(first.element), b = newest(second.element)
-            return a != b ? a > b : first.offset < second.offset
-        }.map(\.element)
+        // Precompute sort keys once in O(N) rather than scanning evidence arrays inside O(N log N) comparisons.
+        let keyed = dismissed.enumerated().map { offset, item in
+            (
+                item: item,
+                kind: notSubscriptionKind(item.reason),
+                newest: item.evidence.map(\.date).max() ?? .distantPast,
+                offset: offset
+            )
+        }
+        return keyed.sorted { first, second in
+            if first.kind != second.kind { return first.kind < second.kind }
+            return first.newest != second.newest ? first.newest > second.newest : first.offset < second.offset
+        }.map(\.item)
     }
 
     /// A not-subscription row's meta line: the reason where a subscription's category goes

@@ -20,6 +20,7 @@ protocol ImportDockSink: AnyObject {
 @MainActor
 protocol MailImportHost: AnyObject {
     var importLibrary: [Subscription] { get }
+    var importBaseCurrency: String { get }
     var isImportLibraryLoaded: Bool { get }
     var isImportFormPresented: Bool { get }
     var activeImportSheetID: UUID? { get }
@@ -31,4 +32,8 @@ protocol MailImportHost: AnyObject {
     @discardableResult
     func applyImportLogo(_ data: Data, dark: Data?, to id: Subscription.ID) -> Bool
     func fetchImportLogo(for domain: String) async -> MailFinderLogoData?
+}
+
+extension MailImportHost {
+    var importBaseCurrency: String { "EUR" }
 }

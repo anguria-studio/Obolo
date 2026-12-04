@@ -480,6 +480,10 @@ extension SubscriptionCandidate {
             if before.count >= 2 {
                 prefill.anchorDate = rates[0].effectiveFrom
                 prefill.priceTimeline = rates
+                prefill.usesPurchaseEmailDate = evidence.contains {
+                    $0.file == nil && $0.kind == .charge && $0.certainty == .stated
+                        && BillingDay($0.date, calendar: calendar) == rates[0].effectiveFrom
+                }
             } else if let opening = before.last ?? after.first {
                 prefill.priceTimeline = [PriceChange(effectiveFrom: day, price: opening.price, currency: opening.currency)]
                     + (before.isEmpty ? Array(after.dropFirst()) : after)

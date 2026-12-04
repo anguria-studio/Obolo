@@ -480,9 +480,13 @@ enum MailFinderPresentation {
         }
     }
 
-    /// The messages and files behind `evidence`, each counted once.
+    /// The messages and files behind `evidence`, each counted once. Every row read from the
+    /// same CSV file shares its base file key so one CSV counts as 1 file.
     static func sources(_ evidence: [MailEvidence]) -> String {
-        let ids = Dictionary(evidence.map { ($0.messageID, $0.file != nil) }, uniquingKeysWith: { a, _ in a })
+        let ids = Dictionary(
+            evidence.map { (ImportFileReader.baseKey(of: $0.messageID), $0.file != nil) },
+            uniquingKeysWith: { a, _ in a }
+        )
         let files = ids.values.filter { $0 }.count
         return sources(emails: ids.count - files, files: files)
     }

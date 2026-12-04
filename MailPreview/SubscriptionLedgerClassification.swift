@@ -633,7 +633,7 @@ extension SubscriptionLedger {
                 return abs(SubscriptionLedger.days(from: scheduled, to: reference)) <= SubscriptionLedger.anchorAgreement
             }
             guard let first = members.first(where: { agrees($0.date) }) else { return nil }
-            return (first.date, first.members.contains { $0.kind == .charge && $0.certainty == .stated })
+            return (first.date, first.members.contains { $0.kind == .charge && $0.certainty == .stated && $0.file == nil })
         }
     }
 }

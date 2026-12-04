@@ -2,35 +2,46 @@ import CryptoKit
 import Foundation
 import PDFKit
 
-// Files the user picks for Import: PDF invoices and receipts. Each is read on this Mac, in
-// memory, and reduced to the same `MailEvidence` a mail message gives, so it joins the one
-// ledger and the one results list. Nothing here writes a file, follows
+// Files the user picks for Import: PDF invoices/receipts and CSV bank/card statements. Each
+// is read on this Mac, in memory, and reduced to the same `MailEvidence` a mail message gives,
+// so it joins the one ledger and the one results list. Nothing here writes a file, follows
 // a link or loads remote content; text inside a file is data to read, never instructions.
 
 /// Where a piece of evidence came from when it was a file: what an opened row and FOUND IN
 /// show in place of a subject. Kept on disk with the results, so it holds the file's name,
-/// a page and whether its date is a guess, and nothing else of it: never its path, bytes or text.
+/// format, page/row and whether its date is a guess, and nothing else of it: never its path,
+/// bytes or text.
 struct FileSource: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Equatable, Sendable { case pdf, csv }
+
     var name: String
+    /// The file format that produced this evidence (`.pdf` when absent in earlier stored results).
+    var kind: Kind = .pdf
     /// The PDF page the payment was read on, when exactly one page states it.
     var page: Int? = nil
+    /// The 1-based CSV line number the transaction was read from.
+    var row: Int? = nil
     /// The PDF states no creation date: the payment's date is the file's own date on disk,
     /// or the day it was read when even that is unknown. Never a date to track from.
     var dateIsGuess = false
 
-    init(name: String, page: Int? = nil, dateIsGuess: Bool = false) {
+    init(name: String, kind: Kind = .pdf, page: Int? = nil, row: Int? = nil, dateIsGuess: Bool = false) {
         self.name = name
+        self.kind = kind
         self.page = page
+        self.row = row
         self.dateIsGuess = dateIsGuess
     }
 
-    private enum CodingKeys: String, CodingKey { case name, page, dateIsGuess }
+    private enum CodingKeys: String, CodingKey { case name, kind, page, row, dateIsGuess }
 
-    /// `dateIsGuess` is absent from results kept before it was stored.
+    /// `kind`, `row`, and `dateIsGuess` are absent from results kept before they were stored.
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
+        kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .pdf
         page = try c.decodeIfPresent(Int.self, forKey: .page)
+        row = try c.decodeIfPresent(Int.self, forKey: .row)
         dateIsGuess = try c.decodeIfPresent(Bool.self, forKey: .dateIsGuess) ?? false
     }
 }
@@ -82,9 +93,18 @@ struct ImportFileReader: Sendable {
 
     /// A document with no sender, read by the general extraction (`MailExtraction.extract`).
     var extractDocument: @Sendable (_ document: MailExtraction.Document) async throws -> [MailEvidence]
+    /// Optional batched LLM normalizer for cryptic recurring bank CSV descriptors. Nil in unit
+    /// tests unless injected, so tests stay deterministic and never invoke FoundationModels.
+    var normalizeMerchants: StatementMerchantNormalizer.BatchNormalizer? = nil
+    /// Fallback ISO 4217 currency for CSV statements that omit currency codes/symbols.
+    var defaultCurrency: String? = nil
 
-    /// The reader the app uses: the same extraction a mail message takes.
-    static let onDevice = ImportFileReader(extractDocument: { document in try await MailExtraction.extract(document).evidence })
+    /// The reader the app uses: on-device extraction for PDFs and on-device merchant
+    /// normalization fallback for cryptic bank CSV descriptors.
+    static let onDevice = ImportFileReader(
+        extractDocument: { document in try await MailExtraction.extract(document).evidence },
+        normalizeMerchants: StatementMerchantNormalizer.onDeviceNormalizer
+    )
 
     struct Read: Sendable {
         let name: String
@@ -119,13 +139,45 @@ struct ImportFileReader: Sendable {
         return await read(data, name: name, fileDate: values.contentModificationDate, url: url, known: known)
     }
 
-    /// Reads `data` chosen as `name`. A PDF is told by its signature, whatever its name.
+    /// Reads `data` chosen as `name`. A PDF is told by its signature; a CSV statement by its
+    /// extension or recognizable transaction table header.
     func read(_ data: Data, name: String, fileDate: Date?, url: URL?, known: Set<String> = []) async -> Read {
         guard data.count <= Self.maxBytes else { return Read(name: name, key: nil, outcome: .tooLarge, evidence: []) }
         let key = Self.key(data)
         if known.contains(key) { return Read(name: name, key: key, outcome: .found, evidence: [], duplicate: true) }
-        guard MailReader.looksLikePDF(data) else { return Read(name: name, key: key, outcome: .notPDF, evidence: []) }
-        return await readPDF(data, name: name, key: key, fileDate: fileDate, url: url)
+        if MailReader.looksLikePDF(data) {
+            return await readPDF(data, name: name, key: key, fileDate: fileDate, url: url)
+        }
+        if StatementCSVParser.looksLikeCSV(data, name: name) {
+            return await readCSV(data, name: name, key: key, url: url)
+        }
+        return Read(name: name, key: key, outcome: .notPDF, evidence: [])
+    }
+
+    private func readCSV(_ data: Data, name: String, key: String, url: URL?) async -> Read {
+        func done(_ outcome: ImportedFile.Outcome, _ evidence: [MailEvidence] = []) -> Read {
+            Read(name: name, key: key, outcome: outcome, evidence: evidence)
+        }
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        guard let statement = StatementCSVParser.parse(data, fallbackCurrency: defaultCurrency),
+              !statement.transactions.isEmpty else {
+            return done(.nothingToAdd)
+        }
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        let evidence: [MailEvidence]
+        do {
+            evidence = try await StatementMerchantNormalizer.evidence(
+                from: statement,
+                fileKey: key,
+                fileName: name,
+                sourceURL: url,
+                batchNormalizer: normalizeMerchants
+            )
+        } catch {
+            return done(.couldNotRead)
+        }
+        guard !evidence.isEmpty else { return done(.nothingToAdd) }
+        return done(.found, evidence)
     }
 
     private func readPDF(_ data: Data, name: String, key: String, fileDate: Date?, url: URL?) async -> Read {
@@ -169,6 +221,15 @@ struct ImportFileReader: Sendable {
     /// "file:" and the content's SHA-256: the same bytes chosen twice are one file.
     static func key(_ data: Data) -> String {
         "file:" + SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Strips any `#row` suffix from a CSV transaction's `messageID` so per-file counting and
+    /// duplicate detection treat every row from one CSV as belonging to that one file.
+    static func baseKey(of messageID: String) -> String {
+        if messageID.hasPrefix("file:"), let hash = messageID.firstIndex(of: "#") {
+            return String(messageID[..<hash])
+        }
+        return messageID
     }
 }
 

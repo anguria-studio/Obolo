@@ -763,7 +763,7 @@ extension MailFinder {
     /// Reads the chosen files, one at a time off the main actor, into the same list as mail:
     /// over the Start screen they make the results on their own; over results they join them.
     /// The screen shows the read as a scan, with Stop. Nothing while Mail is being read.
-    func readFiles(_ urls: [URL]) {
+    func readFiles(_ urls: [URL], defaultCurrency: String? = nil) {
         guard !isDemo, phase != .scanning, phase != .connecting, !urls.isEmpty else { return }
         let picked = Array(urls.prefix(ImportFileReader.maxFiles))
         filesLeftOut = urls.count - picked.count
@@ -773,12 +773,14 @@ extension MailFinder {
         fileReading = MailFinderPresentation.FilesReading(done: 0, total: picked.count)
         phase = .scanning
         beginFileActivity()
-        let reader = fileReader
+        var reader = fileReader
+        if reader.defaultCurrency == nil { reader.defaultCurrency = defaultCurrency }
+        let configuredReader = reader
         fileWork = Task { [weak self] in
             for url in picked {
                 guard let self, !Task.isCancelled else { return }
                 let known = self.knownFileKeys()
-                let read = await Self.read(url, with: reader, known: known)
+                let read = await Self.read(url, with: configuredReader, known: known)
                 guard !Task.isCancelled else { return }
                 self.record(read)
             }
@@ -789,9 +791,9 @@ extension MailFinder {
     /// Content keys of files already read this session or kept from earlier launches/scans.
     private func knownFileKeys() -> Set<String> {
         var keys = Set(files.compactMap(\.key))
-        keys.formUnion(fileEvidence.map(\.messageID))
+        keys.formUnion(fileEvidence.map { ImportFileReader.baseKey(of: $0.messageID) })
         if let stored {
-            keys.formUnion(stored.evidence.filter { $0.file != nil }.map(\.messageID))
+            keys.formUnion(stored.evidence.filter { $0.file != nil }.map { ImportFileReader.baseKey(of: $0.messageID) })
         }
         return keys
     }

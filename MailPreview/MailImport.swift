@@ -180,19 +180,19 @@ final class MailImport {
         canChooseFiles ? nil : MailFinderPresentation.filesUnavailable
     }
 
-    /// The file picker: PDF invoices and receipts, several at once. `beforeRead` runs after
-    /// files are chosen and before reading starts (so callers can present Import first).
+    /// The file picker: PDF invoices/receipts and CSV bank statements, several at once.
+    /// `beforeRead` runs after files are chosen and before reading starts (so callers can present Import first).
     @discardableResult
     func chooseFiles(beforeRead: () -> Void = {}) -> Bool {
         guard canChooseFiles else { return false }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf]
+        panel.allowedContentTypes = [.pdf, .commaSeparatedText]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.resolvesAliases = true
         panel.prompt = "Read"
-        panel.message = "Choose PDF invoices and receipts. Obolo reads them on this Mac."
+        panel.message = "Choose PDF invoices and receipts, or CSV bank statements. Obolo reads them on this Mac."
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return false }
         beforeRead()
         readFiles(panel.urls)
@@ -203,7 +203,7 @@ final class MailImport {
     func readFiles(_ urls: [URL]) {
         guard canChooseFiles, !urls.isEmpty else { return }
         kept.scanStarted()
-        finder.readFiles(urls)
+        finder.readFiles(urls, defaultCurrency: model?.importBaseCurrency)
     }
 
     // MARK: Adding
