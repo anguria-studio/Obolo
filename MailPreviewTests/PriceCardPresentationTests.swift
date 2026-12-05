@@ -452,4 +452,61 @@ import Testing
                 == [["Weekly", "4 weeks", "Monthly", "Quarterly", "Yearly"], ["Other…"]])
         #expect(Set(P.everyMenu.flatMap { $0 }) == Set(P.Every.allCases))
     }
+
+    // MARK: Date pills
+
+    @Test func aOneDigitDayIsPaddedWithASpaceNeverAZero() {
+        let british = Locale(identifier: "en_GB"), american = Locale(identifier: "en_US")
+        #expect(P.pillDate(Self.date(2024, 7, 3), calendar: Self.calendar, locale: british) == " 3 Jul 2024")
+        #expect(P.pillDate(Self.date(2024, 7, 13), calendar: Self.calendar, locale: british) == "13 Jul 2024")
+        #expect(P.pillDate(Self.date(2024, 7, 3), calendar: Self.calendar, locale: american) == "Jul  3, 2024")
+        #expect(P.pillDate(Self.date(2024, 7, 13), calendar: Self.calendar, locale: american) == "Jul 13, 2024")
+    }
+
+    @Test func everyDayOfAMonthIsTheSameWidthAndOnlyTheSpaceIsAdded() {
+        for identifier in ["en_GB", "en_US", "it_IT", "de_DE", "fr_FR", "ja_JP"] {
+            let locale = Locale(identifier: identifier)
+            let texts = (1...31).map { P.pillDate(Self.date(2024, 7, $0), calendar: Self.calendar, locale: locale) }
+            #expect(Set(texts.map(\.count)).count == 1, "\(identifier)")
+            for day in 1...31 {
+                let date = Self.date(2024, 7, day)
+                let full = DateFormatting.full(date, calendar: Self.calendar, locale: locale)
+                let pill = P.pillDate(date, calendar: Self.calendar, locale: locale)
+                // The pill is the form's date with at most one space added before the day.
+                #expect(pill == full || pill.count == full.count + 1, "\(identifier) \(day)")
+                #expect(pill.filter { $0 != " " } == full.filter { $0 != " " }, "\(identifier) \(day)")
+            }
+        }
+    }
+
+    @Test func aMonthWrittenAsANumberIsNotTakenForTheDay() {
+        // 7 July in Japanese: "2024年7月7日". Only the day gets the space.
+        let japanese = Locale(identifier: "ja_JP")
+        let seventh = P.pillDate(Self.date(2024, 7, 7), calendar: Self.calendar, locale: japanese)
+        let seventeenth = P.pillDate(Self.date(2024, 7, 17), calendar: Self.calendar, locale: japanese)
+        #expect(seventh.count == seventeenth.count)
+        #expect(seventh.contains("7月 7"))
+    }
+
+    @Test func thePillIsAsWideAsTheLongestDateOfTheLocale() {
+        let today = Self.date(2026, 12, 5)
+        // Months abbreviate to different lengths ("mai", "janv." in French): the widest wins.
+        let french = Locale(identifier: "fr_FR")
+        let may = P.pillDate(Self.date(2026, 5, 28), calendar: Self.calendar, locale: french)
+        #expect(P.widestPillDate(today: today, calendar: Self.calendar, locale: french).count > may.count)
+        for identifier in ["en_GB", "en_US", "it_IT", "de_DE", "fr_FR", "ja_JP"] {
+            let locale = Locale(identifier: identifier)
+            let widest = P.widestPillDate(today: today, calendar: Self.calendar, locale: locale).count
+            #expect(widest >= P.pickDate.count)
+            // It is one of the year's dates, not a made-up length.
+            let year = (1...12).map { P.pillDate(Self.date(2026, $0, 28), calendar: Self.calendar, locale: locale).count }
+            #expect(widest == max(year.max() ?? 0, P.pickDate.count), "\(identifier)")
+            for month in 1...12 {
+                for day in [1, 9, 10, 28] {
+                    let text = P.pillDate(Self.date(2026, month, day), calendar: Self.calendar, locale: locale)
+                    #expect(text.count <= widest, "\(identifier) \(month)/\(day)")
+                }
+            }
+        }
+    }
 }

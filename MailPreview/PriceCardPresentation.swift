@@ -291,4 +291,40 @@ enum PriceCardPresentation {
         }
         return earlierUnpicked ? dateRequired : nil
     }
+
+    // MARK: Date pills
+
+    /// What a date pill holds while no day is picked.
+    static let pickDate = "Pick date"
+
+    /// A date as a pill shows it: `DateFormatting.full`, with a space in front of a one-digit
+    /// day, " 3 Jul 2024" and never "03", so every day takes two glyphs of the mono face and
+    /// the pills of a card are the same width. A plain space, since Geist Mono has no figure
+    /// space (U+2007) and its space is as wide as a digit. Only for pills: dates in sentences
+    /// and VoiceOver labels are not padded.
+    static func pillDate(_ date: Date, calendar: Calendar, locale: Locale = .current) -> String {
+        let style = Date.FormatStyle(date: .omitted, time: .omitted, locale: locale, calendar: calendar,
+                                     timeZone: calendar.timeZone)
+            .day().month(.abbreviated).year()
+        var text = date.formatted(style.attributedStyle)
+        // The day is found by its field, so a month written as a number is never taken for it.
+        if let day = text.runs.first(where: { $0.dateField == .day })?.range, text[day].characters.count == 1 {
+            text.insert(AttributedString(" "), at: day.lowerBound)
+        }
+        return String(text.characters)
+    }
+
+    /// The widest text a date pill holds in this locale, which sizes every pill: the longest
+    /// month of the year with a two-digit day ("28 Sept 2026" in British English), or
+    /// "Pick date" where that is longer. Every glyph of the mono face is as wide as the next,
+    /// so the longest text is the one with the most characters.
+    static func widestPillDate(today: Date, calendar: Calendar, locale: Locale = .current) -> String {
+        let year = calendar.component(.year, from: today)
+        let dates = (1...12).compactMap { month in
+            calendar.date(from: DateComponents(year: year, month: month, day: 28)).map {
+                pillDate($0, calendar: calendar, locale: locale)
+            }
+        }
+        return (dates + [pickDate]).max { $0.count < $1.count } ?? pickDate
+    }
 }

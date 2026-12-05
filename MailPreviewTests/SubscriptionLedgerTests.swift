@@ -1631,6 +1631,11 @@ struct LedgerPrefillTests {
         let prefill = candidate.prefill
         #expect(prefill.anchorDate == day("2026-05-15") && prefill.usesPurchaseEmailDate)
         #expect(candidate.firstCharge == Fixture.day("2026-05-15"))
+        // The Add sheet Import opens is the plain sheet: the same date, with no note that it
+        // was suggested from the purchase email.
+        var plain = prefill
+        plain.usesPurchaseEmailDate = false
+        #expect(MailFinderPresentation.prefill(candidate) == plain)
         #expect(prefill.priceTimeline.map(\.price) == [Decimal(string: "9.99")!, Decimal(string: "12.99")!])
         #expect(prefill.priceTimeline.first?.effectiveFrom == prefill.anchorDate)
         #expect(prefill.nextRenewalDate == day("2026-12-15") && scheduled(prefill) == prefill.nextRenewalDate)

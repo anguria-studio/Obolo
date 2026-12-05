@@ -204,12 +204,14 @@ enum MailFinderPresentation {
 
     /// The New subscription sheet's prefill for a suggestion: the ledger's, except that a
     /// guessed date sets no day. First payment stays empty, the price starts undated, and
-    /// only a next payment a message stated is kept.
+    /// only a next payment a message stated is kept. A sheet opened from Import is the plain
+    /// sheet, with no note under a field: the first payment's date is never marked as
+    /// suggested from the purchase email.
     static func prefill(_ candidate: SubscriptionCandidate) -> SubscriptionFormPrefill {
         var prefill = candidate.prefill
+        prefill.usesPurchaseEmailDate = false
         guard dateIsGuess(candidate.evidence) else { return prefill }
         prefill.anchorDate = nil
-        prefill.usesPurchaseEmailDate = false
         prefill.priceTimeline = []
         if !candidate.evidence.contains(where: { $0.nextChargeDate != nil }) { prefill.nextRenewalDate = nil }
         return prefill

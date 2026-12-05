@@ -2,7 +2,9 @@ import OboloCore
 import SwiftUI
 
 /// The date pill of a row in the form's price card: the form's `DatePill`, whose picker
-/// can also offer "Remove this price" under the days (every row but the oldest).
+/// can also offer "Remove this price" under the days (every row but the oldest). Every pill
+/// is as wide as the longest date of the locale, with the date left-aligned after the
+/// calendar, so what follows the pill in a row lines up from row to row.
 struct PriceDatePill: View {
     @Binding var date: BillingDay
     @Binding var isSet: Bool
@@ -25,7 +27,14 @@ struct PriceDatePill: View {
         Button { isOpen.toggle() } label: {
             HStack(spacing: 6) {
                 Image(systemName: "calendar").font(.system(size: 11))
-                Text(isSet ? DateFormatting.full(localDate.wrappedValue, calendar: calendar) : "Pick date")
+                // Sized by the widest date, drawn over it from the left.
+                Text(PriceCardPresentation.widestPillDate(today: today, calendar: calendar))
+                    .hidden()
+                    .overlay(alignment: .leading) {
+                        Text(isSet ? PriceCardPresentation.pillDate(localDate.wrappedValue, calendar: calendar)
+                             : PriceCardPresentation.pickDate)
+                            .fixedSize()
+                    }
                     .font(DSFonts.font(DSFonts.monoRegular, size: 13))
             }
             .foregroundStyle(isSet ? DS.Palette.ink : DS.Palette.inkMuted)
@@ -39,7 +48,7 @@ struct PriceDatePill: View {
         .fixedSize()
         .accessibilityLabel(isSet ? localDate.wrappedValue.formatted(
             Date.FormatStyle(date: .long, time: .omitted, calendar: calendar, timeZone: calendar.timeZone)
-        ) : "Pick date")
+        ) : PriceCardPresentation.pickDate)
         .onAppear {
             if opensOnAppear {
                 Task { @MainActor in
