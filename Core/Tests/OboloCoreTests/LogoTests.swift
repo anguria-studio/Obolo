@@ -364,10 +364,13 @@ struct LogoTests {
         let dark = try #require(String(data: split.dark, encoding: .utf8))
 
         #expect(!light.contains("prefers-color-scheme"))
+        #expect(!light.contains(":root"))
+        #expect(light.contains("path, circle, rect, polygon, ellipse, polyline"))
         #expect(light.contains("fill: #000"))
         #expect(!light.contains("fill: #fff"))
 
         #expect(!dark.contains("prefers-color-scheme"))
+        #expect(!dark.contains(":root"))
         #expect(dark.contains("fill: #fff"))
 
         // Plain SVGs and PNGs are left untouched.

@@ -264,7 +264,33 @@ public enum AdaptiveSVG {
         guard let light = rewrite(text, darkMode: false),
               let dark = rewrite(text, darkMode: true)
         else { return nil }
-        return (Data(light.utf8), Data(dark.utf8))
+        return (Data(normalizeRootSelectors(light).utf8), Data(normalizeRootSelectors(dark).utf8))
+    }
+
+    /// CoreSVG ignores CSS rules targeting `:root` (and `svg`) inside `<style>` blocks, so an
+    /// SVG with `<svg fill="none">` and `:root { fill: #fff; }` (such as ChatGPT's icon) draws
+    /// completely transparent unless `:root` is rewritten to target shape elements directly.
+    private static func normalizeRootSelectors(_ svg: String) -> String {
+        guard svg.range(of: ":root", options: .caseInsensitive) != nil else { return svg }
+        var output = ""
+        var cursor = svg.startIndex
+        while let open = svg.range(of: "<style", options: .caseInsensitive, range: cursor..<svg.endIndex),
+              let tagEnd = svg[open.upperBound...].firstIndex(of: ">"),
+              let close = svg.range(of: "</style>", options: .caseInsensitive, range: tagEnd..<svg.endIndex) {
+            let bodyStart = svg.index(after: tagEnd)
+            output.append(contentsOf: svg[cursor..<bodyStart])
+            let css = String(svg[bodyStart..<close.lowerBound])
+            let rewritten = css.replacingOccurrences(
+                of: #"(?i):root(?=\s*\{)"#,
+                with: "path, circle, rect, polygon, ellipse, polyline",
+                options: .regularExpression
+            )
+            output.append(contentsOf: rewritten)
+            output.append(contentsOf: svg[close])
+            cursor = close.upperBound
+        }
+        output.append(contentsOf: svg[cursor...])
+        return output
     }
 
     private static func rewrite(_ svg: String, darkMode: Bool) -> String? {
