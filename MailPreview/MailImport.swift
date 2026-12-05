@@ -251,15 +251,18 @@ final class MailImport {
     /// Opens the New subscription sheet over Import with the ledger's prefill, as the
     /// suggestion is right now.
     func add(_ candidate: SubscriptionCandidate, model: any MailImportHost) {
+        let logoDomain = resolvedDomain(for: candidate.merchant, product: candidate.product)
         open(id: candidate.id, prefill: listFilled(MailFinderPresentation.prefill(candidate), merchant: candidate.merchant,
-                                                   product: candidate.product, model: model), model: model)
+                                                   product: candidate.product, model: model),
+             logoDomain: logoDomain, model: model)
     }
 
     /// "Add anyway" on a merchant the scan left out: the same sheet, filled in with what its
     /// emails say.
     func addAnyway(_ item: DismissedMerchant, model: any MailImportHost) {
+        let logoDomain = resolvedDomain(for: item.merchant)
         open(id: item.id, prefill: listFilled(MailFinderPresentation.prefill(item), merchant: item.merchant, model: model),
-             model: model)
+             logoDomain: logoDomain, model: model)
     }
 
     /// The prefill with what Obolo's list knows about the merchant (found by product, name,
@@ -278,19 +281,27 @@ final class MailImport {
         return filled
     }
 
-    /// The domain a merchant's logo comes from: its own domain first, else reconciled via `services`.
+    /// The domain a merchant's logo comes from: when a merchant uniquely maps to a curated
+    /// service in Obolo's catalog (e.g. OpenAI / openai.com → ChatGPT / chatgpt.com), prefer
+    /// the catalog website so the pre-cached dark-mode-ready service logo is used immediately
+    /// even on email-only scans; otherwise use the merchant's own domain or a shared brand root.
     func resolvedDomain(for merchant: MerchantIdentity, product: String? = nil) -> String? {
         guard !MerchantResolver.isUnknown(merchant) else { return nil }
-        return MailFinderPresentation.logoDomain(merchant) ?? services.domain(for: merchant.name, product: product)
+        let own = MailFinderPresentation.logoDomain(merchant)
+        if let catalog = services.service(forDomain: own, name: merchant.name, product: product),
+           let catalogDomain = Subscription.normalizedDomain(catalog.website) {
+            return catalogDomain
+        }
+        return own ?? services.domain(for: merchant.name, product: product)
     }
 
-    private func open(id: String, prefill: SubscriptionFormPrefill, model: any MailImportHost) {
+    private func open(id: String, prefill: SubscriptionFormPrefill, logoDomain: String?, model: any MailImportHost) {
         // A demo opens the same sheet, so Add can be looked at as it really works; what the
         // sheet saves stays out of the library (`keepsDemoRow`).
         guard unavailableReason(model) == nil, !(finder.isDemo && model.isImportFormPresented) else { return }
         var prefill = prefill
         if prefill.logoData == nil,
-           let domain = Subscription.normalizedDomain(prefill.website),
+           let domain = logoDomain ?? Subscription.normalizedDomain(prefill.website),
            let logo = logo(for: domain) {
             prefill.logoData = logo.data.logo
             prefill.darkLogoData = logo.data.dark
@@ -364,7 +375,8 @@ final class MailImport {
             filled.manageURLText = nil
         }
         if existing.icon == .initial, filled.logoData == nil,
-           let domain = Subscription.normalizedDomain(filled.website ?? existing.website),
+           let domain = resolvedDomain(for: candidate.merchant, product: candidate.product)
+               ?? Subscription.normalizedDomain(filled.website ?? existing.website),
            let logo = logo(for: domain) {
             filled.logoData = logo.data.logo
             filled.darkLogoData = logo.data.dark
@@ -541,9 +553,8 @@ final class MailImport {
         let library = library(model)
         let groups = MailFinderPresentation.groups(finder.candidates, library: library, addedHere: Set(added.values))
         return MailFinderPresentation.logoRequests(suggestions: groups.main + groups.inLibrary.map(\.candidate),
-                                                   dismissed: finder.dismissed, done: done) { [services] merchant, product in
-            guard !MerchantResolver.isUnknown(merchant) else { return nil }
-            return MailFinderPresentation.logoDomain(merchant) ?? services.domain(for: merchant.name, product: product)
+                                                   dismissed: finder.dismissed, done: done) { [self] merchant, product in
+            self.resolvedDomain(for: merchant, product: product)
         }
     }
 

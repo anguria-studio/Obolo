@@ -399,8 +399,18 @@ extension SubscriptionLedger {
         // Two different chains of the same length leave the cadence open.
         guard best.count == 1, let chain = best.first else { return nil }
         let members = chain.members.map { occurrences[$0] }
+        let chainStart = members[0].date
         let strays = occurrences.indices.filter { !chain.members.contains($0) }.map { occurrences[$0] }
-        guard strays.count <= 2, strays.allSatisfy({ stray in stray.amount != nil && !members.contains { similar($0, stray) } }) else { return nil }
+        // Unpriced notices on the same account do not argue against a paid yearly chain, and
+        // when the trailing chain holds at least three consecutive yearly payments (e.g. 2024–2026),
+        // older pre-gap renewal notices before the chain began are earlier history rather than strays.
+        let judgedStrays = strays.filter { stray in
+            guard stray.amount != nil else { return false }
+            if members.count >= 3, stray.date < chainStart { return false }
+            return true
+        }
+        guard judgedStrays.count <= 2,
+              judgedStrays.allSatisfy({ stray in !members.contains { similar($0, stray) } }) else { return nil }
         return Series(cycle: chain.cycle, members: members, gaps: 0, partial: !strays.isEmpty)
     }
 

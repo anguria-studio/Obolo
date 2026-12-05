@@ -209,6 +209,9 @@ struct ServiceCatalog: Sendable {
         "codex": "chatgpt",
         "anthropic": "claude",
         "xai": "grok",
+        "grokbot": "grok",
+        "spacexsi": "grok",
+        "spacexai": "grok",
         "anysphere": "cursor",
         "agilebits": "1password",
     ]
