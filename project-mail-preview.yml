@@ -66,6 +66,10 @@ targets:
     platform: macOS
     sources:
       - MailPreviewTests
+      # The logo fetcher and its offline blank-icon test; `MailPreviewTests/LogoJudgeForTests.swift`
+      # stands in for the app's platform judge.
+      - Shared/LogoFetcher.swift
+      - AppTests/LogoBlankIconTests.swift
       - MailPreview/MailTriageSupport.swift
       - MailPreview/MailReceiptFacts.swift
       - MailPreview/PayPalReceipt.swift

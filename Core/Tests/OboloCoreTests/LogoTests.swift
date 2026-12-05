@@ -38,6 +38,54 @@ struct LogoTests {
         #expect(Subscription.normalizedDomain(address) == "service.example")
     }
 
+    // MARK: - Favicon fallbacks
+
+    @Test("Favicons past the link limit come back in order, capped; touch icons do not")
+    func faviconFallbacksPastTheLimit() {
+        let base = URL(string: "https://service.example/")!
+        let html = """
+            <link rel="apple-touch-icon" sizes="180x180" href="/t180.png">
+            <link rel="apple-touch-icon" sizes="167x167" href="/t167.png">
+            <link rel="apple-touch-icon" sizes="152x152" href="/t152.png">
+            <link rel="apple-touch-icon" sizes="144x144" href="/t144.png">
+            <link rel="apple-touch-icon" sizes="120x120" href="/t120.png">
+            <link rel="apple-touch-icon" sizes="114x114" href="/t114.png">
+            <link rel="apple-touch-icon" sizes="76x76" href="/t76.png">
+            <link rel="icon" sizes="48x48" href="/deep/a/favicon-48.png">
+            <link rel="shortcut icon" href="/deep/b/favicon.ico">
+            <link rel="icon" sizes="16x16" href="/deep/c/favicon-16.png">
+            <link rel="icon" media="(prefers-color-scheme: dark)" sizes="64x64" href="/dark.png">
+            """
+        let links = LogoCandidates.iconLinks(inHTML: html, baseURL: base)
+        #expect(links.count == 10)
+
+        #expect(LogoCandidates.faviconFallbacks(links, after: 6, atMost: 2).map(\.path) == [
+            "/deep/a/favicon-48.png", "/deep/b/favicon.ico"
+        ])
+        #expect(LogoCandidates.faviconFallbacks(links, after: 6, atMost: 5).map(\.path) == [
+            "/deep/a/favicon-48.png", "/deep/b/favicon.ico", "/deep/c/favicon-16.png"
+        ])
+        #expect(LogoCandidates.faviconFallbacks(links, after: 6, atMost: 0).isEmpty)
+
+        // Only touch icons past the limit: nothing to add.
+        let touchOnly = links.filter { $0.rel != .icon }
+        #expect(LogoCandidates.faviconFallbacks(touchOnly, after: 6, atMost: 2).isEmpty)
+    }
+
+    @Test("No favicon fallback when the page lists the limit or fewer; dark links never count")
+    func faviconFallbacksWithinTheLimit() {
+        let icon = { (path: String, rel: LogoCandidates.IconLink.Rel, dark: Bool) in
+            LogoCandidates.IconLink(url: URL(string: "https://service.example\(path)")!, pixelSize: nil, rel: rel, isDark: dark)
+        }
+        let six = (1...6).map { icon("/icon\($0).png", .icon, false) }
+        #expect(LogoCandidates.faviconFallbacks(six, after: 6, atMost: 2).isEmpty)
+        #expect(LogoCandidates.faviconFallbacks(Array(six.prefix(3)), after: 6, atMost: 2).isEmpty)
+        #expect(LogoCandidates.faviconFallbacks([], after: 6, atMost: 2).isEmpty)
+
+        let withDark = six + [icon("/dark.png", .icon, true), icon("/late.ico", .icon, false)]
+        #expect(LogoCandidates.faviconFallbacks(withDark, after: 6, atMost: 2).map(\.path) == ["/late.ico"])
+    }
+
     @Test("Malformed and hostless addresses do not suggest a logo destination", arguments: [
         "/path/alice@elsewhere.example",
         "?redirect=https://elsewhere.example",

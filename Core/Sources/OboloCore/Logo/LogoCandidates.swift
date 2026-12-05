@@ -94,6 +94,20 @@ public enum LogoCandidates {
         allIconLinks(inHTML: html, baseURL: baseURL).filter(\.isDark)
     }
 
+    /// The page's plain `rel="icon"` links that come after the first `limit`, in the order
+    /// given (largest first, as `iconLinks` returns them), at most `count` of them: the
+    /// favicons still worth a request when none of the first `limit` links gave a usable
+    /// icon. Touch icons past the limit are left out — they are the row that already
+    /// failed — and so are dark-mode links, which are not regular icons.
+    public static func faviconFallbacks(_ links: [IconLink], after limit: Int, atMost count: Int) -> [URL] {
+        guard count > 0, links.count > max(limit, 0) else { return [] }
+        return links
+            .dropFirst(max(limit, 0))
+            .filter { $0.rel == .icon && !$0.isDark }
+            .prefix(count)
+            .map(\.url)
+    }
+
     private static func allIconLinks(inHTML html: String, baseURL: URL) -> [IconLink] {
         var found: [(link: IconLink, order: Int)] = []
         var seen: [URL: Int] = [:]
