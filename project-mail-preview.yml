@@ -80,6 +80,7 @@ targets:
       - MailPreview/MailFinderResultsPresentation.swift
       - MailPreview/MailFinderScanPresentation.swift
       - MailPreview/MailFinderCardsPresentation.swift
+      - MailPreview/MailFinderSearch.swift
       - MailPreview/ImportResultsStore.swift
       - MailPreview/ImportFiles.swift
       - MailPreview/StatementCSVParser.swift

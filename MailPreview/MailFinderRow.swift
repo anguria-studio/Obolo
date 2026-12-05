@@ -20,6 +20,10 @@ struct FinderCardRow<Action: View, Details: View>: View {
     let isOpen: Bool
     /// What VoiceOver says the row opens on: "emails", "files", "emails and files".
     let sources: String
+    /// The part of the name the Import search matched, marked in `accentTint`.
+    var nameHighlight: Range<String.Index>? = nil
+    /// Set on the first result while searching, so ↓ from the field lands on it.
+    var focus: FocusState<Bool>.Binding? = nil
     let onToggle: () -> Void
     @ViewBuilder let action: () -> Action
     @ViewBuilder let details: () -> Details
@@ -35,7 +39,7 @@ struct FinderCardRow<Action: View, Details: View>: View {
                         CandidateTile(name: name, stored: stored, logo: logo)
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 6) {
-                                Text(name).foregroundStyle(DS.Palette.ink)
+                                Text(Self.marked(name, nameHighlight)).foregroundStyle(DS.Palette.ink)
                                 if let product {
                                     Text(product).foregroundStyle(DS.Palette.inkMuted)
                                 }
@@ -67,6 +71,12 @@ struct FinderCardRow<Action: View, Details: View>: View {
                 .buttonStyle(FinderRowPartStyle())
                 .focusEffectDisabled()
                 .dsFocusRing(Rectangle())
+                .modifier(OptionalFocus(binding: focus))
+                // Return opens a focused row, as a click does.
+                .onKeyPress(.return) {
+                    onToggle()
+                    return .handled
+                }
                 // The Button stays the accessibility element, so a plain press toggles it.
                 .accessibilityLabel([name, product, meta.accessibility, price.accessibility].compactMap { $0 }
                     .filter { !$0.isEmpty }.joined(separator: ", "))
@@ -86,6 +96,28 @@ struct FinderCardRow<Action: View, Details: View>: View {
             }
         }
     }
+
+    /// The name with the search's match on an `accentTint` ground.
+    private static func marked(_ name: String, _ range: Range<String.Index>?) -> AttributedString {
+        var text = AttributedString(name)
+        if let range, let marked = Range<AttributedString.Index>(range, in: text) {
+            text[marked].backgroundColor = DS.Palette.accentTint
+        }
+        return text
+    }
+}
+
+/// `.focused(_:)` when there is a binding, nothing otherwise.
+private struct OptionalFocus: ViewModifier {
+    let binding: FocusState<Bool>.Binding?
+
+    func body(content: Content) -> some View {
+        if let binding {
+            content.focused(binding)
+        } else {
+            content
+        }
+    }
 }
 
 /// One suggestion in the found card.
@@ -102,6 +134,9 @@ struct MailFinderRow: View {
     var logo: (logo: NSImage, dark: NSImage?)?
     /// Why Add and Edit are off (the library is loading, or a dialog is open), or nil.
     let unavailableReason: String?
+    /// The search's match in the name, and the first result's focus (`FinderCardRow`).
+    var nameHighlight: Range<String.Index>? = nil
+    var focus: FocusState<Bool>.Binding? = nil
     let onToggle: () -> Void
     let onAdd: () -> Void
     let onOpenExisting: (Subscription) -> Void
@@ -116,7 +151,7 @@ struct MailFinderRow: View {
             name: title.name, product: title.product, stored: action == .added ? existing.first : nil, logo: logo,
             meta: MailFinderPresentation.metaLine(candidate, state: state, category: category?.name, now: now),
             hue: category?.tint, price: MailFinderPresentation.price(candidate), isOpen: isOpen, sources: sources,
-            onToggle: onToggle
+            nameHighlight: nameHighlight, focus: focus, onToggle: onToggle
         ) {
             switch action {
             case .add:
@@ -156,6 +191,8 @@ struct AlreadyAddedRow: View {
     let isOpen: Bool
     var logo: (logo: NSImage, dark: NSImage?)?
     let unavailableReason: String?
+    var nameHighlight: Range<String.Index>? = nil
+    var focus: FocusState<Bool>.Binding? = nil
     let onToggle: () -> Void
     /// Adds it as a separate subscription, for a match that is not the same one.
     let onAddSeparate: () -> Void
@@ -169,7 +206,8 @@ struct AlreadyAddedRow: View {
             name: title.name, product: title.product, stored: match.matches.first, logo: logo,
             meta: MailFinderPresentation.alreadyAddedMeta(candidate, category: category?.name, now: now),
             hue: category?.tint, price: MailFinderPresentation.price(candidate), isOpen: isOpen,
-            sources: MailFinderPresentation.sourceNoun(candidate.evidence), onToggle: onToggle
+            sources: MailFinderPresentation.sourceNoun(candidate.evidence), nameHighlight: nameHighlight, focus: focus,
+            onToggle: onToggle
         ) {
             OpenExistingButton(existing: match.matches, title: "Override", inActionColumn: true, onOpen: onOverrideExisting)
                 .disabled(unavailableReason != nil)
@@ -203,6 +241,8 @@ struct NotSubscriptionRow: View {
     let stored: Subscription?
     var logo: (logo: NSImage, dark: NSImage?)?
     let unavailableReason: String?
+    var nameHighlight: Range<String.Index>? = nil
+    var focus: FocusState<Bool>.Binding? = nil
     let onToggle: () -> Void
     let onAdd: () -> Void
     let onOpenExisting: (Subscription) -> Void
@@ -213,7 +253,8 @@ struct NotSubscriptionRow: View {
         FinderCardRow(
             name: item.merchant.name, stored: stored, logo: logo,
             meta: MailFinderPresentation.dismissedMeta(item, now: now), neutralMarker: true,
-            price: MailFinderPresentation.dismissedPrice(item), isOpen: isOpen, sources: sources, onToggle: onToggle
+            price: MailFinderPresentation.dismissedPrice(item), isOpen: isOpen, sources: sources,
+            nameHighlight: nameHighlight, focus: focus, onToggle: onToggle
         ) {
             if let stored {
                 AddedButton(isEnabled: unavailableReason == nil) { onOpenExisting(stored) }
