@@ -11,9 +11,17 @@ extension SubscriptionLedger {
         var refunded = false
 
         /// Only stated amounts price a series; an inferred sibling only marks a date.
+        /// When a billing event merges distinct sources in different currencies (e.g. a USD
+        /// merchant email and a EUR bank CSV/PDF debit), prefer the billed invoice/receipt
+        /// currency so monthly FX drift does not distort the subscription price.
         var priced: MailEvidence? {
-            members.first { $0.kind == .charge && $0.certainty == .stated && $0.amount != nil && $0.currency != nil }
-                ?? members.first { $0.certainty == .stated && $0.amount != nil && $0.currency != nil }
+            let statedCharges = members.filter { $0.kind == .charge && $0.certainty == .stated && $0.amount != nil && $0.currency != nil }
+            if let preferred = statedCharges.min(by: {
+                SubscriptionLedger.priceSourcePriority($0) < SubscriptionLedger.priceSourcePriority($1)
+            }) {
+                return preferred
+            }
+            return members.first { $0.certainty == .stated && $0.amount != nil && $0.currency != nil }
         }
         var amount: Decimal? { priced?.amount }
         var currency: String? { priced?.currency }
@@ -93,8 +101,29 @@ extension SubscriptionLedger {
             if member.channel == item.channel { conflicting = true }
         }
         if conflicting { return false }
+        var crossCurrencyFX = false
         if item.certainty == .stated, let amount = item.amount, let priced = occurrence.priced {
-            guard priced.amount == amount, priced.currency == item.currency || item.currency == nil else { return false }
+            let sameCurrency = priced.currency == item.currency || item.currency == nil
+            if sameCurrency {
+                guard priced.amount == amount else { return false }
+            } else {
+                guard item.kind == .charge,
+                      priced.kind == .charge,
+                      let itemCurrency = item.currency,
+                      let pricedCurrency = priced.currency,
+                      let pricedAmount = priced.amount,
+                      let itemSource = fxSourceKey(of: item),
+                      !occurrence.members.contains(where: { fxSourceKey(of: $0) == itemSource }),
+                      occurrence.members.contains(where: {
+                          $0.kind == .charge && $0.certainty == .stated
+                              && $0.currency == pricedCurrency
+                              && fxSourceKey(of: $0) != itemSource
+                      }),
+                      fxPlausible(pricedAmount, pricedCurrency, amount, itemCurrency) else {
+                    return false
+                }
+                crossCurrencyFX = true
+            }
         }
         let undatedInvoice = (occurrence.members + [item]).contains { $0.kind == .upcomingCharge && $0.nextChargeDate == nil }
         let crossChannel = occurrence.members.contains { $0.channel != item.channel || $0.kind != item.kind }
@@ -104,8 +133,51 @@ extension SubscriptionLedger {
         let unpricedRead = { (members: [MailEvidence]) in members.allSatisfy { $0.certainty == .stated && $0.amount == nil } }
         let restated = item.kind == .charge && occurrence.members.contains { $0.kind == .charge } &&
             ((item.amount != nil && item.amount == occurrence.amount) || unpricedRead([item]) || (occurrence.priced == nil && unpricedRead(occurrence.members)))
-        let window = undatedInvoice ? 15.0 : restated ? 5 : crossChannel ? 4 : 1
+        let window = crossCurrencyFX ? 4.0 : undatedInvoice ? 15.0 : restated ? 5 : crossChannel ? 4 : 1
         return abs(days(from: occurrence.date, to: date)) <= window
+    }
+
+    /// Precedence for choosing the canonical currency/amount when one occurrence combines
+    /// distinct sources in different currencies: merchant/processor email > PDF > PayPal > CSV.
+    static func priceSourcePriority(_ item: MailEvidence) -> Int {
+        if let file = item.file {
+            return file.kind == .csv ? 3 : 1
+        }
+        return item.channel == .payPal ? 2 : 0
+    }
+
+    /// Identifies the origin of a charge so cross-currency FX reconciliation only pairs
+    /// charges from distinct sources (e.g. email vs CSV, email vs PDF, PDF vs CSV, direct vs
+    /// PayPal) and never collapses two charges from the same statement or same email channel.
+    private static func fxSourceKey(of item: MailEvidence) -> String? {
+        if item.file != nil {
+            return "file:" + ImportFileReader.baseKey(of: item.messageID)
+        }
+        return "mail:" + item.channel.rawValue
+    }
+
+    /// Approximate static USD-anchored reference rates for offline FX sanity checking.
+    /// Used only with a generous tolerance (±35%) to pair same-merchant, same-window charges
+    /// from distinct sources (never for financial conversion or display).
+    private static let approxPerUSD: [String: Double] = [
+        "USD": 1.0, "EUR": 0.92, "GBP": 0.79, "CHF": 0.88, "CAD": 1.37, "AUD": 1.53,
+        "NZD": 1.66, "JPY": 150.0, "SEK": 10.6, "NOK": 10.8, "DKK": 6.86, "PLN": 4.0,
+        "CZK": 23.2, "HUF": 365.0, "RON": 4.58, "BGN": 1.80, "TRY": 34.0, "INR": 84.0,
+        "BRL": 5.5, "MXN": 19.0, "SGD": 1.34, "HKD": 7.8, "KRW": 1380.0, "CNY": 7.2,
+        "TWD": 32.0, "ILS": 3.7, "AED": 3.67, "SAR": 3.75, "ZAR": 18.2,
+    ]
+
+    /// True when two amounts in different currencies plausibly represent the same payment
+    /// after exchange-rate drift, card FX fees, or local VAT (within a 1.35x ratio band).
+    static func fxPlausible(_ lhsAmount: Decimal, _ lhsCurrency: String, _ rhsAmount: Decimal, _ rhsCurrency: String) -> Bool {
+        guard lhsCurrency != rhsCurrency,
+              let lhsRate = approxPerUSD[lhsCurrency.uppercased()],
+              let rhsRate = approxPerUSD[rhsCurrency.uppercased()] else { return false }
+        let lhsUSD = NSDecimalNumber(decimal: lhsAmount).doubleValue / lhsRate
+        let rhsUSD = NSDecimalNumber(decimal: rhsAmount).doubleValue / rhsRate
+        guard lhsUSD > 0, rhsUSD > 0 else { return false }
+        let ratio = max(lhsUSD, rhsUSD) / min(lhsUSD, rhsUSD)
+        return ratio <= 1.35
     }
 
     static func applyRefunds(_ occurrences: inout [Occurrence], _ events: [MailEvidence]) {
@@ -119,7 +191,9 @@ extension SubscriptionLedger {
                 let gap = days(from: charge.date, to: refund.date)
                 guard !charge.refunded, gap >= -1, gap <= 45 else { return false }
                 guard let amount = refund.amount else { return true }
-                return charge.amount == amount && (refund.currency == nil || charge.currency == refund.currency)
+                return charge.members.contains { member in
+                    member.amount == amount && (refund.currency == nil || member.currency == refund.currency)
+                }
             }
             if let index = byReference ?? byAmount { occurrences[index].refunded = true }
         }

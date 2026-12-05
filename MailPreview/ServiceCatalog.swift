@@ -203,11 +203,14 @@ struct ServiceCatalog: Sendable {
         return tied ? nil : best
     }
 
-    /// Billing-company names that appear on bank statements instead of the consumer product name.
+    /// Billing-company and sibling-product names that appear on bank statements instead of the catalog name.
     private static let billingAliases: [String: String] = [
         "openai": "chatgpt",
+        "codex": "chatgpt",
         "anthropic": "claude",
         "xai": "grok",
+        "anysphere": "cursor",
+        "agilebits": "1password",
     ]
 
     /// Plan, tier, and country suffixes stripped when deriving a catalog service's brand stem.

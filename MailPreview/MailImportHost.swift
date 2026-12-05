@@ -30,6 +30,7 @@ protocol MailImportHost: AnyObject {
     var hasImportStoreRecovery: Bool { get }
     func presentImportAdd(prefill: SubscriptionFormPrefill)
     func presentImportEdit(_ id: Subscription.ID)
+    func presentImportEdit(_ id: Subscription.ID, prefill: SubscriptionFormPrefill?)
     func importSubscription(_ id: Subscription.ID) -> Subscription?
     @discardableResult
     func applyImportLogo(_ data: Data, dark: Data?, to id: Subscription.ID) -> Bool
@@ -39,4 +40,7 @@ protocol MailImportHost: AnyObject {
 extension MailImportHost {
     var importBaseCurrency: String { "EUR" }
     var importCategories: [OboloCore.Category] { OboloCore.Category.seeded }
+    func presentImportEdit(_ id: Subscription.ID, prefill: SubscriptionFormPrefill?) {
+        presentImportEdit(id)
+    }
 }

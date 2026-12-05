@@ -9,6 +9,8 @@ struct MailFinderActions {
     /// The same sheet for a merchant the scan left out (a "Not subscriptions" row's Add).
     var addAnyway: (DismissedMerchant) -> Void
     var openExisting: (Subscription) -> Void
+    /// Opens the Edit sheet for an existing subscription pre-filled with the scan's results.
+    var overrideExisting: (Subscription, SubscriptionCandidate) -> Void
     /// Opens Start over these results, to scan again, add an address or choose files.
     var newScan: () -> Void
 }
@@ -437,7 +439,8 @@ struct MailFinderResultsView: View {
                 unavailableReason: unavailableReason,
                 onToggle: { toggle("library:" + match.id) },
                 onAddSeparate: { actions.add(match.candidate) },
-                onOpenExisting: actions.openExisting
+                onOpenExisting: actions.openExisting,
+                onOverrideExisting: { actions.overrideExisting($0, match.candidate) }
             )
         }
     }

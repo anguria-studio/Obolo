@@ -275,9 +275,9 @@ struct MainWindow: View {
             subscriptionForm(.add(prefill), sheetID: sheet.id)
         case .duplicate(let copy):
             subscriptionForm(.duplicate(copy), sheetID: sheet.id)
-        case .edit(let id, let focus):
+        case .edit(let id, let focus, let prefill):
             if let subscription = model.subscription(id) {
-                subscriptionForm(.edit(subscription, focus: focus), sheetID: sheet.id)
+                subscriptionForm(.edit(subscription, focus: focus, prefill: prefill), sheetID: sheet.id)
             }
         case .reactivate(let subscription):
             subscriptionForm(.edit(subscription, focus: .name), sheetID: sheet.id)

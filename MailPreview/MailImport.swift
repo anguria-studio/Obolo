@@ -337,6 +337,41 @@ final class MailImport {
         model.presentImportEdit(subscription.id)
     }
 
+    /// "Override" on an "Already in Obolo" row: opens the Edit sheet for `subscription`
+    /// pre-filled with the scan's billing values (price, timeline, cycle, dates, status,
+    /// payment method) while keeping the user's custom name, category, notes, reminder,
+    /// and non-empty website/icon. Nothing is written until the user clicks Save.
+    func overrideExisting(_ subscription: Subscription, with candidate: SubscriptionCandidate,
+                          model: any MailImportHost) {
+        guard !finder.isDemo, unavailableReason(model) == nil else { return }
+        let prefill = overridePrefill(for: candidate, existing: subscription, model: model)
+        model.presentImportEdit(subscription.id, prefill: prefill)
+    }
+
+    func overridePrefill(for candidate: SubscriptionCandidate, existing: Subscription,
+                         model: any MailImportHost) -> SubscriptionFormPrefill {
+        var filled = listFilled(MailFinderPresentation.prefill(candidate), merchant: candidate.merchant,
+                                product: candidate.product, model: model)
+        // Preserve the user's chosen identity fields where already set on the stored subscription.
+        filled.name = nil
+        if existing.categoryID != nil {
+            filled.categoryID = nil
+        }
+        if let site = existing.website?.trimmingCharacters(in: .whitespacesAndNewlines), !site.isEmpty {
+            filled.website = nil
+        }
+        if existing.manageURL != nil {
+            filled.manageURLText = nil
+        }
+        if existing.icon == .initial, filled.logoData == nil,
+           let domain = Subscription.normalizedDomain(filled.website ?? existing.website),
+           let logo = logo(for: domain) {
+            filled.logoData = logo.data.logo
+            filled.darkLogoData = logo.data.dark
+        }
+        return filled
+    }
+
     // MARK: In the background
 
     /// The kept results, the unseen flag and the footer's day. Its store is set at launch.

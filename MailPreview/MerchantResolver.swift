@@ -158,6 +158,7 @@ enum MerchantResolver {
         let full: String
         let core: String
         let label: String?
+        let brandAlias: String?
 
         init(_ identity: MerchantIdentity) {
             self.identity = identity
@@ -165,6 +166,7 @@ enum MerchantResolver {
             full = words.full.joined()
             core = words.core.joined()
             label = identity.domain.map { MerchantResolver.compact(MerchantResolver.label(of: $0)) }
+            brandAlias = MerchantResolver.canonicalBrand(words: words, domain: identity.domain)
         }
 
         var isUnknown: Bool { MerchantResolver.isUnknown(identity) }
@@ -173,6 +175,7 @@ enum MerchantResolver {
             guard !isUnknown, !other.isUnknown else { return false }
             if identity.key == other.identity.key { return !identity.key.isEmpty }
             if let domain = identity.domain, domain == other.identity.domain { return true }
+            if let alias = brandAlias, alias == other.brandAlias { return true }
             return spells(other) || other.spells(self)
         }
 
@@ -181,6 +184,60 @@ enum MerchantResolver {
             guard let label, label.count >= 3 else { return false }
             return label == other.full || label == other.core
         }
+    }
+
+    /// 1-to-1 billing-company ↔ consumer-product brand equivalences where a merchant bills under
+    /// its corporate name on one source (e.g. Stripe/email: "OpenAI", "Anthropic") and under its
+    /// consumer product name on another (e.g. bank statement / catalog: "ChatGPT", "Codex", "Claude").
+    private static let brandAliases: [String: String] = [
+        "openai": "openai",
+        "chatgpt": "openai",
+        "codex": "openai",
+        "anthropic": "anthropic",
+        "claude": "anthropic",
+        "xai": "xai",
+        "grok": "xai",
+        "anysphere": "cursor",
+        "cursor": "cursor",
+        "agilebits": "1password",
+        "1password": "1password",
+        "gsuite": "googleworkspace",
+        "googleworkspace": "googleworkspace",
+        "office365": "microsoft365",
+        "microsoft365": "microsoft365",
+        "hbomax": "max",
+    ]
+
+    private static let domainBrandAliases: [String: String] = [
+        "openai.com": "openai",
+        "chatgpt.com": "openai",
+        "anthropic.com": "anthropic",
+        "claude.ai": "anthropic",
+        "x.ai": "xai",
+        "grok.com": "xai",
+        "anysphere.inc": "cursor",
+        "cursor.com": "cursor",
+        "cursor.sh": "cursor",
+        "agilebits.com": "1password",
+        "1password.com": "1password",
+        "twitter.com": "twitter",
+        "x.com": "twitter",
+        "hbomax.com": "max",
+        "max.com": "max",
+    ]
+
+    private static func canonicalBrand(words: (full: [String], core: [String]), domain: String?) -> String? {
+        if let domain = domain?.lowercased(), let mapped = domainBrandAliases[domain] {
+            return mapped
+        }
+        let full = words.full.joined()
+        if let mapped = brandAliases[full] { return mapped }
+        let core = words.core.joined()
+        if let mapped = brandAliases[core] { return mapped }
+        if let first = words.full.first, let mapped = brandAliases[first] {
+            return mapped
+        }
+        return nil
     }
 
     // MARK: Normalization

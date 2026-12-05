@@ -382,9 +382,9 @@ final class AppModel {
         presentSheet(.add(prefill))
     }
 
-    func presentEdit(_ id: Subscription.ID?, focus: SubscriptionEditorFocus = .name) {
+    func presentEdit(_ id: Subscription.ID?, focus: SubscriptionEditorFocus = .name, prefill: SubscriptionFormPrefill? = nil) {
         guard let id, subscription(id) != nil else { return }
-        presentSheet(.edit(id, focus: focus))
+        presentSheet(.edit(id, focus: focus, prefill: prefill))
     }
 
     /// The add form, pre-filled from the row `id`: the detail's ⋮, a row's menu and ⌘D.
@@ -2407,6 +2407,7 @@ extension AppModel: MailImportHost {
 
     func presentImportAdd(prefill: SubscriptionFormPrefill) { presentAdd(prefill: prefill) }
     func presentImportEdit(_ id: Subscription.ID) { presentEdit(id) }
+    func presentImportEdit(_ id: Subscription.ID, prefill: SubscriptionFormPrefill?) { presentEdit(id, prefill: prefill) }
     func importSubscription(_ id: Subscription.ID) -> Subscription? { subscription(id) }
 
     @discardableResult

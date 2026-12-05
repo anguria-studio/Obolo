@@ -76,7 +76,7 @@ struct FinderCardRow<Action: View, Details: View>: View {
                 // The same width on every row and card, so the prices line up in one column,
                 // 10pt before it.
                 action()
-                    .frame(width: 64, alignment: .trailing)
+                    .frame(width: 80, alignment: .trailing)
                     .padding(.trailing, 14)
             }
             .finderRowHover()
@@ -146,7 +146,8 @@ struct MailFinderRow: View {
     }
 }
 
-/// A suggestion that matches rows the library already had: Open goes to the stored row.
+/// A suggestion that matches rows the library already had: Override opens the stored row's
+/// Edit sheet pre-filled with the scan's results; expanding also offers Open existing and Add as separate.
 struct AlreadyAddedRow: View {
     let match: MailFinderPresentation.LibraryMatch
     /// The first stored row's category.
@@ -159,6 +160,7 @@ struct AlreadyAddedRow: View {
     /// Adds it as a separate subscription, for a match that is not the same one.
     let onAddSeparate: () -> Void
     let onOpenExisting: (Subscription) -> Void
+    let onOverrideExisting: (Subscription) -> Void
 
     var body: some View {
         let candidate = match.candidate
@@ -169,14 +171,17 @@ struct AlreadyAddedRow: View {
             hue: category?.tint, price: MailFinderPresentation.price(candidate), isOpen: isOpen,
             sources: MailFinderPresentation.sourceNoun(candidate.evidence), onToggle: onToggle
         ) {
-            OpenExistingButton(existing: match.matches, title: "Open", inActionColumn: true, onOpen: onOpenExisting)
+            OpenExistingButton(existing: match.matches, title: "Override", inActionColumn: true, onOpen: onOverrideExisting)
                 .disabled(unavailableReason != nil)
-                .help(unavailableReason ?? "Opens it in Obolo")
+                .help(unavailableReason ?? "Opens the edit dialog with values from this scan")
         } details: {
             FinderRowDetails(
                 basis: MailFinderPresentation.alreadyAddedBasis(candidate, matches: match.matches), warns: false,
                 since: nil, evidence: candidate.evidence, showsStrip: true, now: now
             ) {
+                OpenExistingButton(existing: match.matches, title: "Open existing…", onOpen: onOpenExisting)
+                    .disabled(unavailableReason != nil)
+                    .help(unavailableReason ?? "Opens your current subscription unchanged")
                 Button("Add as separate…", action: onAddSeparate)
                     .buttonStyle(DSSecondaryButtonStyle(height: 28))
                     .dsFocusRing(Capsule())
@@ -356,7 +361,7 @@ struct OpenExistingButton: View {
     let onOpen: (Subscription) -> Void
 
     private var style: DSSecondaryButtonStyle {
-        DSSecondaryButtonStyle(height: 28, sidePadding: inActionColumn ? 12 : nil)
+        DSSecondaryButtonStyle(height: 28, sidePadding: inActionColumn ? 11 : nil)
     }
 
     var body: some View {

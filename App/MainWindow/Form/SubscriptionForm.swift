@@ -19,7 +19,7 @@ import OboloCore
 struct SubscriptionForm: View {
     enum Mode {
         case add(SubscriptionFormPrefill)
-        case edit(Subscription, focus: SubscriptionEditorFocus)
+        case edit(Subscription, focus: SubscriptionEditorFocus, prefill: SubscriptionFormPrefill? = nil)
         /// New, pre-filled with the copy `AppModel.presentDuplicate` prepared (Duplicate,
         /// from the detail's ⋮, a row's menu or ⌘D).
         case duplicate(Subscription)
@@ -99,6 +99,13 @@ struct SubscriptionForm: View {
                 _fetchedLogo = State(initialValue: AppModel.FetchedLogo(logo: logo, dark: prefill.darkLogoData))
                 _fetchedLogoDomain = State(initialValue: Subscription.normalizedDomain(prefill.website))
             }
+        } else if case .edit(let subscription, _, let prefill) = mode {
+            reviewLastPayment = prefill?.reviewLastPayment ?? false
+            _hasConfirmedCycle = State(initialValue: true)
+            if subscription.icon == .initial, let logo = prefill?.logoData {
+                _fetchedLogo = State(initialValue: AppModel.FetchedLogo(logo: logo, dark: prefill?.darkLogoData))
+                _fetchedLogoDomain = State(initialValue: Subscription.normalizedDomain(prefill?.website ?? subscription.website))
+            }
         } else {
             reviewLastPayment = false
             _hasConfirmedCycle = State(initialValue: true)
@@ -111,8 +118,8 @@ struct SubscriptionForm: View {
             // Logo mode by default: the quiet initial until a logo arrives.
             template.icon = .initial
             draft = SubscriptionDraft(template, isNew: true, prefill: prefill, calendar: model.calendar)
-        case .edit(let subscription, _):
-            draft = SubscriptionDraft(subscription, isNew: false, calendar: model.calendar)
+        case .edit(let subscription, _, let prefill):
+            draft = SubscriptionDraft(subscription, isNew: false, prefill: prefill, calendar: model.calendar)
         case .duplicate(let copy):
             // The copy shows the original's logo. `AppModel.add` gives it its own file on
             // Add, so Cancel leaves no file behind.
@@ -143,7 +150,7 @@ struct SubscriptionForm: View {
         }
 
         // More options opens by itself when anything in it differs from the defaults.
-        if case .edit = mode {
+        if case .edit(_, _, let prefill) = mode {
             let defaultReminder = model.document.settings.defaultReminderLeadDays
             let reminderIsDefault = draft.reminderLeadDays == nil || draft.reminderLeadDays == defaultReminder
             let differs = draft.status != .active
@@ -151,6 +158,7 @@ struct SubscriptionForm: View {
                 || !draft.manageURLText.trimmingCharacters(in: .whitespaces).isEmpty
                 || !draft.notes.trimmingCharacters(in: .whitespaces).isEmpty
                 || draft.isEstimate
+                || prefill?.paymentMethod != nil
             _isMoreOpen = State(initialValue: differs)
         } else if case .add(let prefill) = mode {
             #if OBOLO_MAIL_PREVIEW
@@ -171,12 +179,12 @@ struct SubscriptionForm: View {
 
     /// The subscription as it was when the sheet opened.
     private var original: Subscription? {
-        if case .edit(let subscription, _) = mode { return subscription }
+        if case .edit(let subscription, _, _) = mode { return subscription }
         return nil
     }
 
     private var openingFocus: SubscriptionEditorFocus {
-        if case .edit(_, let focus) = mode { return focus }
+        if case .edit(_, let focus, _) = mode { return focus }
         return .name
     }
 
@@ -1064,7 +1072,8 @@ struct SubscriptionForm: View {
     private var showsPaymentMethod: Bool {
         switch mode {
         case .add(let prefill): prefill.paymentMethod != nil
-        case .edit(let subscription, _), .duplicate(let subscription): !subscription.paymentMethod.isEmpty
+        case .edit(let subscription, _, let prefill): !subscription.paymentMethod.isEmpty || prefill?.paymentMethod != nil
+        case .duplicate(let subscription): !subscription.paymentMethod.isEmpty
         }
     }
 

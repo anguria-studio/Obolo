@@ -233,6 +233,10 @@ enum MailExtraction {
             let document = Document(message, date: date, messageID: messageID, channel: channel)
             return try await extract(document).evidence
         default:
+            if let receipt = ProcessorReceipt.parse(message, date: date) {
+                count(.parser)
+                return [evidence(from: receipt, channel: channel, message: message, messageID: messageID)]
+            }
             let document = Document(message, date: date, messageID: messageID, channel: channel)
             return try await extract(document).evidence
         }
@@ -442,6 +446,10 @@ enum MailExtraction {
         if channel == .payPal || channel == .googlePlay || channel == .appStore {
             return try await evidence(in: message, date: date, messageID: messageID)
         }
+        if let receipt = ProcessorReceipt.parse(message, date: date) {
+            count(.parser)
+            return [evidence(from: receipt, channel: channel, message: message, messageID: messageID)]
+        }
         let document = Document(message, date: date, messageID: messageID, channel: channel)
         // A payment processor (Stripe, Paddle, etc.) sends receipts for many unrelated merchants:
         // only trust the sibling template when this message actually prints the template's merchant.
@@ -589,6 +597,10 @@ enum MailExtraction {
         if channel != .direct {
             return try await evidence(in: message, date: date, messageID: messageID)
         }
+        if let receipt = ProcessorReceipt.parse(message, date: date) {
+            count(.parser)
+            return [evidence(from: receipt, channel: channel, message: message, messageID: messageID)]
+        }
         let document = Document(message, date: date, messageID: messageID, channel: channel)
         if let decided = deterministicNotice(document) {
             switch decided {
@@ -635,6 +647,19 @@ enum MailExtraction {
     }
 
     // MARK: - Intermediary parsers
+
+    static func evidence(from receipt: ProcessorReceipt, channel: MailEvidence.Channel,
+                         message: BillingMessage, messageID: String) -> MailEvidence {
+        let merchant = MerchantResolver.identity(named: receipt.merchant, sender: message.sender)
+        let ends = receipt.kind == .cancelled || receipt.kind == .ended
+        return MailEvidence(messageID: messageID, date: receipt.date, channel: channel, merchant: merchant,
+                            product: receipt.product, kind: receipt.kind, amount: receipt.amount,
+                            currency: receipt.currency?.uppercased(), statedCycle: receipt.cycle,
+                            nextChargeDate: ends ? nil : receipt.nextChargeDate,
+                            accessEnds: receipt.accessEnds, reference: receipt.reference,
+                            paymentMethod: receipt.paymentMethod,
+                            excerpt: excerpt([receipt.excerpt]), subject: message.subject, sender: message.sender)
+    }
 
     static func evidence(from receipt: AppleReceipt, message: BillingMessage, messageID: String) -> MailEvidence {
         let kind: MailEvidence.Kind = switch receipt.kind {
