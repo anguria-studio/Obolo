@@ -100,16 +100,18 @@ private struct ImportDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
+        // The read's clock starts at the drop, before the files are loaded or opened.
+        let dropped = Date()
         drag.reset()
         if let urls = Self.dragURLs() {
-            return perform(urls)
+            return perform(urls, droppedAt: dropped)
         }
         // The answer has to be given now; a drop that turns out to hold nothing does nothing.
         let providers = info.itemProviders(for: [.fileURL])
         guard !providers.isEmpty else { return false }
         Task { @MainActor in
             let urls = await Self.loadURLs(providers)
-            perform(urls)
+            perform(urls, droppedAt: dropped)
         }
         return true
     }
@@ -117,7 +119,7 @@ private struct ImportDropDelegate: DropDelegate {
     /// Reads each dropped CSV's header now that the drop has granted access, then does what
     /// `ImportDrop.action` says. False when nothing is done, so the item goes back.
     @discardableResult
-    private func perform(_ urls: [URL]) -> Bool {
+    private func perform(_ urls: [URL], droppedAt: Date) -> Bool {
         let files = urls.map { ImportDrop.file(at: $0, sniff: true) }
         switch ImportDrop.action(files, canRead: canRead(), screen: screen()) {
         case .refuse:
@@ -127,7 +129,7 @@ private struct ImportDropDelegate: DropDelegate {
             return true
         case .read(let indices, let opensImport):
             if opensImport { model.openImport() }
-            model.mailImport.readFiles(indices.map { urls[$0] })
+            model.mailImport.readFiles(indices.map { urls[$0] }, startedAt: droppedAt)
             return true
         }
     }

@@ -68,7 +68,7 @@ struct ImportScreen: View {
                     add: { mailImport.add($0, model: model) },
                     addAnyway: { mailImport.addAnyway($0, model: model) },
                     openExisting: { mailImport.openExisting($0, model: model) },
-                    newScan: { mailImport.startScan() }
+                    newScan: { mailImport.showStart() }
                 )
             )
         }

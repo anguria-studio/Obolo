@@ -163,6 +163,47 @@ import Testing
         #expect(clearedNotices == 1)
     }
 
+    @Test func newScanOpensStartOverKeptResultsAndBackReturnsToThem() async throws {
+        let resultsStore = Self.temporaryStore()
+        defer { try? FileManager.default.removeItem(at: resultsStore.directory.deletingLastPathComponent()) }
+        var sample = ImportBackgroundTests.sample(unseen: false)
+        sample.counts.accounts = ["Ada@Example.com"]
+        try resultsStore.save(sample)
+
+        let host = FakeHost()
+        let mailImport = MailImport()
+        mailImport.finder.reportDirectory = nil
+        mailImport.begin(model: host, store: resultsStore, reportsDirectory: nil,
+                         accounts: InMemoryEmailAccountStore(), resolver: OfflineDNSResolver())
+        #expect(mailImport.page == .results && !mailImport.startCoversResults)
+        let found = mailImport.finder.candidates.map(\.id)
+
+        // New scan: Start, and nothing is read or replaced.
+        mailImport.showStart()
+        #expect(mailImport.page == .start && mailImport.startCoversResults)
+        #expect(mailImport.finder.phase != .scanning && mailImport.finder.phase != .connecting)
+        #expect(mailImport.finder.candidates.map(\.id) == found)
+
+        // ‹ Results: the kept results, as they were.
+        mailImport.backToResults()
+        #expect(mailImport.page == .results && !mailImport.startCoversResults)
+        #expect(mailImport.finder.candidates.map(\.id) == found)
+        #expect(resultsStore.load() != nil)
+
+        // Files chosen on Start join the results, and the results show once they are read.
+        mailImport.showStart()
+        let file = resultsStore.directory.deletingLastPathComponent().appendingPathComponent("note.pdf")
+        try Data("not a pdf".utf8).write(to: file)
+        mailImport.readFiles([file])
+        try await Self.waitUntil { mailImport.finder.phase != .scanning }
+        #expect(mailImport.page == .results)
+
+        // Leaving Import from Start shows the results on the way back in.
+        mailImport.showStart()
+        mailImport.importHidden()
+        #expect(mailImport.page == .results)
+    }
+
     @Test func removeAccountScrubsKeychainMemoryAndDiskAndClearRespectsConnecting() throws {
         let resultsStore = Self.temporaryStore()
         defer { try? FileManager.default.removeItem(at: resultsStore.directory.deletingLastPathComponent()) }

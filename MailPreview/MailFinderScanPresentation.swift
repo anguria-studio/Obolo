@@ -68,6 +68,8 @@ extension MailFinderPresentation {
         var mail = true
         /// While chosen files are read: how far.
         var filesReading: FilesReading? = nil
+        /// While chosen files are read: their names, in the order they are read. Names only.
+        var readingNames: [String] = []
     }
 
     /// A read of chosen files under way: files done of the files chosen.
@@ -95,6 +97,99 @@ extension MailFinderPresentation {
     /// "62": the whole percent of `fraction`, never more than the ticks show.
     static func percent(_ progress: Progress) -> Int? {
         fraction(progress).map { Int(($0 * 100).rounded(.down)) }
+    }
+
+    // MARK: - Reading files
+
+    /// What the Import screen's tick bar draws.
+    enum TickBar: Equatable, Sendable {
+        /// The real fraction: this many ticks lit.
+        case filled(Int)
+        /// An email scan whose amount of work is not known yet: every tick pulses together.
+        case searching
+        /// One file read, with no count to show: a band of accent sweeps left to right
+        /// (`sweepLevel`), never a made-up fill.
+        case sweep
+        /// The same under Reduce Motion: every tick still, in `accent-tint`.
+        case still
+    }
+
+    /// The bar for `progress`. A read of one file has no count between nothing and done, so
+    /// it sweeps; several files fill by the files done ("2 of 5"); an email scan fills by its
+    /// real fraction, or pulses while that is unknown.
+    static func tickBar(_ progress: Progress, reduceMotion: Bool, count: Int = tickCount) -> TickBar {
+        if hasNoCount(progress) { return reduceMotion ? .still : .sweep }
+        return litTicks(progress, count: count).map(TickBar.filled) ?? .searching
+    }
+
+    /// Whether the read under way has no count to show: one file is read, and there is
+    /// nothing between none and done. The tick bar sweeps, the chip shows no percentage and
+    /// the Dock no bar: "0%" would be a number that never moves.
+    static func hasNoCount(_ progress: Progress) -> Bool {
+        guard progress.state == .scanning, let reading = progress.filesReading else { return false }
+        return reading.total <= 1
+    }
+
+    /// What the app's icon in the Dock shows while a scan reads.
+    enum DockBar: Equatable, Sendable {
+        /// The thin bar, filled by the real fraction; empty while that is unknown.
+        case bar(Double?)
+        /// No bar: one file is read, with no count to show.
+        case none
+    }
+
+    static func dockBar(_ progress: Progress) -> DockBar {
+        hasNoCount(progress) ? .none : .bar(fraction(progress))
+    }
+
+    /// What VoiceOver reads for the bar. A sweep says only that a file is being read: a
+    /// percentage would be made up. Several files say the real count.
+    static func tickBarValue(_ progress: Progress, count: Int = tickCount) -> String {
+        if progress.state == .scanning, let reading = progress.filesReading {
+            return reading.total <= 1 ? "Reading" : "\(min(reading.done, reading.total)) of \(reading.total) files read"
+        }
+        return litTicks(progress, count: count).map { "\(Int((Double($0) / Double(count) * 100).rounded())) percent" }
+            ?? "Searching"
+    }
+
+    /// The sweep's loop, in seconds. Every tick runs the same loop.
+    static let sweepPeriod: TimeInterval = 2.4
+    /// Each tick starts this long after its left neighbour, so the band moves left to right.
+    static let sweepStagger: TimeInterval = 0.02
+    /// The loop's keyframes, as (fraction of the loop, level), joined by straight lines: up to
+    /// accent quickly, held, back down, then a short dark gap before the next loop.
+    static let sweepKeyframes: [(at: Double, level: Double)] = [(0, 0), (0.12, 1), (0.5, 1), (0.68, 0), (1, 0)]
+
+    /// How lit tick `index` is `seconds` after the read began: 0 is `bg-400`, 1 is `accent`.
+    /// Before its own start (`index` × 20 ms) a tick is dark.
+    static func sweepLevel(tick index: Int, seconds: TimeInterval) -> Double {
+        let local = seconds - Double(index) * sweepStagger
+        guard local >= 0 else { return 0 }
+        let phase = local.truncatingRemainder(dividingBy: sweepPeriod) / sweepPeriod
+        for (start, end) in zip(sweepKeyframes, sweepKeyframes.dropFirst()) where phase <= end.at {
+            let span = end.at - start.at
+            let progress = span > 0 ? (phase - start.at) / span : 1
+            return start.level + (end.level - start.level) * progress
+        }
+        return sweepKeyframes.last?.level ?? 0
+    }
+
+    /// A chosen file's kind, from its name, as a drop tells it.
+    static func readingKind(_ name: String) -> ImportDrop.Kind? {
+        ImportDrop.kind(ImportDrop.File(name: name))
+    }
+
+    /// The source row while files are read: the file being read now, then what it is. A CSV
+    /// is a bank statement; a PDF's kind is known only once it is read. Nil with no names.
+    static func readingSource(names: [String], done: Int) -> (name: String, detail: String)? {
+        guard !names.isEmpty else { return nil }
+        let name = names[min(max(0, done), names.count - 1)]
+        let detail = switch readingKind(name) {
+        case .csv: "· Bank statement · CSV"
+        case .pdf: "· PDF"
+        case nil: ""
+        }
+        return (name, detail)
     }
 
     // MARK: - Logos
@@ -154,7 +249,11 @@ extension MailFinderPresentation {
         switch progress.state {
         case .scanning:
             let suggestions = "\(found) found"
-            if progress.filesReading != nil { return "Reading files · \(suggestions)" }
+            if let reading = progress.filesReading {
+                // One CSV is a bank statement being read; a PDF's kind is known only once read.
+                let statement = reading.total == 1 && progress.readingNames.first.map(readingKind) == .csv
+                return (statement ? "Reading the statement" : "Reading files") + " · \(suggestions)"
+            }
             let matches = progress.total == 1 ? "1 billing email" : "\(progress.total) billing emails"
             switch progress.step {
             case .listing:
@@ -189,18 +288,33 @@ extension MailFinderPresentation {
                                            "\(files(progress.files)) read on this Mac"])
         case .stopped:
             title = "Scan stopped"
-            lines.append("The suggestions below come from the emails read before you stopped.")
+            lines.append(interruptionSource(progress, before: "you stopped"))
         case .incomplete:
             title = "Scan incomplete"
-            lines.append("The suggestions below come from the emails read before the error.")
+            lines.append(interruptionSource(progress, before: "the error"))
         }
-        let read = "\(emails(progress.checked)) read"
-        lines.append("\(progress.total) billing \(progress.total == 1 ? "match" : "matches") · \(read) on this Mac")
+        // "read" counts emails read in full; the matches are the emails the searches listed.
+        let matches = "\(progress.total) billing \(progress.total == 1 ? "match" : "matches")"
+        let read = progress.checked > 0 ? "\(emails(progress.checked)) read on this Mac" : "none read"
+        lines.append(([matches, read] + (progress.files > 0 ? ["\(files(progress.files)) read"] : []))
+            .joined(separator: " · "))
         if progress.remainingSeries > 0 {
             lines.append(progress.remainingSeries == 1 ? "1 series of emails not checked. The least likely subscriptions are checked last."
                          : "\(progress.remainingSeries) series of emails not checked. The least likely subscriptions are checked last.")
         }
         return (title, lines)
+    }
+
+    /// Where the suggestions under an interrupted email scan come from. A scan lists its
+    /// billing matches before it reads any, so one stopped early has read none: what is
+    /// listed then comes from files read earlier, or there is nothing yet.
+    static func interruptionSource(_ progress: Progress, before: String) -> String {
+        switch (progress.checked > 0, progress.files > 0) {
+        case (true, false): "The suggestions below come from the emails read before \(before)."
+        case (true, true): "The suggestions below come from the emails read before \(before), and from your files."
+        case (false, true): "No email was read before \(before). The suggestions below come from your files."
+        case (false, false): "No email was read before \(before)."
+        }
     }
 
     /// Characters the footer has beside "Add files…" and "Done" before it would be cut.
@@ -252,7 +366,7 @@ extension MailFinderPresentation {
     static let unavailableFoldersNotice = "Some folders couldn’t be read in that scan, so the mail in them isn’t included."
 
     /// New scan's tooltip over results of files read on their own.
-    static let newScanHelp = "Scans your email accounts and adds what it finds to these results"
+    static let newScanHelp = "Back to Start. An email scan adds what it finds to these results"
 
     /// The list's one row when nothing was found.
     static func emptyList(finished: Bool, mail: Bool) -> String {
@@ -305,7 +419,7 @@ extension MailFinderPresentation {
     /// The bottom bar's chip, in place of its status line, while Import is not on screen.
     enum Chip: Equatable, Sendable {
         /// A scan is reading: "READING EMAIL · 2 FOUND", the ticks and "62%"; "READING FILES"
-        /// while chosen files are read.
+        /// while chosen files are read. With no count to show (one file), no percentage.
         case reading(found: Int, percent: Int?, lit: Int?, files: Bool = false)
         /// A scan ended while Import was not on screen and its results are not seen yet, in
         /// words that follow how it ended: "EMAIL READ · 6 FOUND · 2 TO CHECK",
@@ -379,8 +493,10 @@ extension MailFinderPresentation {
     static func chip(_ progress: Progress?, ending: ScanState, found: Int, toCheck: Int, unseen: Bool,
                      files: Bool = false) -> Chip? {
         if let progress, progress.state == .scanning {
-            return .reading(found: found, percent: percent(progress), lit: litTicks(progress, count: chipTickCount),
-                            files: files)
+            // One file read has no count: no percentage, and the ticks pulse together.
+            let counted = !hasNoCount(progress)
+            return .reading(found: found, percent: counted ? percent(progress) : nil,
+                            lit: counted ? litTicks(progress, count: chipTickCount) : nil, files: files)
         }
         guard unseen, ending != .scanning else { return nil }
         return .done(ending: ending, found: found, toCheck: toCheck, files: files)

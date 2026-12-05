@@ -77,6 +77,12 @@ final class MailFinder {
     private(set) var files: [ImportedFile] = []
     /// How far a read of chosen files is; nil while none runs.
     private(set) var fileReading: MailFinderPresentation.FilesReading?
+    /// The names of the files being read, in the order they are read; empty while none
+    /// runs. Names only, for the source row and the status line.
+    private(set) var fileReadingNames: [String] = []
+    /// When the read under way began: the moment the files were dropped or chosen, before
+    /// any was opened. The clock and the tick bar's sweep count from it. Nil while none runs.
+    private(set) var fileReadStartedAt: Date?
     /// Files beyond the 200 one pick reads, left out of the last read.
     private(set) var filesLeftOut = 0
     /// Evidence from the files read this session, and after a new scan, from the files kept
@@ -391,9 +397,12 @@ final class MailFinder {
         runStartedAt = nil
     }
 
-    /// Seconds the scan has run.
+    /// Seconds the scan has run. While files are read, the seconds of this read alone, from
+    /// the drop or the pick: an earlier scan's time is not the read's. Once the read ends the
+    /// results' time is as it was before it.
     func elapsed(at now: Date) -> TimeInterval {
-        elapsedBeforeRun + (runStartedAt.map { max(0, now.timeIntervalSince($0)) } ?? 0)
+        if let fileReadStartedAt { return max(0, now.timeIntervalSince(fileReadStartedAt)) }
+        return elapsedBeforeRun + (runStartedAt.map { max(0, now.timeIntervalSince($0)) } ?? 0)
     }
 
     private func clearResults() {
@@ -790,7 +799,8 @@ extension MailFinder {
     /// Reads the chosen files, one at a time off the main actor, into the same list as mail:
     /// over the Start screen they make the results on their own; over results they join them.
     /// The screen shows the read as a scan, with Stop. Nothing while Mail is being read.
-    func readFiles(_ urls: [URL], defaultCurrency: String? = nil) {
+    /// `startedAt`: when the files were dropped or chosen, which the clock counts from.
+    func readFiles(_ urls: [URL], defaultCurrency: String? = nil, startedAt: Date = Date()) {
         guard !isDemo, phase != .scanning, phase != .connecting, !urls.isEmpty else { return }
         let picked = Array(urls.prefix(ImportFileReader.maxFiles))
         filesLeftOut = urls.count - picked.count
@@ -798,6 +808,8 @@ extension MailFinder {
         if phase == .connect { error = nil }
         lastReadWasFiles = true
         fileReading = MailFinderPresentation.FilesReading(done: 0, total: picked.count)
+        fileReadingNames = picked.map(\.lastPathComponent)
+        fileReadStartedAt = startedAt
         phase = .scanning
         beginFileActivity()
         var reader = fileReader
@@ -859,6 +871,8 @@ extension MailFinder {
         guard let progress = fileReading else { return }
         fileWork = nil
         fileReading = nil
+        fileReadingNames = []
+        fileReadStartedAt = nil
         endScanActivity()
         let fileEnding: StoredImportResults.Ending = stopped ? .stopped : .finished
         if let ending = StoredImportResults.Ending(phaseBeforeFiles) {
@@ -896,6 +910,10 @@ extension MailFinder {
         /// Files read, and the invented files that gave nothing, for the notice.
         var files = 0
         var fileRecords: [ImportedFile] = []
+        /// A read of invented files under way, and their names: the clock runs from
+        /// `elapsed` ago, as from a drop.
+        var fileReading: MailFinderPresentation.FilesReading?
+        var fileReadingNames: [String] = []
     }
 
     /// Shows `snapshot` and turns the demo on: from now on nothing reads mail or touches
@@ -927,8 +945,15 @@ extension MailFinder {
         hasReport = false
         storedFiles = snapshot.files
         files = snapshot.fileRecords
-        elapsedBeforeRun = snapshot.clockRuns ? 0 : snapshot.elapsed
-        runStartedAt = snapshot.clockRuns ? Date().addingTimeInterval(-snapshot.elapsed) : nil
+        fileReading = snapshot.fileReading
+        fileReadingNames = snapshot.fileReading == nil ? [] : snapshot.fileReadingNames
+        fileReadStartedAt = snapshot.fileReading == nil ? nil : Date().addingTimeInterval(-snapshot.elapsed)
+        lastReadWasFiles = snapshot.fileReading != nil
+        // Stop on a demo read ends it as a read of files on their own.
+        phaseBeforeFiles = .connect
+        let readsFiles = snapshot.fileReading != nil
+        elapsedBeforeRun = snapshot.clockRuns || readsFiles ? 0 : snapshot.elapsed
+        runStartedAt = snapshot.clockRuns && !readsFiles ? Date().addingTimeInterval(-snapshot.elapsed) : nil
     }
 }
 

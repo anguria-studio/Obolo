@@ -9,7 +9,7 @@ struct MailFinderActions {
     /// The same sheet for a merchant the scan left out (a "Not subscriptions" row's Add).
     var addAnyway: (DismissedMerchant) -> Void
     var openExisting: (Subscription) -> Void
-    /// Reads Mail again from the start.
+    /// Opens Start over these results, to scan again, add an address or choose files.
     var newScan: () -> Void
 }
 
@@ -56,7 +56,8 @@ struct MailFinderResultsView: View {
             remainingSeries: finder.remainingSeries, skipped: finder.skipped, elapsed: finder.elapsed(at: Date()),
             modelAvailable: finder.modelAvailable, step: finder.step,
             accounts: finder.scanAccounts.count, skippedAccounts: finder.skippedAccounts.count,
-            files: finder.filesRead, mail: finder.hasMail, filesReading: finder.fileReading
+            files: finder.filesRead, mail: finder.hasMail, filesReading: finder.fileReading,
+            readingNames: finder.fileReadingNames
         )
     }
 
@@ -161,11 +162,15 @@ struct MailFinderResultsView: View {
         }
     }
 
+    /// While files are read, the file being read now; otherwise the results' source.
     private var sourceTitle: some View {
-        let source = MailFinderPresentation.sourceTitle(addresses: finder.scanAccounts.map(\.account.name),
-                                                        files: finder.filesRead, mail: finder.hasMail,
-                                                        skippedAccounts: finder.skippedAccounts.count,
-                                                        storedEnd: state == .scanning ? nil : storedEnd)
+        let reading = finder.fileReading.flatMap {
+            MailFinderPresentation.readingSource(names: finder.fileReadingNames, done: $0.done)
+        }
+        let source = reading ?? MailFinderPresentation.sourceTitle(addresses: finder.scanAccounts.map(\.account.name),
+                                                                   files: finder.filesRead, mail: finder.hasMail,
+                                                                   skippedAccounts: finder.skippedAccounts.count,
+                                                                   storedEnd: state == .scanning ? nil : storedEnd)
         return Group {
             if source.detail.isEmpty {
                 Text(source.name)
@@ -175,7 +180,7 @@ struct MailFinderResultsView: View {
         }
         .foregroundStyle(DS.Palette.ink)
         .truncationMode(.middle)
-        .help(finder.scanAccounts.map(\.account.name).joined(separator: "\n"))
+        .help(reading?.name ?? finder.scanAccounts.map(\.account.name).joined(separator: "\n"))
     }
 
     /// "6:12", counting up each second; no estimate of what is left.
@@ -211,7 +216,10 @@ struct MailFinderResultsView: View {
     // MARK: Progress
 
     private var progressArea: some View {
-        FinderTickBar(lit: MailFinderPresentation.litTicks(progress))
+        let progress = progress
+        return FinderTickBar(bar: MailFinderPresentation.tickBar(progress, reduceMotion: reduceMotion),
+                             startedAt: finder.fileReadStartedAt,
+                             value: MailFinderPresentation.tickBarValue(progress))
             .padding(.horizontal, 22)
             .padding(.bottom, 16)
     }

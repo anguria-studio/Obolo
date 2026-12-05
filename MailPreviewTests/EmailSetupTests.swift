@@ -111,11 +111,21 @@ import Testing
         #expect(P.page(screen: .start, showsStart: false, phase: .connect, formOpen: false) == .start)
         #expect(P.page(screen: .start, showsStart: false, phase: .connecting, formOpen: true) == .account)
         #expect(P.page(screen: .results, showsStart: false, phase: .finished, formOpen: false) == .results)
-        // New scan with no account, or an account to fix, over results in memory.
+        // New scan, or an account to fix, over results in memory.
         #expect(P.page(screen: .results, showsStart: true, phase: .connect, formOpen: false) == .start)
         #expect(P.page(screen: .results, showsStart: true, phase: .finished, formOpen: true) == .account)
         // Never over a scan that reads.
         #expect(P.page(screen: .results, showsStart: true, phase: .scanning, formOpen: true) == .results)
+    }
+
+    @Test func backFromStartReturnsToKeptResults() {
+        // Start opened with New scan over results: ‹ Results.
+        #expect(P.startCoversResults(screen: .results, page: .start))
+        #expect(P.backToResults == "Results")
+        // Start with nothing kept, the results themselves and the account screen: not.
+        #expect(!P.startCoversResults(screen: .start, page: .start))
+        #expect(!P.startCoversResults(screen: .results, page: .results))
+        #expect(!P.startCoversResults(screen: .results, page: .account))
     }
 
     // MARK: Lookup
@@ -676,7 +686,7 @@ import Testing
         #expect(F.source(accounts: 3, files: 0, mail: true) == (name: "Email", detail: "· 3 accounts"))
         #expect(F.nothingListedHint == "No receipts or renewals turned up in the last 2 years. If you expected some, check that the account allows IMAP, then choose New scan.")
         #expect(F.unavailableFoldersNotice == "Some folders couldn’t be read in that scan, so the mail in them isn’t included.")
-        #expect(F.newScanHelp == "Scans your email accounts and adds what it finds to these results")
+        #expect(F.newScanHelp == "Back to Start. An email scan adds what it finds to these results")
         // Nothing a reachable screen says names the Mail app.
         var words = chips.flatMap { [$0.label, $0.accessibility] }
         words += [F.mailSourceDescription, F.privacyNote, F.nothingListedHint, F.unavailableFoldersNotice, F.newScanHelp,
@@ -813,5 +823,204 @@ import Testing
         form.remember = false
         setup.signedIn(form, account: P.account(form)!, now: Self.now)
         #expect(store.removedIDs == ["you@gmail.com"])
+    }
+}
+
+/// The account screen's lead: step 1 leads on arrival, coming back ticks it, typing ticks
+/// every link step, and the focus moves to the form once none is left. Invented addresses only.
+@Suite struct EmailSetupLeadTests {
+    typealias Step = EmailProvider.Step
+    static let page = URL(string: "https://example.org/settings")!
+
+    /// A provider-like list with two link steps before the field, as one that asks to turn on
+    /// IMAP first and then to make an app password would have.
+    static let twoLinks: [Step] = [
+        Step(title: "Turn on IMAP", detail: "Settings › IMAP.", button: "Example help", url: page),
+        Step(title: "Create an app password", detail: "Call it “Obolo”.", button: "Open Example", url: page),
+        Step(title: "Paste it here", detail: "Spaces are fine."),
+    ]
+
+    @Test func onArrivalTheFirstLinkStepLeadsAndReturnOpensIt() {
+        let form = EmailAccountForm(address: "ada@gmail.com", provider: .gmail)
+        let lead = EmailSetupLead(form: form)
+        #expect(lead.linkSteps == [0])
+        #expect(lead.lead == 0)
+        #expect(lead.mark(0) == .number(1) && lead.mark(1) == .number(2))
+        #expect(lead.buttonLook(0) == .lead)
+        #expect(lead.returnOpens(editing: false) == 0)
+        #expect(lead.showsRing(0, editing: false))
+        #expect(lead.focus(form) == .linkStep(0))
+        // The field is plain until it has the focus.
+        #expect(lead.fieldBorder(focused: false, password: "") == .lineStrong)
+    }
+
+    @Test func returnInAFieldStaysTheFields() {
+        let lead = EmailSetupLead(steps: EmailProvider.gmail.steps)
+        #expect(lead.returnOpens(editing: true) == nil)
+        #expect(!lead.showsRing(0, editing: true))
+        #expect(lead.buttonLook(0) == .lead)
+    }
+
+    @Test func comingBackAfterOpeningTicksTheStepAndMovesTheFocusToTheField() {
+        let form = EmailAccountForm(address: "ada@icloud.com", provider: .icloud)
+        var lead = EmailSetupLead(form: form)
+        lead.opened(0)
+        // Still leading until the user is back.
+        #expect(lead.lead == 0 && lead.mark(0) == .number(1))
+        do { let cameBack = lead.becameActive(); #expect(cameBack) }
+        #expect(lead.mark(0) == .done)
+        #expect(lead.mark(1) == .number(2))
+        #expect(lead.buttonLook(0) == .plain)
+        #expect(lead.lead == nil && lead.returnOpens(editing: false) == nil && !lead.showsRing(0, editing: false))
+        #expect(lead.focus(form) == .password)
+        #expect(lead.fieldBorder(focused: true, password: "") == .accent)
+        #expect(lead.fieldBorder(focused: true, password: "abcd") == .lineStrong)
+        #expect(lead.fieldBorder(focused: false, password: "") == .lineStrong)
+    }
+
+    @Test func becomingActiveWithoutOpeningTicksNothing() {
+        var lead = EmailSetupLead(steps: EmailProvider.gmail.steps)
+        do { let cameBack = lead.becameActive(); #expect(!cameBack) }
+        #expect(lead.lead == 0 && lead.mark(0) == .number(1))
+        // Opening a step that has no link does nothing either.
+        lead.opened(1)
+        do { let cameBack = lead.becameActive(); #expect(!cameBack) }
+        // Each opening is ticked once: the next activation is an ordinary one.
+        lead.opened(0)
+        do { let cameBack = lead.becameActive(); #expect(cameBack) }
+        do { let cameBack = lead.becameActive(); #expect(!cameBack) }
+    }
+
+    @Test func aSecondTryOnATickedStepKeepsItTickedAndMovesTheFocusAgain() {
+        let form = EmailAccountForm(address: "ada@gmail.com", provider: .gmail)
+        var lead = EmailSetupLead(form: form)
+        lead.opened(0)
+        lead.becameActive()
+        lead.opened(0)
+        #expect(lead.mark(0) == .done && lead.buttonLook(0) == .plain)
+        do { let cameBack = lead.becameActive(); #expect(cameBack) }
+        #expect(lead.mark(0) == .done && lead.focus(form) == .password)
+    }
+
+    @Test func typingWithoutOpeningTicksTheStep() {
+        let form = EmailAccountForm(address: "ada@gmail.com", provider: .gmail)
+        var lead = EmailSetupLead(form: form)
+        lead.typed("")
+        #expect(lead.lead == 0)
+        lead.typed("abcd efgh")
+        #expect(lead.mark(0) == .done && lead.lead == nil && lead.focus(form) == .password)
+        #expect(lead.stepLabel(0).hasPrefix("Step 1, done: Create an app password."))
+        // Emptying the field again does not bring the step back.
+        lead.typed("")
+        #expect(lead.mark(0) == .done)
+    }
+
+    @Test func withTwoLinkStepsEachLeadsInTurn() {
+        var lead = EmailSetupLead(steps: Self.twoLinks)
+        #expect(lead.linkSteps == [0, 1])
+        #expect(lead.lead == 0 && lead.buttonLook(0) == .lead && lead.buttonLook(1) == .plain)
+        lead.opened(0)
+        lead.becameActive()
+        #expect(lead.mark(0) == .done && lead.mark(1) == .number(2) && lead.mark(2) == .number(3))
+        #expect(lead.lead == 1 && lead.buttonLook(0) == .plain && lead.buttonLook(1) == .lead)
+        #expect(lead.returnOpens(editing: false) == 1 && lead.showsRing(1, editing: false) && !lead.showsRing(0, editing: false))
+        lead.opened(1)
+        lead.becameActive()
+        #expect(lead.lead == nil && lead.mark(1) == .done && lead.mark(2) == .number(3))
+    }
+
+    @Test func withTwoLinkStepsOpeningTheSecondFirstStillLeavesTheFirstLeading() {
+        var lead = EmailSetupLead(steps: Self.twoLinks)
+        lead.opened(1)
+        lead.becameActive()
+        #expect(lead.mark(1) == .done && lead.lead == 0)
+        lead.opened(0)
+        lead.becameActive()
+        #expect(lead.lead == nil)
+    }
+
+    @Test func withTwoLinkStepsTypingTicksBoth() {
+        var lead = EmailSetupLead(steps: Self.twoLinks)
+        lead.typed("x")
+        #expect(lead.mark(0) == .done && lead.mark(1) == .done && lead.mark(2) == .number(3) && lead.lead == nil)
+    }
+
+    @Test func imapSwitchProvidersLeadWithTurnOnIMAP() {
+        for provider in [EmailProvider.gmxNet, .gmxCom, .webDe] {
+            let form = EmailAccountForm(address: "ada@example.org", provider: provider)
+            var lead = EmailSetupLead(form: form)
+            #expect(lead.lead == 0 && provider.steps[0].title == "Turn on IMAP")
+            lead.opened(0)
+            lead.becameActive()
+            #expect(lead.focus(form) == .password)
+        }
+    }
+
+    @Test func resetStartsTheStepsOverForAnotherAccount() {
+        var lead = EmailSetupLead(steps: Self.twoLinks)
+        lead.opened(0)
+        lead.becameActive()
+        lead.opened(1)
+        lead.reset(steps: EmailProvider.gmail.steps)
+        #expect(lead.steps == EmailProvider.gmail.steps)
+        #expect(lead.ticked.isEmpty && lead.pending.isEmpty && lead.lead == 0)
+        do { let cameBack = lead.becameActive(); #expect(!cameBack) }
+        #expect(EmailSetupLead(form: EmailAccountForm(address: "ada@icloud.com", provider: .icloud))
+                == EmailSetupLead(steps: EmailProvider.icloud.steps))
+    }
+
+    @Test func aServerTheUserTypesHasNoLead() {
+        let form = EmailAccountForm(address: "ada@example.org", provider: nil)
+        let lead = EmailSetupLead(form: form)
+        #expect(lead.steps.isEmpty && lead.lead == nil)
+        #expect(lead.returnOpens(editing: false) == nil)
+        #expect(lead.focus(form) == .host)
+        #expect(EmailSetupLead(form: nil).lead == nil)
+    }
+
+    @Test func theFormTakesTheFocusWhereItIsDue() {
+        // An iCloud+ custom domain: the iCloud address first while it is empty.
+        var custom = EmailAccountForm(address: "ada@studio-north.example", provider: .icloud)
+        #expect(custom.needsEditableUserName && custom.userName.isEmpty)
+        var lead = EmailSetupLead(form: custom)
+        #expect(lead.focus(custom) == .linkStep(0))
+        lead.opened(0)
+        lead.becameActive()
+        #expect(lead.focus(custom) == .userName)
+        custom.userName = "ada@icloud.com"
+        #expect(lead.focus(custom) == .password)
+        // A saved account whose sign-in failed: still step 1 first, then the password.
+        let saved = SavedEmailAccount(address: "ada@gmail.com", providerID: .gmail, host: "imap.gmail.com", port: 993,
+                                      userName: "ada@gmail.com", added: Date(timeIntervalSince1970: 0), lastRead: nil)
+        let fix = EmailAccountForm(saved: saved)
+        #expect(EmailSetupLead(form: fix).focus(fix) == .linkStep(0))
+        #expect(EmailSetupLead.formFocus(fix) == .password)
+    }
+
+    @Test func returnInTheFieldScansOnlyOnceScanIsOn() {
+        var form = EmailAccountForm(address: "ada@gmail.com", provider: .gmail)
+        form.password = "abcd efgh ijkl mno"
+        #expect(!EmailSetupLead.returnScans(form))
+        form.password = "abcd efgh ijkl mnop"
+        #expect(EmailSetupLead.returnScans(form))
+        form.password = "abcd-efgh-ijkl-mnop"
+        #expect(EmailSetupLead.returnScans(form))
+        form.password = "abcdefghijklmnopq"
+        #expect(!EmailSetupLead.returnScans(form))
+        // A mailbox password has no length to reach.
+        var gmx = EmailAccountForm(address: "ada@gmx.net", provider: .gmxNet)
+        #expect(!EmailSetupLead.returnScans(gmx))
+        gmx.password = "pw"
+        #expect(EmailSetupLead.returnScans(gmx))
+    }
+
+    @Test func voiceOverSaysWhichStepIsDone() {
+        var lead = EmailSetupLead(steps: EmailProvider.gmail.steps)
+        #expect(lead.stepLabel(0) == "Step 1: Create an app password. Call it “Obolo”. If Google says it isn’t available, turn on 2-Step Verification first.")
+        #expect(lead.buttonLabel(0) == "Open Google, opens in your browser")
+        lead.opened(0)
+        lead.becameActive()
+        #expect(lead.stepLabel(0) == "Step 1, done: Create an app password. Call it “Obolo”. If Google says it isn’t available, turn on 2-Step Verification first.")
+        #expect(lead.stepLabel(1) == "Step 2: Paste it here. Google shows it once. Spaces are fine.")
     }
 }

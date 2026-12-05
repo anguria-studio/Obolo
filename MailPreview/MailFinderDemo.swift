@@ -4,7 +4,9 @@ import OboloCore
 /// Synthetic states for looking at Import without mail. Launch with
 /// `-finderDemo connect|scanning|results|stopped|empty`: the main window opens on Import in
 /// that state. `-finderDemo background` and `backgroundDone` stay on Home, with the bottom
-/// bar's chip reading (a simulated scan) or done (results not seen yet).
+/// bar's chip reading (a simulated scan) or done (results not seen yet). `readingFile` is
+/// Import reading one dropped bank statement, the clock running and the bar sweeping, until
+/// Stop.
 ///
 /// The email setup: `connect` is Start with no account saved, `connectSaved` with one,
 /// `connectTwo` with two, `connectOutlook` with an Outlook address typed; `account` is the
@@ -17,7 +19,7 @@ import OboloCore
 @MainActor
 enum MailFinderDemo {
     enum Kind: String, CaseIterable {
-        case connect, scanning, results, stopped, empty, background, backgroundDone
+        case connect, scanning, results, stopped, empty, background, backgroundDone, readingFile
         case connectSaved, connectTwo, connectOutlook, account, accountOther, accountError
 
         /// False for the two states shown from Home's bottom bar.
@@ -84,6 +86,14 @@ enum MailFinderDemo {
                                                                     provider: .gmail, port: 993))
         case .scanning, .background:
             simulate(in: finder)
+        case .readingFile:
+            // An invented statement, read on its own: two suggestions in already, the clock
+            // a few seconds in. Nothing is opened; it reads until Stop.
+            finder.showDemo(MailFinder.DemoSnapshot(
+                phase: .scanning, elapsed: 3, candidates: Array(candidates().prefix(2)),
+                fileReading: MailFinderPresentation.FilesReading(done: 0, total: 1),
+                fileReadingNames: ["statement-2026.csv"]
+            ))
         case .backgroundDone:
             finder.showDemo(finished(candidates: candidates(), elapsed: 742))
             mailImport.showDemoUnseen()

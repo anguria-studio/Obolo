@@ -253,12 +253,20 @@ struct EmailAccountView: View {
     typealias P = EmailSetupPresentation
     let mailImport: MailImport
     @FocusState private var focus: Field?
+    /// Which step leads, for the account shown.
+    @State private var lead = EmailSetupLead(steps: [])
     @Environment(\.openURL) private var openURL
 
     private enum Field: Hashable { case password, host, port, userName }
 
     private var setup: EmailSetup { mailImport.setup }
     private var signingIn: Bool { mailImport.finder.phase == .connecting }
+
+    /// The account shown: a new one starts the steps over.
+    private var accountKey: String {
+        guard let form = setup.form else { return "" }
+        return "\(form.address)|\(form.provider?.id.rawValue ?? "")"
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -269,17 +277,32 @@ struct EmailAccountView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .onAppear {
-            guard let form = setup.form else { return }
-            if form.savedID != nil {
-                focus = .password
-            } else if form.needsEditableUserName {
-                focus = .userName
-            } else {
-                focus = form.provider == nil ? .host : .password
-            }
+        .onAppear(perform: arrive)
+        .onChange(of: accountKey) { arrive() }
+        .onChange(of: setup.form?.password ?? "") { _, password in lead.typed(password) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard lead.becameActive(), let form = setup.form else { return }
+            moveFocus(to: lead.focus(form))
         }
         .accessibilityIdentifier("import.emailAccount")
+    }
+
+    /// A new account: its first link step leads, or the form takes the focus.
+    private func arrive() {
+        lead = EmailSetupLead(form: setup.form)
+        lead.typed(setup.form?.password ?? "")
+        guard let form = setup.form else { return }
+        moveFocus(to: lead.focus(form))
+    }
+
+    /// A link step's button needs no focus: it is the default action, so the field lets go.
+    private func moveFocus(to target: EmailSetupLead.Focus) {
+        switch target {
+        case .linkStep: focus = nil
+        case .password: focus = .password
+        case .userName: focus = .userName
+        case .host: focus = .host
+        }
     }
 
     /// The form, edited in place. Editing credentials or server details clears the last error.
@@ -391,12 +414,7 @@ struct EmailAccountView: View {
             ForEach(Array(provider.steps.enumerated()), id: \.offset) { index, step in
                 if index > 0 { FinderDivider() }
                 HStack(spacing: 14) {
-                    Text("\(index + 1)")
-                        .font(DSFonts.font(DSFonts.monoMedium, size: 11))
-                        .foregroundStyle(DS.Palette.ink)
-                        .frame(width: 22, height: 22)
-                        .overlay(Circle().strokeBorder(DS.Palette.lineStrong, lineWidth: DS.hairline))
-                        .accessibilityHidden(true)
+                    stepMark(lead.mark(index))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(step.title)
                             .font(DSFonts.font(DSFonts.sansRegular, size: 14))
@@ -408,30 +426,25 @@ struct EmailAccountView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Step \(index + 1): \(step.title). \(step.detail)")
+                    .accessibilityLabel(lead.stepLabel(index))
                     if let button = step.button, let url = step.url {
-                        Button { openURL(url) } label: {
-                            HStack(spacing: 6) {
-                                Text(button)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(DS.Palette.inkMuted)
-                            }
-                        }
-                        .buttonStyle(DSSecondaryButtonStyle(height: 30))
-                        .dsFocusRing(Capsule())
-                        .help(url.absoluteString)
-                        .accessibilityLabel("\(button), opens in your browser")
+                        linkButton(button, url: url, index: index)
                     } else if index == provider.steps.count - 1 {
-                        EmailFieldBox(isFocused: focus == .password, width: 232) {
+                        let password = setup.form?.password ?? ""
+                        let border = lead.fieldBorder(focused: focus == .password, password: password)
+                        EmailFieldBox(border: border == .accent ? DS.Palette.accent : DS.Palette.lineStrong, width: 232) {
                             SecureField("", text: binding.password,
                                         prompt: Text(provider.fieldPlaceholder).foregroundStyle(DS.Palette.inkDisabled))
                                 .font(DSFonts.font(DSFonts.monoRegular, size: 14))
                                 .focused($focus, equals: .password)
-                                .onSubmit { mailImport.scanAccountScreen() }
+                                .onSubmit {
+                                    guard let form = setup.form, EmailSetupLead.returnScans(form) else { return }
+                                    mailImport.scanAccountScreen()
+                                }
                                 .accessibilityLabel(provider.fieldLabel)
                                 .accessibilityIdentifier("import.emailPassword")
                         }
+                        .animation(.easeOut(duration: 0.12), value: border)
                         .disabled(signingIn)
                     }
                 }
@@ -439,6 +452,51 @@ struct EmailAccountView: View {
                 .padding(.vertical, 11)
             }
         }
+    }
+
+    /// The step's number in a `lineStrong` ring, or a tick in `inkMuted` in a `line` ring once done.
+    @ViewBuilder
+    private func stepMark(_ mark: EmailSetupLead.Mark) -> some View {
+        let done = mark == .done
+        Group {
+            switch mark {
+            case .number(let number):
+                Text("\(number)")
+                    .font(DSFonts.font(DSFonts.monoMedium, size: 11))
+                    .foregroundStyle(DS.Palette.ink)
+            case .done:
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(DS.Palette.inkMuted)
+            }
+        }
+        .frame(width: 22, height: 22)
+        .overlay(Circle().strokeBorder(done ? DS.Palette.line : DS.Palette.lineStrong, lineWidth: DS.hairline))
+        .animation(.easeOut(duration: 0.12), value: done)
+        .accessibilityHidden(true)
+    }
+
+    /// A step's link: the accent pill while it leads, which Return opens while no field is
+    /// being edited; the outline pill otherwise, still there for a second try.
+    private func linkButton(_ title: String, url: URL, index: Int) -> some View {
+        let leads = lead.buttonLook(index) == .lead
+        let returnOpens = lead.returnOpens(editing: focus != nil) == index
+        return Button {
+            lead.opened(index)
+            openURL(url)
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(leads ? DS.Palette.accentInk : DS.Palette.inkMuted)
+            }
+        }
+        .buttonStyle(EmailLinkButtonStyle(leads: leads, ring: lead.showsRing(index, editing: focus != nil)))
+        .keyboardShortcut(returnOpens ? KeyboardShortcut.defaultAction : nil)
+        .dsFocusRing(Capsule())
+        .help(url.absoluteString)
+        .accessibilityLabel(lead.buttonLabel(index))
     }
 
     private func serverFields(_ form: EmailAccountForm) -> some View {
@@ -578,6 +636,53 @@ struct QuietRemoveButtonStyle: ButtonStyle {
                 .background(Capsule().fill(lit ? DS.Palette.bg300 : .clear))
                 .contentShape(Capsule())
                 .onHover { isHovering = $0 }
+        }
+    }
+}
+
+/// A step's link pill. Leading: filled `accent` with an `accentInk` label in Geist Medium and
+/// an `accent` border, with a 2pt ring in `accent` at 45% outside it while Return opens it.
+/// Otherwise the outline pill, as `DSSecondaryButtonStyle` draws it.
+struct EmailLinkButtonStyle: ButtonStyle {
+    let leads: Bool
+    var ring = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        if leads {
+            Lead(configuration: configuration, ring: ring)
+        } else {
+            DSSecondaryButtonStyle(height: 30, sidePadding: 14).makeBody(configuration: configuration)
+        }
+    }
+
+    private struct Lead: View {
+        static let text = DSTextStyle(face: DSFonts.sansMedium, size: 15, lineHeight: 20, tracking: 0, uppercase: false, tabular: false)
+        let configuration: ButtonStyleConfiguration
+        let ring: Bool
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .dsStyle(Self.text)
+                .foregroundStyle(DS.Palette.accentInk)
+                .padding(.leading, 14)
+                .padding(.trailing, 12)
+                .frame(height: 30)
+                .background(
+                    Capsule().fill(DS.Palette.accent)
+                        .brightness(configuration.isPressed ? -0.08 : isHovering ? 0.04 : 0)
+                )
+                .overlay(Capsule().strokeBorder(DS.Palette.accent, lineWidth: DS.hairline))
+                .overlay {
+                    Capsule()
+                        .inset(by: -3)
+                        .stroke(DS.Palette.accent.opacity(0.45), lineWidth: 2)
+                        .opacity(ring ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Capsule())
+                .onHover { isHovering = $0 }
+                .animation(.easeOut(duration: 0.12), value: ring)
         }
     }
 }

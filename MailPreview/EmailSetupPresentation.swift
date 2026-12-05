@@ -384,14 +384,23 @@ enum EmailSetupPresentation {
     enum Page: Equatable, Sendable { case start, account, results }
 
     /// Start until a scan has begun, then the scan and its results. Start comes back over
-    /// results when asked for (`showsStart`: New scan with no account, an account to fix),
-    /// never over a scan that reads. The account screen is Start's, while its form is open.
+    /// results when asked for (`showsStart`: New scan, an account to fix), never over a scan
+    /// that reads. The account screen is Start's, while its form is open.
     static func page(screen: MailFinderPresentation.Screen, showsStart: Bool, phase: MailFinder.Phase,
                      formOpen: Bool) -> Page {
         let start = screen == .start || (showsStart && phase != .scanning)
         guard start else { return .results }
         return formOpen ? .account : .start
     }
+
+    /// Whether Start is over results that are kept, so ‹ goes back to them rather than out
+    /// of Import. Not while signing in: that is Start's own, as on a first scan.
+    static func startCoversResults(screen: MailFinderPresentation.Screen, page: Page) -> Bool {
+        page == .start && screen == .results
+    }
+
+    /// The top bar's ‹ title over Start when results are kept.
+    static let backToResults = "Results"
 
     // MARK: Kept results
 
@@ -456,4 +465,132 @@ enum EmailSetupPresentation {
     static func revokePlace(_ provider: EmailProvider) -> String {
         provider.company == "Apple" ? "Apple Account" : "\(provider.company) account"
     }
+}
+
+/// Which of the account screen's steps leads, for one account: on arrival the first step with
+/// a link is the accent button and Return opens it; once the user comes back to Obolo after
+/// opening it, it is ticked and the next link step leads, until none is left and the keyboard
+/// focus goes to the form. Typing or pasting a password ticks every link step at once. Pure,
+/// so tests check each decision; the screen holds one and only draws from it.
+struct EmailSetupLead: Equatable, Sendable {
+    /// A step's mark in its circle.
+    enum Mark: Equatable, Sendable {
+        /// The step's number, from 1.
+        case number(Int)
+        /// A tick: the step is done.
+        case done
+    }
+
+    /// A link button's look: the accent pill that leads, or the plain outline one.
+    enum ButtonLook: Equatable, Sendable { case lead, plain }
+
+    /// The password box's border.
+    enum FieldBorder: Equatable, Sendable { case accent, lineStrong }
+
+    /// Where the keyboard focus belongs: a link step's button (Return opens it), or a field.
+    enum Focus: Equatable, Sendable {
+        case linkStep(Int)
+        case password, userName, host
+    }
+
+    /// The provider's steps; empty for a server the user types.
+    let steps: [EmailProvider.Step]
+    /// Link steps opened since the app last became active.
+    private(set) var pending: Set<Int> = []
+    /// Link steps that are done.
+    private(set) var ticked: Set<Int> = []
+
+    init(steps: [EmailProvider.Step]) { self.steps = steps }
+
+    /// The lead for `form`'s provider; none for a server the user types.
+    init(form: EmailAccountForm?) { self.init(steps: form?.provider?.steps ?? []) }
+
+    /// The steps with a button that opens a page, in order.
+    var linkSteps: [Int] { steps.indices.filter { steps[$0].button != nil && steps[$0].url != nil } }
+
+    /// The first link step not yet ticked; nil once every one is.
+    var lead: Int? { linkSteps.first { !ticked.contains($0) } }
+
+    // MARK: Events
+
+    /// The user opened step `index`'s link (a second try on a ticked step too).
+    mutating func opened(_ index: Int) {
+        guard linkSteps.contains(index) else { return }
+        pending.insert(index)
+    }
+
+    /// The app became active again: every link opened since the last time is ticked. True
+    /// when the user came back from one, so the screen moves the focus on.
+    @discardableResult
+    mutating func becameActive() -> Bool {
+        guard !pending.isEmpty else { return false }
+        ticked.formUnion(pending)
+        pending.removeAll()
+        return true
+    }
+
+    /// The password field now holds `text`: anything in it ticks every link step, since the
+    /// user plainly has the password already. Emptying it again ticks nothing back.
+    mutating func typed(_ text: String) {
+        guard !text.isEmpty else { return }
+        ticked.formUnion(linkSteps)
+    }
+
+    /// Back to arrival, for another account or provider.
+    mutating func reset(steps: [EmailProvider.Step]) { self = EmailSetupLead(steps: steps) }
+
+    // MARK: Decisions
+
+    /// A link step is ticked once done; every other step keeps its number.
+    func mark(_ index: Int) -> Mark { ticked.contains(index) ? .done : .number(index + 1) }
+
+    /// The leading link step is the accent pill; the others, ticked or waiting, are plain.
+    func buttonLook(_ index: Int) -> ButtonLook { index == lead ? .lead : .plain }
+
+    /// The link step that Return opens: the lead, while no field is being edited, so Return in
+    /// a field stays the field's.
+    func returnOpens(editing: Bool) -> Int? { editing ? nil : lead }
+
+    /// The lead's ring (2pt accent at 45%) shows while Return opens it.
+    func showsRing(_ index: Int, editing: Bool) -> Bool { returnOpens(editing: editing) == index }
+
+    /// The password box is the accent while it has the focus and is empty, so ⌘V is the
+    /// next thing to do; otherwise `lineStrong`.
+    func fieldBorder(focused: Bool, password: String) -> FieldBorder {
+        focused && password.isEmpty ? .accent : .lineStrong
+    }
+
+    /// Where the focus belongs: the lead step while there is one, else the form's first field
+    /// to fill in.
+    func focus(_ form: EmailAccountForm) -> Focus {
+        if let lead { return .linkStep(lead) }
+        return Self.formFocus(form)
+    }
+
+    /// The form's first field: the password of a saved account, the iCloud address of an
+    /// iCloud+ custom domain until it is filled, the server of one Obolo doesn't know, else
+    /// the password.
+    static func formFocus(_ form: EmailAccountForm) -> Focus {
+        if form.savedID != nil { return .password }
+        if form.needsEditableUserName {
+            return form.userName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .userName : .password
+        }
+        return form.provider == nil ? .host : .password
+    }
+
+    /// Return in the password field scans once Scan is on (16 letters for an app password
+    /// that has them, spaces and dashes aside); before that it does nothing.
+    static func returnScans(_ form: EmailAccountForm) -> Bool { EmailSetupPresentation.canScan(form) }
+
+    // MARK: VoiceOver
+
+    /// "Step 1: Create an app password. Call it “Obolo”.", or "Step 1, done: …" once ticked.
+    func stepLabel(_ index: Int) -> String {
+        let step = steps[index]
+        let done = ticked.contains(index) ? ", done" : ""
+        return "Step \(index + 1)\(done): \(step.title). \(step.detail)"
+    }
+
+    /// "Open Google, opens in your browser".
+    func buttonLabel(_ index: Int) -> String { "\(steps[index].button ?? ""), opens in your browser" }
 }

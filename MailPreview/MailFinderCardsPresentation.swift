@@ -278,14 +278,16 @@ extension MailFinderPresentation {
 
     /// The source row's tile while reading and after: the provider's logo (one email account,
     /// no files, a known provider, its logo held), else the envelope, or the document for
-    /// files read on their own.
+    /// files read on their own. While files are read, the document, over mail results too:
+    /// the row names the file being read.
     enum SourceTile: Equatable, Sendable {
         case logo(domain: String)
         case envelope
         case files
     }
 
-    static func sourceTile(logoDomain: String?, held: Set<String>, mail: Bool) -> SourceTile {
+    static func sourceTile(logoDomain: String?, held: Set<String>, mail: Bool, readingFiles: Bool = false) -> SourceTile {
+        if readingFiles { return .files }
         if let logoDomain, held.contains(logoDomain) { return .logo(domain: logoDomain) }
         return mail ? .envelope : .files
     }

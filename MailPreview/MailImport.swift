@@ -17,8 +17,8 @@ final class MailImport {
     /// The email accounts and their setup. In memory until `begin` hands it the Keychain, so
     /// a demo never reads it.
     let setup = EmailSetup(store: InMemoryEmailAccountStore(), resolver: OfflineDNSResolver())
-    /// Start is shown over results kept in memory: New scan with no account saved, or a saved
-    /// account to fix. Until Import is left or a scan starts.
+    /// Start is shown over results kept in memory: New scan, or a saved account to fix.
+    /// Until ‹ goes back to them, Import is left, or a scan or a read of files starts.
     private(set) var showsStart = false
     /// Candidate id → the library row its sheet stored.
     private(set) var added: [String: Subscription.ID] = [:]
@@ -65,8 +65,8 @@ final class MailImport {
                                     showsStart: showsStart, phase: finder.phase, formOpen: setup.form != nil)
     }
 
-    /// Scan, Scan all and New scan: every saved account, together, in one scan. With none
-    /// saved, Start; with one whose password is gone, its account screen.
+    /// Scan and Scan all: every saved account, together, in one scan. With none saved,
+    /// Start; with one whose password is gone, its account screen.
     func startScan() {
         let saved = setup.savedForScan()
         if let keychainError = saved.keychainError {
@@ -123,10 +123,24 @@ final class MailImport {
         setup.closeForm()
     }
 
-    /// Settings › Data's Scan email… with no account saved: Import opens on Start.
+    /// New scan on the results, and Settings › Data's Scan email… with no account saved:
+    /// Start, with the saved accounts, Add another address and the Files card. The results
+    /// stay kept until a new scan replaces them.
     func showStart() {
         guard finder.phase != .scanning, finder.phase != .connecting else { return }
         showsStart = true
+    }
+
+    /// Start is over results that are kept: ‹ goes back to them.
+    var startCoversResults: Bool {
+        EmailSetupPresentation.startCoversResults(
+            screen: MailFinderPresentation.screen(finder.phase, files: finder.hasFileResults), page: page)
+    }
+
+    /// ‹ Results on Start: the kept results again, as they were.
+    func backToResults() {
+        showsStart = false
+        setup.startError = nil
     }
 
     /// Import left the window: Start gives way to the results again, and an account screen
@@ -199,16 +213,21 @@ final class MailImport {
         panel.prompt = "Read"
         panel.message = "Choose PDF invoices and receipts, or CSV bank statements. Obolo reads them on this Mac."
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return false }
+        // The read's clock starts at the picker's OK, before any file is opened.
+        let chosen = Date()
         beforeRead()
-        readFiles(panel.urls)
+        readFiles(panel.urls, startedAt: chosen)
         return true
     }
 
     /// Reads `urls` into the results: what was added stays; the done chip waits for the end.
-    func readFiles(_ urls: [URL]) {
+    /// `startedAt`: when the files were dropped or chosen; the clock counts from it.
+    func readFiles(_ urls: [URL], startedAt: Date = Date()) {
         guard canChooseFiles, !urls.isEmpty else { return }
+        // Read from Start over kept results: the files join them, and the results show.
+        showsStart = false
         kept.scanStarted()
-        finder.readFiles(urls, defaultCurrency: model?.importBaseCurrency)
+        finder.readFiles(urls, defaultCurrency: model?.importBaseCurrency, startedAt: startedAt)
     }
 
     // MARK: Adding
@@ -378,7 +397,10 @@ final class MailImport {
         lastPhase = phase
         serviceLogos.resume()
         if phase == .scanning {
-            dock?.show(MailFinderPresentation.fraction(progress(at: Date())))
+            switch MailFinderPresentation.dockBar(progress(at: Date())) {
+            case .bar(let fraction): dock?.show(fraction)
+            case .none: dock?.clear()
+            }
             return
         }
         dock?.clear()
@@ -413,7 +435,8 @@ final class MailImport {
             inferred: finder.inferred, planned: finder.readsPlanned, remainingSeries: finder.remainingSeries,
             skipped: finder.skipped, elapsed: finder.elapsed(at: now), modelAvailable: finder.modelAvailable,
             step: finder.step, accounts: finder.scanAccounts.count, skippedAccounts: finder.skippedAccounts.count,
-            files: finder.filesRead, mail: finder.hasMail, filesReading: finder.fileReading
+            files: finder.filesRead, mail: finder.hasMail, filesReading: finder.fileReading,
+            readingNames: finder.fileReadingNames
         )
     }
 
@@ -515,7 +538,8 @@ final class MailImport {
 
     /// The source row's tile: the provider's logo once held, else the envelope or the document.
     var sourceTile: MailFinderPresentation.SourceTile {
-        MailFinderPresentation.sourceTile(logoDomain: sourceLogoDomain, held: accountLogos.held, mail: finder.hasMail)
+        MailFinderPresentation.sourceTile(logoDomain: sourceLogoDomain, held: accountLogos.held, mail: finder.hasMail,
+                                          readingFiles: finder.fileReading != nil)
     }
 
     /// A merchant's logo: the service list's kept one first, else one fetched for the scan.

@@ -342,6 +342,16 @@ import Testing
         #expect(one.lines.contains("1 series of emails not checked. The least likely subscriptions are checked last."))
         #expect(P.interruption(.init(state: .incomplete))?.title == "Scan incomplete")
         #expect(stopped.lines.first == "The suggestions below come from the emails read before you stopped.")
+        // Stopped before any email was read, over suggestions from files read earlier: the
+        // notice never says they come from emails.
+        let early = try #require(P.interruption(.init(state: .stopped, total: 187, checked: 0, files: 1)))
+        #expect(early.lines == ["No email was read before you stopped. The suggestions below come from your files.",
+                                "187 billing matches · none read · 1 file read"])
+        let nothing = try #require(P.interruption(.init(state: .incomplete, total: 187, checked: 0)))
+        #expect(nothing.lines == ["No email was read before the error.", "187 billing matches · none read"])
+        let both = try #require(P.interruption(.init(state: .stopped, total: 187, checked: 12, files: 2)))
+        #expect(both.lines == ["The suggestions below come from the emails read before you stopped, and from your files.",
+                               "187 billing matches · 12 emails read on this Mac · 2 files read"])
         // A read of files alone never talks about emails.
         let files = try #require(P.interruption(.init(state: .incomplete, files: 2, mail: false)))
         #expect(files.title == "Reading incomplete")

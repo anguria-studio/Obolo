@@ -220,24 +220,48 @@ private struct FinderPulse: ViewModifier {
     }
 }
 
-/// The scan's 60-tick progress bar. With no total yet, every tick pulses together.
+/// The scan's 60-tick progress bar (`MailFinderPresentation.tickBar`): lit by the real
+/// fraction; every tick pulsing together while an email scan's total is unknown; for one
+/// file read, a band of accent sweeping left to right, drawn from a timeline that counts
+/// from `startedAt` (the model holds only that moment), or still in `accent-tint` under
+/// Reduce Motion.
 struct FinderTickBar: View {
-    /// Lit ticks; nil while the amount of work is unknown.
-    let lit: Int?
+    let bar: MailFinderPresentation.TickBar
+    /// When the read began, for the sweep.
+    var startedAt: Date?
+    /// What VoiceOver reads (`MailFinderPresentation.tickBarValue`).
+    let value: String
     var count = MailFinderPresentation.tickCount
+    /// The sweep's origin when no read start is known: the moment the bar appeared.
+    @State private var appeared = Date()
 
     var body: some View {
         Group {
-            if let lit {
+            switch bar {
+            case .filled(let lit):
                 ticks { $0 < lit ? DS.Palette.accent : DS.Palette.bg400 }
-            } else {
+            case .searching:
                 ticks { _ in DS.Palette.bg400 }.finderPulse()
+            case .still:
+                ticks { _ in DS.Palette.accentTint }
+            case .sweep:
+                TimelineView(.animation) { context in
+                    let seconds = context.date.timeIntervalSince(startedAt ?? appeared)
+                    HStack(spacing: 3) {
+                        ForEach(0..<count, id: \.self) { index in
+                            let shape = RoundedRectangle(cornerRadius: 1)
+                            shape.fill(DS.Palette.bg400)
+                                .overlay(shape.fill(DS.Palette.accent)
+                                    .opacity(MailFinderPresentation.sweepLevel(tick: index, seconds: seconds)))
+                        }
+                    }
+                }
             }
         }
         .frame(height: 16)
         .accessibilityElement()
         .accessibilityLabel("Scan progress")
-        .accessibilityValue(lit.map { "\(Int((Double($0) / Double(count) * 100).rounded())) percent" } ?? "Searching")
+        .accessibilityValue(value)
     }
 
     private func ticks(_ color: @escaping (Int) -> Color) -> some View {

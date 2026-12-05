@@ -146,6 +146,9 @@ struct WindowToolbar: ToolbarContent {
             // The Email account screen goes back to Import's Start; Import to the section.
             if showsEmailAccount {
                 model.mailImport.closeAccountScreen()
+            } else if showsStartOverResults {
+                // Start opened from the results with New scan: back to them.
+                model.mailImport.backToResults()
             } else {
                 model.closeImport()
             }
@@ -164,6 +167,13 @@ struct WindowToolbar: ToolbarContent {
         #endif
     }
 
+    #if OBOLO_MAIL_PREVIEW
+    /// Import's Start is over results that are kept: "‹ Results".
+    private var showsStartOverResults: Bool {
+        showsImport && model.mailImport.startCoversResults
+    }
+
+    #endif
     private var importTitle: String {
         #if OBOLO_MAIL_PREVIEW
         return showsEmailAccount ? EmailSetupPresentation.screenTitle : "Import"
@@ -174,6 +184,9 @@ struct WindowToolbar: ToolbarContent {
 
     private var backTitle: String {
         if showsEmailAccount { return "Import" }
+        #if OBOLO_MAIL_PREVIEW
+        if showsStartOverResults { return EmailSetupPresentation.backToResults }
+        #endif
         return switch model.section {
         case .calendar: "Calendar"
         case .all: "All"
