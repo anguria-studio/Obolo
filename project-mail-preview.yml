@@ -75,6 +75,7 @@ targets:
       - MailPreview/PayPalReceipt.swift
       - MailPreview/PlayReceipt.swift
       - MailPreview/AppleReceipt.swift
+      - MailPreview/ProcessorReceipt.swift
       - MailPreview/MailFinder.swift
       - MailPreview/MailFinderPresentation.swift
       - MailPreview/MailFinderResultsPresentation.swift
