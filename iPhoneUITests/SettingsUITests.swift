@@ -37,6 +37,22 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["home-readout"].firstMatch.label.contains("dollar"), app.descendants(matching: .any)["home-readout"].firstMatch.label)
     }
 
+    func testCancellingTheBackupPickerLeavesRestoreOpen() {
+        let app = launch()
+        app.buttons["settings-Import & export"].tap()
+        expectTitle(app, "Import & export")
+        app.buttons["settings-Restore"].tap()
+        expectTitle(app, "Restore")
+        let chooseFile = app.buttons["settings-Choose a file"]
+        chooseFile.tap()
+
+        let cancel = app.buttons.matching(NSPredicate(format: "label == %@", "Cancel")).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        cancel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(chooseFile.waitForHittable())
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
     func testARateTypedAndRemoved() {
         let app = launch()
         app.buttons["settings-Exchange rates"].tap()

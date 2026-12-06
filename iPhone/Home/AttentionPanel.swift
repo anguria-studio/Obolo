@@ -9,12 +9,12 @@ struct AttentionPill: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 12, weight: .regular))
+                .phoneSymbol(12)
             Text(verbatim: "\(count)")
         }
         .phoneLabel(color: PhoneDS.Palette.warning)
         .padding(.horizontal, 13)
-        .frame(height: 32)
+        .frame(minHeight: 32)
         .overlay(Capsule().stroke(PhoneDS.Palette.attentionEdge, lineWidth: 1))
     }
 }
@@ -30,33 +30,13 @@ struct AttentionRequest: Identifiable {
 
 extension View {
     /// Shows the panel over everything, as the month panel is. A pick runs once it has closed.
-    func attentionPanel(_ request: Binding<AttentionRequest?>) -> some View {
-        modifier(AttentionPanelPresenter(request: request))
-    }
-}
-
-private struct AttentionPanelPresenter: ViewModifier {
-    @Binding var request: AttentionRequest?
-    @State private var pending: (() -> Void)?
-
-    func body(content: Content) -> some View {
-        content.fullScreenCover(item: $request, onDismiss: {
-            let action = pending
-            pending = nil
-            action?()
-        }) { shown in
-            PhonePanelLayer(anchor: shown.anchor, edge: .trailing) {
-                PhonePanels.withoutAnimation { request = nil }
-            } spotlight: {
-                AttentionPill(count: shown.rows.count)
-            } panel: { close in
-                AttentionPanel(request: shown, onClose: close) { id in
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    pending = { shown.onPick(id) }
-                    close()
-                }
+    func attentionPanel(_ request: Binding<AttentionRequest?>, onDismiss: @escaping () -> Void = {}) -> some View {
+        phonePanelWithSpotlight(request, anchor: \.anchor, edge: .trailing, gap: 8, onDismiss: onDismiss) { shown in
+            AttentionPill(count: shown.rows.count)
+        } panel: { shown, close in
+            AttentionPanel(request: shown, onClose: { close() }) { id in
+                close(onAccept: { UISelectionFeedbackGenerator().selectionChanged() }) { shown.onPick(id) }
             }
-            .presentationBackground(.clear)
         }
     }
 }
@@ -69,7 +49,8 @@ private struct AttentionPanel: View {
 
     @AccessibilityFocusState private var isFocused: Bool
 
-    private static let row: CGFloat = 60
+    /// A row, taller with Larger Text.
+    @ScaledMetric(relativeTo: .callout) private var rowHeight: CGFloat = 60
     /// More than these scroll, with half of one showing that there are.
     private static let most: CGFloat = 7.5
 
@@ -81,7 +62,7 @@ private struct AttentionPanel: View {
                 .phoneLabel(size: 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
-                .frame(height: 40)
+                .frame(minHeight: 40)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: "Needs attention"))
                 .accessibilityAddTraits(.isHeader)
@@ -94,7 +75,7 @@ private struct AttentionPanel: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(count, count > 7 ? Self.most : 7) * Self.row)
+            .frame(height: min(count, count > 7 ? Self.most : 7) * rowHeight)
         }
         // Its trailing edge is the pill's: on a narrow phone it leaves the same margin as elsewhere.
         .frame(width: min(320, request.anchor.maxX - 16))
@@ -119,22 +100,23 @@ private struct AttentionPanel: View {
                     Text(row.name)
                         .font(PhoneDS.font(.sansMedium, 16))
                         .foregroundStyle(PhoneDS.Palette.ink)
-                        .frame(height: 20)
+                        .frame(minHeight: 20)
                     Text(issue.words)
                         .font(PhoneDS.font(.mono, 12))
                         .tracking(0.24)
                         .foregroundStyle(PhoneDS.Palette.warning)
-                        .frame(height: 17)
+                        .frame(minHeight: 17)
                 }
-                .lineLimit(1)
+                .phoneLineLimit()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .medium))
+                    .phoneSymbol(13, weight: .medium)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    .frame(width: 16)
+                    .frame(minWidth: 16)
             }
             .padding(.horizontal, 14)
-            .frame(height: Self.row)
+            .largerTextPadding()
+            .frame(minHeight: rowHeight)
             .overlay(alignment: .top) { PhoneDS.Palette.line.frame(height: 1) }
             .contentShape(Rectangle())
         }

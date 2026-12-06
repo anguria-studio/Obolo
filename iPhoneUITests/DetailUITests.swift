@@ -77,6 +77,72 @@ final class DetailUITests: XCTestCase {
         }
     }
 
+    func testAccessibilityTextReflowsFactsAndPriceChanges() {
+        let app = TestDay.launch([
+            "-tab", "all", "-fixture", "calendar", "-detail", "Raised",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+
+        let detail = app.scrollViews["detail-scroll"]
+        let facts = app.descendants(matching: .any)["detail-facts"].firstMatch
+        XCTAssertTrue(facts.waitForExistence(timeout: 10))
+        let annual = facts.descendants(matching: .any)["A year"].firstMatch
+        let spent = facts.descendants(matching: .any)["Total spent"].firstMatch
+        let since = facts.descendants(matching: .any)["Since"].firstMatch
+        XCTAssertTrue(annual.exists && spent.exists && since.exists)
+        XCTAssertGreaterThan(spent.frame.minY, annual.frame.minY)
+        XCTAssertGreaterThan(since.frame.minY, spent.frame.minY)
+        XCTAssertEqual(spent.frame.width, facts.frame.width, accuracy: 1)
+
+        let change = app.descendants(matching: .any)["detail-price-1"].firstMatch
+        for _ in 0..<6 where !change.isHittable || change.frame.maxY > detail.frame.maxY {
+            detail.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(change.isHittable)
+        XCTAssertGreaterThan(change.frame.height, 100)
+        XCTAssertTrue(change.label.contains("From"), change.label)
+
+        app.buttons["detail-edit"].tap()
+        let editor = app.scrollViews["form-scroll"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        let date = app.buttons["form-change-date-0"]
+        let amount = app.textFields["form-change-0"]
+        let remove = app.buttons["form-remove-change-0"]
+        for _ in 0..<8 where !amount.isHittable || amount.frame.maxY > editor.frame.maxY {
+            editor.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(date.isHittable && amount.isHittable && remove.isHittable)
+        XCTAssertGreaterThan(amount.frame.midY, date.frame.maxY)
+        XCTAssertGreaterThan(amount.frame.width, editor.frame.width / 2)
+        XCTAssertEqual(amount.frame.midY, remove.frame.midY, accuracy: 2)
+
+        date.tap()
+        XCTAssertTrue(app.pickerWheels.firstMatch.waitForExistence(timeout: 3))
+    }
+
+    func testLongNameScrollsAtAccessibilityTextSize() {
+        let name = "A subscription with a name far too long for its card"
+        let app = TestDay.launch([
+            "-tab", "all", "-fixture", "mixed", "-detail", name,
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        let detail = app.scrollViews["detail-scroll"]
+        let title = detail.staticTexts["detail-name"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.label, name)
+        let titleTop = title.frame.minY
+        let close = app.buttons["detail-close"]
+        let closeTop = close.frame.minY
+
+        detail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).press(
+            forDuration: 0.05, thenDragTo: detail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)),
+            withVelocity: .slow, thenHoldForDuration: 0.2
+        )
+        XCTAssertLessThan(title.frame.minY, titleTop)
+        XCTAssertTrue(close.isHittable && app.buttons["detail-more"].isHittable && app.buttons["detail-edit"].isHittable)
+        XCTAssertEqual(close.frame.minY, closeTop, accuracy: 1)
+    }
+
     func testAPaymentLightsAndGoesOut() {
         let app = launch()
         open(app, "Large yearly")
@@ -130,6 +196,30 @@ final class DetailUITests: XCTestCase {
         XCTAssertTrue(action.waitForHittable())
         action.tap()
         XCTAssertTrue(action.waitForNonExistence(timeout: 3))
+    }
+
+    func testReminderWaitsForAnEditedDraft() {
+        let app = launch("mixed", ["-reminderOnReturn", "Domain"])
+        open(app, "Dollar plan")
+        more(app, "Duplicate")
+        let name = app.textFields["form-name"]
+        XCTAssertTrue(name.waitForHittable())
+        name.tap()
+        name.typeText(" draft")
+        let typed = name.value as? String
+
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(name.waitForHittable())
+        XCTAssertEqual(name.value as? String, typed)
+        app.buttons["form-close"].tap()
+        let discard = app.alerts["Discard changes?"].buttons["Discard"]
+        XCTAssertTrue(discard.waitForHittable())
+        discard.tap()
+
+        XCTAssertTrue(app.staticTexts["detail-name"].waitForLabel("Domain", timeout: 8))
+        app.buttons["detail-close"].tap()
+        expectClosed(app)
     }
 
     func testDuplicate() {

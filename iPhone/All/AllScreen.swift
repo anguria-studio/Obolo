@@ -4,6 +4,9 @@ import SwiftUI
 /// Every subscription as a card, filtered and sorted, with a search that a pull reveals.
 struct AllScreen: View {
     let model: PhoneLibrary
+    @Binding var sortPanel: MenuPanelRequest?
+    let onDetail: (Subscription.ID) -> Void
+    let onAdd: () -> Void
 
     @AppStorage("allSorting") private var sorting = AllSorting()
     @State private var filter = PhoneAllFilter.active
@@ -23,17 +26,16 @@ struct AllScreen: View {
     @State private var position = ScrollPosition(edge: .top)
     /// Read only by the header itself, so that following a finger redraws nothing else.
     @State private var headerState = AllHeaderState()
-    @State private var sortPanel: MenuPanelRequest?
-    @State private var detail: DetailRoute?
-    @State private var editor: EditorRoute?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
 
     /// How far the list is pulled before the search field appears.
     private static let pull: CGFloat = 56
-    /// The field and the gap under it.
-    private static let searchRoom: CGFloat = 52
+    /// The field and the gap under it: taller with Larger Text.
+    @ScaledMetric(relativeTo: .callout) private var searchRoom: CGFloat = 52
+    /// The field.
+    private var searchHeight: CGFloat { searchRoom - 12 }
 
     var body: some View {
         let contents = AllContents(ledger: model.ledger, filter: filter, sorting: sorting, query: searched)
@@ -49,21 +51,16 @@ struct AllScreen: View {
             }
         }
         .background(PhoneDS.Palette.bg100)
-        .menuPanel($sortPanel)
         .onChange(of: contents.inactiveCount, initial: true) { _, count in
             if count == 0 { filter = .active }
         }
         #if DEBUG
         .onChange(of: model.isLoaded, initial: true) { _, isLoaded in
             guard isLoaded, let name = UserDefaults.standard.string(forKey: "detail") else { return }
-            detail = model.document.subscriptions.first { $0.name == name }.map { DetailRoute(id: $0.id) }
+            if let row = model.document.subscriptions.first(where: { $0.name == name }) { onDetail(row.id) }
         }
         .onAppear { if UserDefaults.standard.bool(forKey: "allCancelled") { filter = .inactive } }
         #endif
-        .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
-        .sheet(item: $editor) { route in
-            SubscriptionFormSheet(model: model, original: route.original, draft: route.draft)
-        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refreshLedger() }
         }
@@ -99,10 +96,10 @@ struct AllScreen: View {
                 let isShown = isPulledForSearch || showsSearch
                 searchField(isLive: true)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, Self.searchRoom - 40)
+                    .padding(.bottom, searchRoom - searchHeight)
                     .background(alignment: .top) { if searchRest != nil { searchGround } }
                     // Over the first card, in the room that is only there while it shows.
-                    .alignmentGuide(.top) { $0[.top] + Self.searchRoom }
+                    .alignmentGuide(.top) { [searchRoom] dimensions in dimensions[.top] + searchRoom }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { place in
                         searchPlace = place
                         if showsSearch, isScrollIdle, searchRest == nil { searchRest = place }
@@ -118,7 +115,7 @@ struct AllScreen: View {
         }
         // Let go with the field uncovered: this room makes the list come to rest under it, in
         // the one motion it springs back with.
-        .contentMargins(.top, showsSearch ? Self.searchRoom : 0, for: .scrollContent)
+        .contentMargins(.top, showsSearch ? searchRoom : 0, for: .scrollContent)
         // Before the header: an identifier covers everything inside it.
         .accessibilityIdentifier("subscriptions-list")
         .scrollPosition($position)
@@ -191,16 +188,12 @@ struct AllScreen: View {
                             row: row,
                             text: AllCardText(row, sort: sorting.sort, ledger: model.ledger),
                             showsCategory: group.category == nil,
-                            onOpen: { open(row) }
+                            onOpen: { onDetail(row.id) }
                         )
                     }
                 }
             }
         }
-    }
-
-    private func open(_ row: SubscriptionSummary) {
-        detail = DetailRoute(id: row.id)
     }
 
     // MARK: Header
@@ -232,7 +225,7 @@ struct AllScreen: View {
                     openSorts(under: button, cancelledCount: contents.inactiveCount)
                 }
             }
-            .frame(height: 44)
+            .frame(minHeight: 44)
 
         }
         .padding(.horizontal, 16)
@@ -257,6 +250,8 @@ struct AllScreen: View {
         .tracking(0.34)
         .monospacedDigit()
         .lineLimit(1)
+        // A big figure: it grows with Larger Text only so far.
+        .dynamicTypeSize(...PhoneTextScale.figureCap)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "\(contents.monthly.total.map { HomeText.spokenAmount($0, currency: currency) } ?? "Unknown") a month"))
         .accessibilityIdentifier("all-total")
@@ -270,12 +265,12 @@ struct AllScreen: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .medium))
+                    .phoneSymbol(17, weight: .medium)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                 cancelledTitle.foregroundStyle(PhoneDS.Palette.ink)
             }
             .padding(.leading, 4)
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -324,7 +319,7 @@ struct AllScreen: View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15))
+                    .phoneSymbol(15)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                 if isLive { liveField } else {
                     Text(query.isEmpty ? "Search subscriptions" : query)
@@ -347,14 +342,14 @@ struct AllScreen: View {
             }
             .padding(.leading, 13)
             .padding(.trailing, 6)
-            .frame(height: 40)
+            .frame(height: searchHeight)
             .background(Capsule().fill(PhoneDS.Palette.bg200))
             .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
 
             Button("Cancel", action: endSearch)
                 .font(PhoneDS.font(.sans, 16))
                 .foregroundStyle(PhoneDS.Palette.accent)
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .buttonStyle(.plain)
         }
     }
@@ -374,7 +369,7 @@ struct AllScreen: View {
     /// edge, so that nothing shows past it on either side.
     private var searchGround: some View {
         VStack(spacing: 0) {
-            PhoneDS.Palette.bg100.frame(height: Self.searchRoom)
+            PhoneDS.Palette.bg100.frame(height: searchRoom)
             LinearGradient(colors: [PhoneDS.Palette.bg100, PhoneDS.Palette.bg100.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: 12)
         }
@@ -429,11 +424,12 @@ struct AllScreen: View {
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 300)
-            Button("Add subscription") { editor = EditorRoute(original: nil, draft: model.newDraft()) }
+            Button("Add subscription", action: onAdd)
                 .font(PhoneDS.font(.sansMedium, 15))
                 .foregroundStyle(PhoneDS.Palette.ink)
                 .padding(.horizontal, 18)
-                .frame(height: 44)
+                .largerTextPadding()
+                .frame(minHeight: 44)
                 .overlay(Capsule().strokeBorder(PhoneDS.Palette.lineStrong, lineWidth: 1))
                 .contentShape(Capsule())
                 .buttonStyle(.plain)
@@ -442,14 +438,6 @@ struct AllScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
-    }
-
-    private struct DetailRoute: Identifiable { let id: Subscription.ID }
-
-    private struct EditorRoute: Identifiable {
-        let id = UUID()
-        let original: Subscription?
-        let draft: SubscriptionDraft
     }
 }
 
@@ -579,17 +567,18 @@ private struct AllSortButton: View {
             HStack(spacing: 5) {
                 Text(title)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .medium))
+                    .phoneSymbol(10, weight: .medium)
                     .rotationEffect(.degrees(isOpen ? -180 : 0))
                     .animation(reduceMotion ? nil : PhonePanels.animation, value: isOpen)
             }
             .phoneLabel()
             .lineLimit(1)
             .padding(.horizontal, 12)
-            .frame(height: 32)
+            .largerTextPadding()
+            .frame(minHeight: 32)
             .overlay(Capsule().strokeBorder(PhoneDS.Palette.lineStrong, lineWidth: 1))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -612,7 +601,7 @@ private struct AllGroupHeader: View {
             Text(category.name)
                 .font(PhoneDS.font(.sansMedium, 15))
                 .foregroundStyle(PhoneDS.Palette.ink)
-                .lineLimit(1)
+                .phoneLineLimit()
             Spacer(minLength: 8)
             if let total {
                 Text(PhoneMoney.amount(total, currency: currency, locale: locale))
@@ -666,7 +655,7 @@ private struct AllDueHeader: View {
         }
         .phoneLabel(size: 11)
         .lineLimit(1)
-        .frame(height: 16)
+        .frame(minHeight: 16)
         .padding(.horizontal, 4)
         .padding(.bottom, 2)
         .accessibilityElement(children: .ignore)
@@ -701,40 +690,59 @@ struct AllCard: View {
     let onOpen: () -> Void
 
     private var isInactive: Bool { !row.status.isBilling }
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        // At the accessibility sizes the price goes under the name, which has the width.
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
         Button(action: onOpen) {
-            HStack(spacing: 12) {
-                PhoneIcon(subscription: row.subscription)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(row.name)
-                        .font(PhoneDS.font(.sansMedium, 17))
-                        .foregroundStyle(isInactive ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.ink)
-                        .lineLimit(1)
-                        .frame(height: 22)
-                    HStack(spacing: 7) {
-                        if showsCategory { CategorySquare(category: row.category) }
-                        Text(text.date)
-                            .font(PhoneDS.font(.mono, 13))
-                            .tracking(0.26)
-                            .foregroundStyle(dateColor)
-                            .lineLimit(1)
+            layout {
+                HStack(spacing: 12) {
+                    PhoneIcon(subscription: row.subscription)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(row.name)
+                            .font(PhoneDS.font(.sansMedium, 17))
+                            .foregroundStyle(isInactive ? PhoneDS.Palette.inkMuted : PhoneDS.Palette.ink)
+                            .phoneLineLimit()
+                            .frame(minHeight: 22)
+                        HStack(spacing: 7) {
+                            if showsCategory { CategorySquare(category: row.category) }
+                            Text(text.date)
+                                .font(PhoneDS.font(.mono, 13))
+                                .tracking(0.26)
+                                .foregroundStyle(dateColor)
+                                .phoneLineLimit()
+                        }
+                        .frame(minHeight: 18)
                     }
-                    .frame(height: 18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .trailing, spacing: 0) {
-                    figure.frame(height: 22)
+                VStack(alignment: textSize.isAccessibilitySize ? .leading : .trailing, spacing: 0) {
+                    if textSize.isAccessibilitySize {
+                        ViewThatFits(in: .horizontal) {
+                            figure
+                            VStack(alignment: .leading, spacing: 2) {
+                                amount
+                                periodText()
+                            }
+                            .font(PhoneDS.font(.mono, 17))
+                            .tracking(0.34)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        figure.frame(minHeight: 22)
+                    }
                     if text.note != nil || text.noteIsMissing {
                         Text(text.note ?? "–")
                             .font(PhoneDS.font(.mono, 12))
                             .tracking(0.24)
                             .foregroundStyle(text.noteIsMissing ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)
-                            .frame(height: 18)
+                            .frame(minHeight: 18)
                     }
                 }
-                .lineLimit(1)
-                .fixedSize()
+                .phoneLineLimit()
+                .phoneFixedSize()
                 .layoutPriority(1)
             }
             .padding(.horizontal, 14)
@@ -749,19 +757,29 @@ struct AllCard: View {
     }
 
     private var figure: some View {
-        let ink = isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink
-        return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            if text.isEstimate, text.amount != nil {
-                Text(verbatim: "~").foregroundStyle(PhoneDS.Palette.warning)
-            }
-            Text(text.amount ?? "–").foregroundStyle(text.amount == nil ? PhoneDS.Palette.warning : ink)
-            Text(verbatim: " \(text.period)")
-                .font(PhoneDS.font(.mono, 12))
-                .foregroundStyle(isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.inkMuted)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            amount
+            periodText(spaced: true)
         }
         .font(PhoneDS.font(.mono, 17))
         .tracking(0.34)
         .monospacedDigit()
+    }
+
+    private var amount: Text {
+        let ink = isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.ink
+        let value = Text(text.amount ?? "–").foregroundStyle(text.amount == nil ? PhoneDS.Palette.warning : ink)
+        if text.isEstimate, text.amount != nil {
+            let estimate = Text(verbatim: "~").foregroundStyle(PhoneDS.Palette.warning)
+            return Text("\(estimate)\(value)")
+        }
+        return value
+    }
+
+    private func periodText(spaced: Bool = false) -> some View {
+        Text(verbatim: spaced ? " \(text.period)" : text.period)
+            .font(PhoneDS.font(.mono, 12))
+            .foregroundStyle(isInactive ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.inkMuted)
     }
 
     private var dateColor: Color {

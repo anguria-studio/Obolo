@@ -399,12 +399,13 @@ struct CloudSyncMissedChangeTests {
         let account = AccountStatus()
         let center = NotificationCenter()
         let service = CloudKitSyncService(
-            stateStore: store, iconsDirectory: directory, logos: LogoStore(directory: directory),
+            stateStore: store, libraryStore: DocumentStore(url: directory.appending(path: "library.json")),
+            iconsDirectory: directory, logos: LogoStore(directory: directory),
             accountStatus: { await account.value }, notificationCenter: center
         )
         let reports = AsyncStream<CloudSyncSnapshot>.makeStream()
         var statuses = reports.stream.makeAsyncIterator()
-        await service.start(localDocument: saved.baseDocument) { _, _, _ in
+        await service.start(localDocument: saved.baseDocument) { _, _, _, _ in
             Issue.record("An account requiring approval must not apply changes")
             return nil
         } reportStatus: { report in

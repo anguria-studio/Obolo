@@ -25,6 +25,8 @@ struct HomeFigures {
     let unratedCount: Int
 
     let breakdown: HomeBreakdown
+    /// Subscriptions in rail order (top tick first).
+    let railItems: [HomeBreakdown.Item]
     /// What the picked month actually charges, paid and to come: a past month is all
     /// paid and a future one all to come (`Ledger.monthProgress`).
     let progress: MonthProgress
@@ -45,6 +47,7 @@ struct HomeFigures {
         activeCount = ledger.activeCount
         unratedCount = ledger.missingRateCount
         breakdown = ledger.homeBreakdown
+        railItems = breakdown.railItems
         progress = ledger.monthProgress(containing: month ?? ledger.today, paidThrough: ledger.today)
     }
 
@@ -61,10 +64,6 @@ struct HomeFigures {
 
     /// The picked month falls in another year than today's, so the card names the year.
     var isOtherYear: Bool { calendar.component(.year, from: month) != calendar.component(.year, from: today) }
-
-    /// Subscriptions in rail order (top tick first), with each one's category index
-    /// counted from the top slab.
-    var railItems: [HomeBreakdown.Item] { breakdown.railItems }
 
     /// The cluster of each rail tick: the slab it belongs to, counted from the bottom
     /// (0 is the largest category), so ticks and slabs share one index.
@@ -135,17 +134,31 @@ extension HomeBreakdown.Slice {
     }
 }
 
-/// The one month Home shares between the top bar's pill, the lit Months column and
-/// the month card, as positions on the Months chart.
-enum SharedMonth {
-    /// The month's place in its year, 0 for January.
+/// Home's displayed calendar month, independent of the time zone used to plot it.
+struct SharedMonth: Equatable {
+    let year: Int
+    /// January is zero.
+    let index: Int
+
+    init(year: Int, index: Int) {
+        self.year = year
+        self.index = min(MonthsGeometry.columns - 1, max(0, index))
+    }
+
+    init(_ date: Date, calendar: Calendar) {
+        self.init(year: calendar.component(.year, from: date), index: Self.index(of: date, calendar: calendar))
+    }
+
+    func start(in calendar: Calendar) -> Date {
+        calendar.date(from: DateComponents(year: year, month: index + 1, day: 1)) ?? .now
+    }
+
     static func index(of month: Date, calendar: Calendar) -> Int {
         calendar.component(.month, from: month) - 1
     }
 
-    /// The first day of month `index` (0 for January) of `year`.
     static func month(year: Int, index: Int, calendar: Calendar) -> Date {
-        calendar.date(from: DateComponents(year: year, month: min(11, max(0, index)) + 1, day: 1)) ?? .now
+        Self(year: year, index: index).start(in: calendar)
     }
 }
 
@@ -189,6 +202,10 @@ struct MonthsYear {
                 isPeak: plotted.isPeak(bucket)
             )
         }
+    }
+
+    func columnIndex(for month: SharedMonth) -> Int? {
+        year == month.year && columns.indices.contains(month.index) ? month.index : nil
     }
 
     /// The tallest column, for the axis.

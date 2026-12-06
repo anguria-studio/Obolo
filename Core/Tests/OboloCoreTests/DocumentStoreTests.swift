@@ -75,6 +75,53 @@ struct DocumentStoreTests {
         #expect(try await store.load() == original)
     }
 
+    @Test("The live library retains a conflict receipt across saves and omits it from backups")
+    func conflictChoiceReceiptStaysWithTheLiveLibrary() async throws {
+        let sandbox = try Sandbox()
+        let store = DocumentStore(url: sandbox.url())
+        let backupURL = sandbox.url("backup.json")
+        let safetyURL = sandbox.url("before-restore.json")
+        var document = StoreDocument.initial()
+        let createdAt = Date(timeIntervalSince1970: 1_796_000_000.437)
+        document.rates.setRate(2, for: "USD", updatedAt: createdAt)
+        let synced = SyncedDocument(document: document)
+        let recordID = SyncRecordID.manualRate("USD")
+        let chosen = try #require(synced.recordMap[recordID])
+        let receipt = CloudConflictChoiceReceipt(id: UUID(), recordID: recordID, merge: SyncMergeResult(
+            document: synced, conflicts: [],
+            changesForLocalStore: SyncChangeSet(changes: []),
+            changesForRemoteStore: SyncChangeSet(changes: [.save(chosen)])
+        ))
+
+        try await store.save(.initial())
+        #expect(try await store.loadCloudConflictChoice(receipt.id) == nil)
+        try await store.save(document, cloudConflictChoice: receipt)
+        document.settings.hasCompletedFirstRun = true
+        try await store.save(document)
+        try await store.removeCloudConflictChoice(UUID())
+
+        let saved = try #require(try await store.loadCloudConflictChoice(receipt.id))
+        #expect(saved.receipt == receipt)
+        #expect(saved.document.rates.rates["USD"]?.updatedAt == DocumentStore.storedDate(createdAt))
+        #expect(saved.document.settings.hasCompletedFirstRun)
+
+        try await store.backup(to: backupURL)
+        let backup = DocumentStore(url: backupURL)
+        #expect(try await backup.load() == saved.document)
+        #expect(try await backup.loadCloudConflictChoice(receipt.id) == nil)
+
+        try await store.removeCloudConflictChoice(receipt.id)
+        #expect(try await store.loadCloudConflictChoice(receipt.id) == nil)
+        #expect(try await store.load() == saved.document)
+
+        try await store.save(saved.document, cloudConflictChoice: receipt)
+        try await store.restore(from: backupURL, backingUpTo: safetyURL)
+        #expect(try await store.loadCloudConflictChoice(receipt.id) == nil)
+        let safety = DocumentStore(url: safetyURL)
+        #expect(try await safety.load() == saved.document)
+        #expect(try await safety.loadCloudConflictChoice(receipt.id) == nil)
+    }
+
     @Test("Saving creates the directory the sandbox container does not have yet")
     func createsItsDirectory() async throws {
         let sandbox = try Sandbox()

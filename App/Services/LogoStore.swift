@@ -235,13 +235,19 @@ final class LogoStore: SyncedLogoStore {
         let filename = Self.filename(for: subscriptionID)
         // The bytes as they came, or as this store wrote them the last time they came:
         // either way the same image.
-        if let current = containedURL(for: filename).flatMap({ try? Data(contentsOf: $0) }),
-           current == png || current == imageData {
-            return false
-        }
+        if matchesImage(imageData, encoded: png, filename: filename) { return false }
         _ = try write(png, for: subscriptionID)
         logoDidArrive?(subscriptionID)
         return true
+    }
+
+    func containsArrivedImage(_ imageData: Data, for subscriptionID: UUID) throws -> Bool {
+        try matchesImage(imageData, encoded: encoded(imageData), filename: Self.filename(for: subscriptionID))
+    }
+
+    private func matchesImage(_ imageData: Data, encoded png: Data, filename: String) -> Bool {
+        guard let current = containedURL(for: filename).flatMap({ try? Data(contentsOf: $0) }) else { return false }
+        return current == png || current == imageData
     }
 
     /// Told the subscription's id when `storeArrived` writes a new logo. `AppModel` sets
