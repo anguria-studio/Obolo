@@ -135,9 +135,20 @@ enum StatementMerchantNormalizer {
         let catalogHit = catalog.reconcile(name: text, existingDomain: extractedDomain)
         let catalogDomain = catalogHit.domain
         let senderHint = catalogDomain.map { "billing@\($0)" } ?? ""
-        let resolved = MerchantResolver.identity(named: text, sender: senderHint)
+        // When a bank descriptor carried corporate/subsidiary suffixes beyond the uniquely matched
+        // catalog brand (e.g. "Basic Fit Ii Sa" → "Basic-Fit", "Netflix International B.V." → "Netflix"),
+        // promote to the catalog name so logos, Manage URL, and existing library matching all align.
+        let canonicalInput: String
+        if let service = catalogHit.service {
+            let rawKey = ServiceCatalog.brandKey(text)
+            let serviceKey = ServiceCatalog.brandKey(service.name)
+            canonicalInput = (rawKey != serviceKey && rawKey.hasPrefix(serviceKey)) ? service.name : text
+        } else {
+            canonicalInput = text
+        }
+        let resolved = MerchantResolver.identity(named: canonicalInput, sender: senderHint)
         let displayName = MerchantResolver.readable(resolved.name)
-        let finalName = displayName.isEmpty ? text : displayName
+        let finalName = displayName.isEmpty ? canonicalInput : displayName
         let finalDomain = resolved.domain ?? catalogDomain
         let merchant = MerchantIdentity(name: finalName, key: resolved.key, domain: finalDomain)
 
@@ -153,6 +164,7 @@ enum StatementMerchantNormalizer {
         from statement: StatementCSVParser.ParsedStatement,
         fileKey: String,
         fileName: String,
+        fileKind: FileSource.Kind = .csv,
         sourceURL: URL?,
         catalog: ServiceCatalog = .bundled,
         batchNormalizer: BatchNormalizer? = nil
@@ -293,7 +305,7 @@ enum StatementMerchantNormalizer {
                 excerpt: excerpt,
                 subject: row.tx.rawDescription,
                 sourceURL: sourceURL,
-                file: FileSource(name: fileName, kind: .csv, row: row.tx.rowNumber)
+                file: FileSource(name: fileName, kind: fileKind, page: row.tx.pageNumber, row: row.tx.rowNumber)
             ))
         }
         return items

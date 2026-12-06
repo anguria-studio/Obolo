@@ -31,6 +31,8 @@ enum StatementCSVParser {
         let typeLabel: String?
         /// Optional bank/card transaction reference or ID.
         let reference: String?
+        /// 1-based page number when extracted from a multi-page PDF statement.
+        var pageNumber: Int? = nil
     }
 
     struct ParsedStatement: Sendable, Equatable {
@@ -340,7 +342,7 @@ enum StatementCSVParser {
         for delimiter in candidateDelimiters {
             let rows = parseRows(text, delimiter: delimiter)
             guard rows.count >= 2 else { continue }
-            let searchLimit = min(rows.count, 30)
+            let searchLimit = min(rows.count, 150)
             for idx in 0..<searchLimit {
                 let fields = rows[idx].fields
                 guard fields.count >= 3 else { continue }
@@ -430,14 +432,14 @@ enum StatementCSVParser {
 
         // Split debit / credit columns.
         let debitCol = firstMatch(
-            ["debit", "debits", "outflow", "withdrawal", "withdrawals", "addebiti", "addebito", "uscite", "uscita", "dare", "soll", "ausgaben", "cargo", "cargos", "af", "debito"],
-            contains: ["debit", "outflow", "withdrawal", "addebit", "uscit", "ausgab"],
-            excluding: ["direct debit", "card", "credit", "indicator", "type"]
+            ["debit", "debits", "outflow", "withdrawal", "withdrawals", "money out", "paid out", "spent", "addebiti", "addebito", "uscite", "uscita", "dare", "soll", "ausgaben", "cargo", "cargos", "af", "debito"],
+            contains: ["debit", "outflow", "withdrawal", "money out", "paid out", "addebit", "uscit", "ausgab"],
+            excluding: ["direct debit", "card", "credit", "indicator", "type", "money in/out", "money in /out", "money in out", "money out/in"]
         )
         let creditCol = firstMatch(
-            ["credit", "credits", "inflow", "deposit", "deposits", "accrediti", "accredito", "entrate", "entrata", "avere", "haben", "einnahmen", "abono", "abonos", "bij", "credito"],
-            contains: ["credit", "inflow", "deposit", "accredit", "entrat", "einnahm"],
-            excluding: ["card", "debit", "indicator", "type"]
+            ["credit", "credits", "inflow", "deposit", "deposits", "money in", "paid in", "accrediti", "accredito", "entrate", "entrata", "avere", "haben", "einnahmen", "abono", "abonos", "bij", "credito"],
+            contains: ["credit", "inflow", "deposit", "money in", "paid in", "accredit", "entrat", "einnahm"],
+            excluding: ["card", "debit", "indicator", "type", "money in/out", "money in /out", "money in out", "money out/in"]
         )
 
         // Single signed amount column.
@@ -446,8 +448,9 @@ enum StatementCSVParser {
                 "amount", "amount (eur)", "amount (usd)", "amount (gbp)", "importo", "importo eur",
                 "montant", "betrag", "importe", "bedrag", "valor", "value", "total", "gross", "net",
                 "transaction amount", "amount eur", "amount usd", "amount gbp",
+                "money in/out", "money in /out", "money in / out", "money in out", "money out/in", "in/out",
             ],
-            contains: ["amount", "importo", "montant", "betrag", "importe", "bedrag", "valor"],
+            contains: ["amount", "importo", "montant", "betrag", "importe", "bedrag", "valor", "money in/out", "money in /out", "money in out", "money out/in"],
             excluding: ["balance", "saldo", "solde", "fee", "commission", "tax", "vat", "iva", "original", "foreign", "running", "total balance"]
         )
 

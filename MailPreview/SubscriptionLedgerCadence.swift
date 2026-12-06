@@ -138,10 +138,10 @@ extension SubscriptionLedger {
     }
 
     /// Precedence for choosing the canonical currency/amount when one occurrence combines
-    /// distinct sources in different currencies: merchant/processor email > PDF > PayPal > CSV.
+    /// distinct sources in different currencies: merchant/processor email > invoice PDF > PayPal > bank statement (CSV or PDF).
     static func priceSourcePriority(_ item: MailEvidence) -> Int {
         if let file = item.file {
-            return file.kind == .csv ? 3 : 1
+            return (file.kind == .csv || file.row != nil) ? 3 : 1
         }
         return item.channel == .payPal ? 2 : 0
     }

@@ -194,7 +194,9 @@ struct ImportFileReader: Sendable {
         guard !Task.isCancelled else { return done(.couldNotRead) }
         guard pdf.hasText else { return done(.noText) }
         let lines = pdf.pages.flatMap { MailExtraction.readableLines($0) }
-        if ImportFileRules.looksLikeStatement(lines) { return done(.statement) }
+        if ImportFileRules.looksLikeStatement(lines) {
+            return await readPDFStatement(data, name: name, key: key, url: url)
+        }
         let body = String(pdf.pages.joined(separator: "\n").prefix(Self.maxPDFCharacters))
         let message = BillingMessage(subject: "", sender: "", body: body, source: "")
         // A PDF's own creation date is its date when plausible; otherwise the file's date on disk,
@@ -218,6 +220,34 @@ struct ImportFileReader: Sendable {
             item.sourceURL = url
             return item
         }
+        return done(.found, evidence)
+    }
+
+    private func readPDFStatement(_ data: Data, name: String, key: String, url: URL?) async -> Read {
+        func done(_ outcome: ImportedFile.Outcome, _ evidence: [MailEvidence] = []) -> Read {
+            Read(name: name, key: key, outcome: outcome, evidence: evidence)
+        }
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        guard let statement = StatementPDFParser.parse(data, fallbackCurrency: defaultCurrency),
+              !statement.transactions.isEmpty else {
+            return done(.statement)
+        }
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        let evidence: [MailEvidence]
+        do {
+            evidence = try await StatementMerchantNormalizer.evidence(
+                from: statement,
+                fileKey: key,
+                fileName: name,
+                fileKind: .pdf,
+                sourceURL: url,
+                catalog: catalog,
+                batchNormalizer: normalizeMerchants
+            )
+        } catch {
+            return done(.couldNotRead)
+        }
+        guard !evidence.isEmpty else { return done(.nothingToAdd) }
         return done(.found, evidence)
     }
 
@@ -283,8 +313,8 @@ struct PDFText: Sendable {
 /// The general checks a file's reading goes through, pure so tests cover each one.
 enum ImportFileRules {
     /// A day: 03/08/2026, 3.8.26, 2026-08-03, 03/08 (slashes only without a year, so an
-    /// amount is never one), or 3 Aug 2026 in the supported languages.
-    private static let datePattern = #"(?<![\d])(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}|\d{1,2}\.?\s?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|gen|mag|giu|lug|ago|set|ott|dic|janv|fevr|févr|avr|mai|juin|juil|aout|août|déc|mär|okt|dez|ene|abr|mrt|fev|out)[a-zéû]*\.?(?:\s\d{2,4})?)(?![\d])"#
+    /// amount is never one), 3 Aug 2026, or Aug 3, 2026 in the supported languages.
+    private static let datePattern = #"(?<![\d])(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}|\d{1,2}\.?\s?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|gen|mag|giu|lug|ago|set|ott|dic|janv|fevr|févr|avr|mai|juin|juil|aout|août|déc|mär|okt|dez|ene|abr|mrt|fev|out)[a-zéû]*\.?(?:\s\d{2,4})?|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|gen|mag|giu|lug|ago|set|ott|dic|janv|fevr|févr|avr|mai|juin|juil|aout|août|déc|mär|okt|dez|ene|abr|mrt|fev|out)[a-zéû]*\.?\s+\d{1,2}(?:,?\s+\d{2,4})?)(?![\d])"#
     /// An amount with two decimals: 12,50 · 1.234,56 · 1,234.56 · 1 234,56.
     private static let amountPattern = #"(?<![\d])\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}(?![\d])"#
     /// Statement wording: a balance carried from line to line.

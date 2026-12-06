@@ -85,6 +85,7 @@ targets:
       - MailPreview/ImportResultsStore.swift
       - MailPreview/ImportFiles.swift
       - MailPreview/StatementCSVParser.swift
+      - MailPreview/StatementPDFParser.swift
       - MailPreview/ImportDrop.swift
       - MailPreview/StatementMerchantNormalizer.swift
       - MailPreview/MailScanScope.swift

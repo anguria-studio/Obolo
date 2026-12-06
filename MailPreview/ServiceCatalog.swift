@@ -225,10 +225,25 @@ struct ServiceCatalog: Sendable {
     ]
 
     private func servicesMatchingBrand(_ raw: String) -> [Service] {
-        let cleaned = Self.brandKey(raw)
+        var words = Self.brandWords(raw)
+        let cleaned = words.joined()
         guard cleaned.count >= 3 else { return [] }
         let query = Self.billingAliases[cleaned] ?? cleaned
-        return byBrandKey[query] ?? []
+        if let exact = byBrandKey[query], !exact.isEmpty {
+            return exact
+        }
+        // Fallback: strip trailing corporate/subsidiary/regional qualifiers such as
+        // "Basic Fit Ii Sa" → "basicfit", "Netflix International B.V." → "netflix".
+        while words.count > 1, let last = words.last, Self.subsidiarySuffixes.contains(last) {
+            words.removeLast()
+            let stem = words.joined()
+            guard stem.count >= 4 else { break }
+            let aliased = Self.billingAliases[stem] ?? stem
+            if let matches = byBrandKey[aliased], !matches.isEmpty {
+                return matches
+            }
+        }
+        return []
     }
 
     private static func serviceBrandKeys(_ service: Service) -> Set<String> {
@@ -286,9 +301,26 @@ struct ServiceCatalog: Sendable {
         "sa", "sas", "sarl", "spa", "srl", "srls", "bv", "nv", "ab", "as", "oy", "plc", "sl",
     ]
 
-    private static func brandKey(_ raw: String) -> String {
+    /// Corporate entity numerals and regional/subsidiary qualifiers commonly appended on bank
+    /// statement descriptors (e.g. "Basic Fit II S.A.", "Netflix International B.V.").
+    private static let subsidiarySuffixes: Set<String> = [
+        "ii", "iii", "iv", "international", "intl", "europe", "eu",
+        "france", "fr", "italia", "italy", "it", "deutschland", "germany", "de",
+        "espana", "spain", "es", "nederland", "nl", "belgium", "be", "uk", "us", "usa",
+        "group", "holding", "holdings", "services", "payments", "billing", "distribution",
+    ]
+
+    static func brandKey(_ raw: String) -> String {
+        brandWords(raw).joined()
+    }
+
+    private static func brandWords(_ raw: String) -> [String] {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        // Collapse dotted legal abbreviations ("B.V." / "B.V" → "bv", "S.p.A." → "spa", "S.r.l." → "srl", "S.A." → "sa").
+        text = text.replacingOccurrences(of: #"(?<=\b[a-z])\.(?=[a-z]\b)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<=\b[a-z]{2})\.(?=[a-z]\b)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<=\b[a-z]{3})\.(?=[a-z]\b)"#, with: "", options: .regularExpression)
         for lead in ["the ", "super "] where text.hasPrefix(lead) {
             text = String(text.dropFirst(lead.count))
         }
@@ -306,7 +338,7 @@ struct ServiceCatalog: Sendable {
         while words.count > 1, let last = words.last, legalSuffixes.contains(last) {
             words.removeLast()
         }
-        return words.joined()
+        return words
     }
 
     private static func compactKey(_ text: String) -> String {
