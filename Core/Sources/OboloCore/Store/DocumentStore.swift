@@ -37,8 +37,30 @@ public actor DocumentStore {
         return try DocumentStore.decode(try Data(contentsOf: url))
     }
 
-    public func save(_ document: StoreDocument) throws {
-        try DocumentStore.write(document, to: url)
+    public func save(_ document: StoreDocument, cloudConflictChoice: CloudConflictChoiceReceipt? = nil) throws {
+        try DocumentStore.write(
+            document, to: url, cloudConflictChoice: cloudConflictChoice, preservingCloudConflictChoice: true
+        )
+    }
+
+    /// Proof and merge effects from the same atomic write that saved the chosen version.
+    public func loadCloudConflictChoice(
+        _ id: UUID
+    ) throws -> (document: StoreDocument, receipt: CloudConflictChoiceReceipt)? {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return nil }
+        let data = try Data(contentsOf: url)
+        let metadata = try Self.makeDecoder().decode(Metadata.self, from: data)
+        guard let receipt = metadata.cloudConflictChoice, receipt.id == id else { return nil }
+        return (try Self.decode(data), receipt)
+    }
+
+    /// Once the sync journal commits, its receipt is no longer needed.
+    public func removeCloudConflictChoice(_ id: UUID? = nil) throws {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return }
+        let data = try Data(contentsOf: url)
+        let metadata = try Self.makeDecoder().decode(Metadata.self, from: data)
+        guard let receipt = metadata.cloudConflictChoice, id == nil || receipt.id == id else { return }
+        try Self.encode(Self.decode(data)).write(to: url, options: .atomic)
     }
 
     /// Copies the current document to `url` — used by "Back up", which writes wherever
@@ -47,8 +69,9 @@ public actor DocumentStore {
         try DocumentStore.write(try load(), to: destination, replacingUnreadableFile: true)
     }
 
-    /// Validates a backup before replacing the live document. If requested, saves an
-    /// exact copy of the previous file in the same actor operation.
+    /// Validates a backup before replacing the live document. If requested, saves a
+    /// recovery copy of the previous document in the same actor operation. An unreadable
+    /// previous file is copied byte for byte.
     @discardableResult
     public func restore(from source: URL, backingUpTo destination: URL? = nil) throws -> StoreDocument {
         try restore(Data(contentsOf: source), backingUpTo: destination)
@@ -115,9 +138,25 @@ public actor DocumentStore {
         public var errorDescription: String? { "This file isn't an Obolo backup." }
     }
 
+    private struct Metadata: Codable {
+        var cloudConflictChoice: CloudConflictChoiceReceipt?
+    }
+
+    private struct LiveFile: Encodable {
+        let document: StoreDocument
+        let metadata: Metadata
+
+        func encode(to encoder: any Encoder) throws {
+            try document.encode(to: encoder)
+            try metadata.encode(to: encoder)
+        }
+    }
+
     private static func write(
-        _ document: StoreDocument, to url: URL, replacingUnreadableFile: Bool = false, backingUpTo destination: URL? = nil
+        _ document: StoreDocument, to url: URL, replacingUnreadableFile: Bool = false, backingUpTo destination: URL? = nil,
+        cloudConflictChoice: CloudConflictChoiceReceipt? = nil, preservingCloudConflictChoice: Bool = false
     ) throws {
+        var receipt = cloudConflictChoice
         if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
             // The destination may have been replaced since launch, including by another app version.
             let existing = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -126,13 +165,39 @@ public actor DocumentStore {
             } catch is DecodingError where replacingUnreadableFile {
                 // An explicit backup or restore may replace a damaged file.
             }
-            if let destination {
-                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try existing.write(to: destination, options: .atomic)
+            if (preservingCloudConflictChoice && receipt == nil) || destination != nil {
+                let metadata = try? makeDecoder().decode(Metadata.self, from: existing)
+                if preservingCloudConflictChoice { receipt = receipt ?? metadata?.cloudConflictChoice }
+                if let destination {
+                    try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    // Retain unreadable files byte for byte. A readable safety copy omits live sync metadata.
+                    let backup = if metadata?.cloudConflictChoice != nil, let previous = try? decode(existing) {
+                        try encode(previous)
+                    } else {
+                        existing
+                    }
+                    try backup.write(to: destination, options: .atomic)
+                }
             }
         }
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try encode(document).write(to: url, options: [.atomic])
+        let data = try makeEncoder().encode(LiveFile(document: document, metadata: Metadata(cloudConflictChoice: receipt)))
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+/// Device-local effects that a conflict choice saved with the library.
+public struct CloudConflictChoiceReceipt: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let chosenRecord: SyncRecord?
+    public let conflicts: [SyncConflict]
+    public let changesForRemoteStore: SyncChangeSet
+
+    public init(id: UUID, recordID: SyncRecordID, merge: SyncMergeResult) {
+        self.id = id
+        chosenRecord = merge.document.recordMap[recordID]
+        conflicts = merge.conflicts
+        changesForRemoteStore = merge.changesForRemoteStore
     }
 }

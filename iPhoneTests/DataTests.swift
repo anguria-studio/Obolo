@@ -165,6 +165,8 @@ struct DataTests {
         _ = try await fixture.library.importCSV(Self.csv, selected: [2, 5], createMissingCategories: true)
         try await fixture.library.renameCategory(Category.seeded[0].id, to: "Other name")
         #expect(fixture.library.document != before)
+        // The CHF import can queue a rate write before the restore takes its safety copy.
+        await fixture.library.refreshRates(force: true)
         let currentBytes = try Data(contentsOf: fixture.store.url)
         try await fixture.library.restore(Data(contentsOf: url))
         #expect(fixture.library.document == before)

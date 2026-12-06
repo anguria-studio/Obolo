@@ -95,9 +95,13 @@ struct PhoneButtonStyle: ButtonStyle {
         configuration.label
             .font(PhoneDS.font(.sansMedium, 17))
             .foregroundStyle(isPrimary ? PhoneDS.Palette.accentInk : PhoneDS.Palette.ink)
-            .lineLimit(1)
+            // One line at the design's size; Larger Text may wrap it, and the pill grows.
+            .lineLimit(3)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity)
-            .frame(height: 50)
+            .frame(minHeight: 50)
             .background(Capsule().fill(isPrimary ? PhoneDS.Palette.accent : .clear))
             .overlay(Capsule().strokeBorder(isPrimary ? .clear : PhoneDS.Palette.lineStrong, lineWidth: 1))
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)

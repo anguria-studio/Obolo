@@ -8,6 +8,8 @@ struct CalendarScreen: View {
     /// The month panel, which the app's shell shows over everything.
     @Binding var monthPanel: MonthPanelRequest?
 
+    let onDetail: (Subscription.ID) -> Void
+
     @State private var pick: CalendarPick
     /// Where the days sit, on their own clock: a press or a finger picks up from exactly there.
     @State private var slide = MonthSlide()
@@ -16,16 +18,16 @@ struct CalendarScreen: View {
     @State private var titleDirection = 1
     @State private var titleFrame: CGRect = .zero
     @State private var memo = CalendarMemo()
-    @State private var detail: DetailRoute?
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The title's move, as on the Mac.
     private static let titleCurve = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.3)
 
-    init(model: PhoneLibrary, monthPanel: Binding<MonthPanelRequest?>) {
+    init(model: PhoneLibrary, monthPanel: Binding<MonthPanelRequest?>, onDetail: @escaping (Subscription.ID) -> Void) {
         self.model = model
         _monthPanel = monthPanel
+        self.onDetail = onDetail
         _pick = State(initialValue: CalendarPick(today: model.ledger.today, calendar: model.calendar))
     }
 
@@ -43,7 +45,6 @@ struct CalendarScreen: View {
             }
         }
         .background(PhoneDS.Palette.bg100)
-        .sheet(item: $detail) { DetailSheet(model: model, id: $0.id) }
         .onChange(of: calendar.startOfDay(for: model.ledger.today), initial: true) { _, today in pick.advance(to: today) }
         .task {
             // Midnight, with the app open.
@@ -194,7 +195,7 @@ struct CalendarScreen: View {
             }
         }
         .padding(.leading, 4)
-        .frame(height: 44)
+        .frame(minHeight: 44)
         // As far up as All's own title.
         .padding(.top, -2)
     }
@@ -213,12 +214,12 @@ struct CalendarScreen: View {
                         .transition(titleTransition)
                 }
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 13, weight: .medium))
+                    .phoneSymbol(13, weight: .medium)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                     .rotationEffect(.degrees(isOpen ? -180 : 0))
                     .animation(reduceMotion ? nil : PhonePanels.animation, value: isOpen)
             }
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { titleFrame = $0 }
         }
@@ -276,7 +277,9 @@ struct CalendarScreen: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: 16)
+        .frame(minHeight: 16)
+        // The grid's columns: they grow as little as its days.
+        .dynamicTypeSize(...PhoneTextScale.chartCap)
         .accessibilityHidden(true)
     }
 
@@ -353,7 +356,7 @@ struct CalendarScreen: View {
                                 row: row,
                                 text: AllCardText(payment, of: row, ledger: model.ledger, locale: locale),
                                 showsCategory: true,
-                                onOpen: { detail = DetailRoute(id: row.id) }
+                                onOpen: { onDetail(row.id) }
                             )
                         }
                     }
@@ -364,8 +367,6 @@ struct CalendarScreen: View {
         }
         .frame(maxWidth: .infinity)
     }
-
-    private struct DetailRoute: Identifiable { let id: Subscription.ID }
 }
 
 /// ■ MONTHLY ■ YEARLY, and the month's count and total.
@@ -452,7 +453,7 @@ private struct CalendarDayLine: View {
                 .minimumScaleFactor(0.7)
         }
         .lineLimit(1)
-        .frame(height: 16)
+        .frame(minHeight: 16)
         .padding(.horizontal, 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: text.spoken))

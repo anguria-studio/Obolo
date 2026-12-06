@@ -56,6 +56,7 @@ struct OboloiPhoneApp: App {
                 guard let environment else { return DisabledCloudSyncService() }
                 return CloudKitSyncService(
                     stateStore: CloudSyncStateStore(url: folder.appending(path: environment.stateFileName, directoryHint: .notDirectory)),
+                    libraryStore: store,
                     iconsDirectory: PhoneLogoFiles.standard.directory,
                     logos: LogoStore.shared
                 )

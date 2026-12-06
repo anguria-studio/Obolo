@@ -52,8 +52,51 @@ struct CloudSyncStateFile: Codable, Sendable {
     var recordSendErrors: [String: SendFailure]?
     /// By record name. Nil when there are none, and in a file written before this key.
     var unreadRecords: [String: UnreadRecord]?
+    /// A choice of iCloud's side that the library may have and this file doesn't: saved
+    /// before the library applies it, and gone once `settle` folds it in. Nil in a file
+    /// written before this key.
+    var pendingChoice: PendingChoice?
 
     static let currentVersion = 2
+
+    /// What keeping iCloud's side of `conflict` writes, as worked out when the user chose.
+    ///
+    /// Once the library has it, the same writes can't be worked out again: keeping iCloud's
+    /// rate in a picked currency reads the rates here, and the choice has changed them.
+    struct PendingChoice: Codable, Hashable, Sendable {
+        var conflict: SyncConflict
+        /// What the library applies.
+        var changes: [SyncChange]
+        /// What goes to iCloud besides the merge's (`settle`).
+        var cloudChanges: [SyncChange]
+        /// The currency picked for iCloud's rate, when it came without one.
+        var quotedIn: String?
+        /// Files written before the library kept receipts have no ID.
+        var id: UUID? = nil
+        var remoteAsset: Data? = nil
+        /// The logo file before the choice, even when the library did not reference it.
+        var priorIconFingerprint: String? = nil
+
+        func isApplied(in library: SyncedDocument, receipt: CloudConflictChoiceReceipt?) -> Bool {
+            if let id { return receipt?.id == id }
+            // Legacy pending choices have only the intended writes, at library precision.
+            return library.applying(SyncChangeSet(changes: changes)).storedRecords == library.storedRecords
+        }
+    }
+
+    /// Finishes `pendingChoice` from the writes stored with it, when `library` has it.
+    /// One the library doesn't have is dropped, and its conflict stays for the user.
+    /// Returns the choice that finished.
+    @discardableResult
+    mutating func finishPendingChoice(in library: SyncedDocument, receipt: CloudConflictChoiceReceipt? = nil) -> PendingChoice? {
+        guard !accountNeedsApproval, let choice = pendingChoice else { return nil }
+        guard choice.isApplied(in: library, receipt: receipt) else {
+            pendingChoice = nil
+            return nil
+        }
+        settle(choice.conflict, receipt: receipt, library: library, cloudChanges: choice.cloudChanges)
+        return choice
+    }
 
     init(baseDocument: SyncedDocument) {
         self.baseDocument = baseDocument
@@ -70,7 +113,8 @@ struct CloudSyncStateFile: Codable, Sendable {
         pendingChanges = latest.keys.sorted().compactMap { latest[$0] }
     }
 
-    /// Folds in iCloud's side of `resolved`, once the library has applied it as `result`.
+    /// Folds in iCloud's side of `resolved`, once the library has applied it,
+    /// and so ends its `pendingChoice`.
     ///
     /// A newer edit of the same record that came in meanwhile is another question: it stays
     /// for review, and this choice doesn't go to iCloud over it. This device's side of each
@@ -78,26 +122,63 @@ struct CloudSyncStateFile: Codable, Sendable {
     /// one can change another's (a turned-round rate, for one), and the user may have
     /// edited one while this choice applied.
     mutating func settle(
-        _ resolved: SyncConflict, merged result: SyncMergeResult, library: SyncedDocument, cloudChanges: [SyncChange]
+        _ resolved: SyncConflict, receipt: CloudConflictChoiceReceipt?, library: SyncedDocument, cloudChanges: [SyncChange]
     ) {
+        inferLegacyStagedRecordIDs()
+        pendingChoice = nil
         let recordID = resolved.recordID
-        let newerEdit = conflicts.contains { $0.recordID == recordID && $0 != resolved }
-        conflicts.removeAll { $0 == resolved }
-        if !newerEdit {
+        conflicts.removeAll { conflict in
+            if conflict == resolved { return true }
+            // A later save may already have copied the chosen value onto the still-open conflict.
+            return conflict.recordID == recordID && conflict.base == resolved.base && conflict.remote == resolved.remote
+                && receipt.map { $0.chosenRecord == conflict.local } == true
+        }
+        let newerEdit = conflicts.contains { $0.recordID == recordID }
+        if !newerEdit, pendingRemoteRecordIDs?.contains(recordID) != true {
             pendingRemoteAssets.removeValue(forKey: CloudKitRecordCodec.recordID(for: recordID).recordName)
         }
         let records = library.recordMap
-        conflicts = Array(Set((conflicts + result.conflicts).map { conflict in
+        conflicts = Array(Set((conflicts + (receipt?.conflicts ?? [])).map { conflict in
             var conflict = conflict
             conflict.local = records[conflict.recordID]
             return conflict
         }))
         .filter { $0.local != $0.remote }
         .sorted { $0.recordID < $1.recordID }
-        // In order: the picked currency's writes win over the merge's.
-        for changes in [result.changesForRemoteStore.changes, cloudChanges] {
-            enqueue(SyncChangeSet(changes: changes.filter { !newerEdit || $0.recordID != recordID }))
+        let stored = library.storedRecords
+        let converted = library.applying(SyncChangeSet(changes: cloudChanges)).storedRecords
+        let mergeChanges = (receipt?.changesForRemoteStore.changes ?? []).filter { change in
+            switch change {
+            case .save(let record): return records[record.id] == record
+            case .delete(let id): return records[id] == nil
+            }
         }
+        let conversionChanges = cloudChanges.filter { change in
+            switch change {
+            case .save(let record):
+                guard let expected = converted[record.id] else { return false }
+                return stored[record.id] == expected
+            case .delete(let id): return stored[id] == nil
+            }
+        }
+        // The picked currency's writes win over the merge's while they still match the library.
+        enqueue(SyncChangeSet(changes: (mergeChanges + conversionChanges).filter {
+            !newerEdit || $0.recordID != recordID
+        }))
+    }
+
+    private mutating func inferLegacyStagedRecordIDs() {
+        guard pendingRemoteRecordIDs == nil, let remote = pendingRemoteDocument else { return }
+        let payloadIDs = SyncChangeSet(from: baseDocument, to: remote).changes.map(\.recordID)
+        let conflictIDs = Set(conflicts.map(\.recordID))
+        let assetIDs = pendingRemoteAssets.compactMap { name, data -> SyncRecordID? in
+            let record = CKRecord.ID(recordName: name, zoneID: CloudKitRecordCodec.zoneID)
+            guard let id = CloudKitRecordCodec.syncRecordID(for: record) else { return nil }
+            // A changed asset on the chosen record can arrive without a payload change.
+            if pendingChoice?.conflict.recordID == id, pendingChoice?.remoteAsset != data { return id }
+            return conflictIDs.contains(id) ? nil : id
+        }
+        pendingRemoteRecordIDs = Set(payloadIDs + assetIDs)
     }
 
     mutating func removePendingChange(
@@ -177,6 +258,7 @@ struct CloudSyncStateFile: Codable, Sendable {
     ) -> SyncChangeSet {
         guard initialMergeCompleted,
               !accountNeedsApproval,
+              pendingChoice == nil,
               !hasUnappliedRemoteChanges else { return SyncChangeSet(changes: []) }
         let expected = baseDocument.applying(SyncChangeSet(changes: pendingChanges))
         let conflictIDs = Set(conflicts.map(\.recordID))
@@ -206,13 +288,13 @@ struct CloudSyncStateFile: Codable, Sendable {
 
     var canSendRecords: Bool {
         initialMergeCompleted && zoneCreated && !accountNeedsApproval
-            && !hasUnappliedRemoteChanges && unreadPreferences == nil
+            && pendingChoice == nil && !hasUnappliedRemoteChanges && unreadPreferences == nil
     }
 
     /// The first fetch can arrive in pages. Its rows and logos stay staged together
     /// until the whole fetch has finished, including after a restart.
     var canReplayRemoteChanges: Bool {
-        !accountNeedsApproval && hasUnappliedRemoteChanges && unreadPreferences == nil
+        !accountNeedsApproval && pendingChoice == nil && hasUnappliedRemoteChanges && unreadPreferences == nil
             && (initialMergeCompleted || initialFetchCompleted == true)
     }
 
@@ -454,7 +536,7 @@ struct CloudSyncStateFile: Codable, Sendable {
     /// Stamps `lastSuccessfulSyncAt` after a fetch, a send, or a replay that applied,
     /// unless a remote batch is still waiting to apply. Returns whether it stamped.
     mutating func recordSuccessfulSync(at date: Date) -> Bool {
-        guard initialMergeCompleted, !accountNeedsApproval, !hasUnappliedRemoteChanges,
+        guard initialMergeCompleted, !accountNeedsApproval, pendingChoice == nil, !hasUnappliedRemoteChanges,
               !hasUnreadRecords, zoneFetchError == nil, !hasSendErrors else { return false }
         lastSuccessfulSyncAt = date
         return true
@@ -530,8 +612,14 @@ struct CloudSyncStateFile: Codable, Sendable {
         if accountNeedsApproval { return .paused }
         if hasUnreadRecords || failedSend != nil { return .failed }
         if let zoneFetchError { return Self.isRetried(zoneFetchError) ? .syncing : .failed }
-        if !initialMergeCompleted || hasUnappliedRemoteChanges || hasSendErrors { return .syncing }
+        if !initialMergeCompleted || pendingChoice != nil || hasUnappliedRemoteChanges || hasSendErrors { return .syncing }
         return pendingChanges.isEmpty ? .current : .syncing
+    }
+}
+
+private extension SyncedDocument {
+    var storedRecords: [SyncRecordID: SyncRecord] {
+        SyncedDocument(document: applying(to: .initial(baseCurrency: preferences.baseCurrency))).recordMap
     }
 }
 

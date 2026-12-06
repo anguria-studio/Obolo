@@ -41,17 +41,19 @@ struct OboloApp: App {
         }
 
         LogoStore.configureSharedDirectory(iconsDirectory)
+        let store = DocumentStore(url: storeURL)
         #if OBOLO_MAIL_PREVIEW
         let cloudSyncService = DisabledCloudSyncService()
         #else
         let cloudSyncService = CloudKitSyncService(
             stateStore: CloudSyncStateStore(url: cloudSyncStateURL),
+            libraryStore: store,
             iconsDirectory: iconsDirectory,
             logos: LogoStore.shared
         )
         #endif
         let model = AppModel(
-            store: DocumentStore(url: storeURL),
+            store: store,
             deviceStateStore: DeviceStateStore(url: deviceStateURL),
             cloudSyncService: cloudSyncService
         )

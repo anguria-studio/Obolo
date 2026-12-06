@@ -28,18 +28,21 @@ struct MonthPickerModel: Equatable {
     /// With `yearsAhead` it reaches that many years past this one, and the picked month's own
     /// year wherever that is: Calendar's months have no end.
     init(ledger: Ledger, picked: Date?, yearsAhead: Int? = nil) {
-        calendar = ledger.calendar
+        // The panel keeps using the calendar in which its displayed month dates were built.
+        var calendar = ledger.calendar
+        calendar.timeZone = TimeZone(identifier: calendar.timeZone.identifier) ?? calendar.timeZone
+        self.calendar = calendar
         let reached = MonthsYear.years(ledger: ledger)
         if let yearsAhead {
-            let current = ledger.calendar.component(.year, from: ledger.today)
-            let shown = picked.map { ledger.calendar.component(.year, from: $0) } ?? current
+            let current = calendar.component(.year, from: ledger.today)
+            let shown = picked.map { calendar.component(.year, from: $0) } ?? current
             years = min(reached.lowerBound, shown)...max(current + yearsAhead, shown)
         } else {
             years = reached
         }
-        current = MonthRange.start(of: ledger.today, calendar: ledger.calendar)
-        self.picked = picked.map { MonthRange.start(of: $0, calendar: ledger.calendar) } ?? current
-        earliest = min(ledger.recordBegins.map { MonthRange.start(of: $0, calendar: ledger.calendar) } ?? current, current)
+        current = MonthRange.start(of: ledger.today, calendar: calendar)
+        self.picked = picked.map { MonthRange.start(of: $0, calendar: calendar) } ?? current
+        earliest = min(ledger.recordBegins.map { MonthRange.start(of: $0, calendar: calendar) } ?? current, current)
     }
 
     /// The year the panel opens on.

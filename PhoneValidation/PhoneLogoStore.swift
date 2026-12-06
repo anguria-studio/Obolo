@@ -33,6 +33,11 @@ struct LogoStore: SyncedLogoStore {
         return true
     }
 
+    func containsArrivedImage(_ imageData: Data, for subscriptionID: UUID) throws -> Bool {
+        let url = directory.appending(path: Self.filename(for: subscriptionID), directoryHint: .notDirectory)
+        return (try? Data(contentsOf: url)) == imageData
+    }
+
     func delete(filename: String) {
         try? FileManager.default.removeItem(
             at: directory.appending(path: filename, directoryHint: .notDirectory)

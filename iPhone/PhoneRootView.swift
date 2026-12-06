@@ -20,17 +20,15 @@ struct PhoneRootView: View {
     }
 
     @State private var section: Section = .home
-    @State private var newSubscription: NewSubscription?
-    @State private var settings: SettingsRoute?
+    @State private var sheet: Sheet?
+    /// A binding can clear before the presentation has left the screen.
+    @State private var isDismissing = false
     @State private var onboarding = Onboarding()
     /// iCloud turned on from the empty Home.
     @State private var cloudLook = CloudLook()
     @State private var monthPanel: MonthPanelRequest?
     @State private var attentionPanel: AttentionRequest?
-    /// What is being fixed, from Home's ⚠ pill.
-    @State private var fixing: FixRoute?
-    /// What a tapped reminder is about.
-    @State private var reminded: RemindedRoute?
+    @State private var sortPanel: MenuPanelRequest?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.homeBuildLog) private var buildLog
 
@@ -41,11 +39,11 @@ struct PhoneRootView: View {
                     model: model,
                     monthPanel: $monthPanel,
                     onAttention: openAttention,
-                    onSettings: { settings = SettingsRoute() },
+                    onSettings: { show(.settings([])) },
                     reminders: reminders,
                     stage: stage,
-                    isCovered: newSubscription != nil || settings != nil,
-                    onImport: { settings = SettingsRoute(path: [.data]) },
+                    isCovered: sheet?.coversHomeBuild == true,
+                    onImport: { show(.settings([.data])) },
                     onAdd: presentAdd,
                     onHome: endOnboarding,
                     cloudLook: cloudLook.phase,
@@ -58,14 +56,14 @@ struct PhoneRootView: View {
             .accessibilityIdentifier("tab-home")
 
             Tab(value: Section.calendar) {
-                CalendarScreen(model: model, monthPanel: $monthPanel)
+                CalendarScreen(model: model, monthPanel: $monthPanel, onDetail: showDetail)
             } label: {
                 tabLabel("Calendar", symbol: "calendar")
             }
             .accessibilityIdentifier("tab-calendar")
 
             Tab(value: Section.all) {
-                AllScreen(model: model)
+                AllScreen(model: model, sortPanel: $sortPanel, onDetail: showDetail, onAdd: presentAdd)
             } label: {
                 tabLabel("All", symbol: "list.bullet")
             }
@@ -81,21 +79,30 @@ struct PhoneRootView: View {
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(PhoneDS.Palette.accent)
-        .monthPanel($monthPanel)
-        .attentionPanel($attentionPanel)
-        .sheet(item: $fixing) { route in
-            SubscriptionFormSheet(model: model, original: route.original, draft: route.draft, marksMissing: true)
+        .monthPanel($monthPanel.trackingDismissal($isDismissing), onDismiss: presentationEnded)
+        .attentionPanel($attentionPanel.trackingDismissal($isDismissing), onDismiss: presentationEnded)
+        .menuPanel($sortPanel.trackingDismissal($isDismissing), onDismiss: presentationEnded)
+        .sheet(item: $sheet.trackingDismissal($isDismissing), onDismiss: {
+            addClosed()
+            presentationEnded()
+        }) { shown in
+            switch shown.page {
+            case .add(let draft):
+                SubscriptionFormSheet(model: model, original: nil, draft: draft)
+            case .fix(let original, let draft):
+                SubscriptionFormSheet(model: model, original: original, draft: draft, marksMissing: true)
+            case .detail(let id):
+                DetailSheet(model: model, id: id) { $sheet.trackingDismissal($isDismissing).wrappedValue = nil }
+            case .settings(let path):
+                SettingsSheet(model: model, reminders: reminders, path: path)
+            }
         }
-        .sheet(item: $reminded) { DetailSheet(model: model, id: $0.id) }
         .phoneTheme(PhoneTheme.shown(theme, defaults: .standard))
         .onChange(of: theme, initial: true) { _, theme in
             if let theme { PhoneTheme(theme).remember(in: .standard) }
         }
-        .task(id: RemindedWait(id: ReminderRoute.shared.subscription, isLoaded: model.isLoaded)) { await openReminded() }
-        .sheet(item: $newSubscription, onDismiss: addClosed) { route in
-            SubscriptionFormSheet(model: model, original: nil, draft: route.draft)
-        }
-        .sheet(item: $settings) { SettingsSheet(model: model, reminders: reminders, path: $0.path) }
+        .onChange(of: ReminderRoute.shared.subscription, initial: true) { openReminded() }
+        .onChange(of: model.isLoaded) { openReminded() }
         #if DEBUG
         .onAppear {
             switch UserDefaults.standard.string(forKey: "tab") {
@@ -103,6 +110,13 @@ struct PhoneRootView: View {
             case "calendar": section = .calendar
             default: break
             }
+        }
+        // A fixture can deliver a reminder when a UI test brings the app back over a draft.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            let defaults = UserDefaults.standard
+            guard defaults.string(forKey: "fixture") != nil, let name = defaults.string(forKey: "reminderOnReturn"),
+                  let subscription = model.document.subscriptions.first(where: { $0.name == name }) else { return }
+            ReminderRoute.shared.subscription = subscription.id
         }
         #endif
         .onChange(of: scenePhase) { _, phase in
@@ -158,7 +172,7 @@ struct PhoneRootView: View {
     private func presentAdd() {
         guard model.isLoaded, model.loadError == nil else { return }
         if section == .home { onboarding.addOpened(subscriptions, isLookingInCloud: cloudLook.phase == .looking) }
-        newSubscription = NewSubscription(draft: model.newDraft())
+        show(.add(model.newDraft()))
     }
 
     /// The library's theme; `nil` while it is not read.
@@ -227,36 +241,59 @@ struct PhoneRootView: View {
 
     /// A tapped reminder's subscription, once the library is there and nothing is open over it.
     /// What only shows something closes for it; a form is never closed on what was typed.
-    private func openReminded() async {
-        let route = ReminderRoute.shared
-        guard model.isLoaded,
-              let id = route.requestRoom(showing: reminded?.id, isAvailable: { model.subscription($0) != nil })
-        else { return }
-        settings = nil
-        monthPanel = nil
-        attentionPanel = nil
-        repeat {
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-        } while reminded != nil || Self.hasPresentedSheet
-        if route.consume(id), model.subscription(id) != nil { reminded = RemindedRoute(id: id) }
+    private func openReminded() {
+        guard model.isLoaded else { return }
+        switch ReminderRoute.shared.next(under: reminderCover, isAvailable: { model.subscription($0) != nil }) {
+        case .showDetail(let id):
+            showDetail(id)
+        case .dismissCover:
+            isDismissing = true
+            monthPanel = nil
+            attentionPanel = nil
+            sortPanel = nil
+            if case .settings? = sheet?.page { sheet = nil }
+        case nil:
+            break
+        }
     }
 
-    private static var hasPresentedSheet: Bool {
-        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        return window?.rootViewController?.presentedViewController != nil
+    private var reminderCover: ReminderRoute.Cover {
+        if isDismissing { return .dismissing }
+        if monthPanel != nil || attentionPanel != nil || sortPanel != nil { return .panelOrSettings }
+        switch sheet?.page {
+        case .add, .fix: return .form
+        case .detail(let id): return .detail(id)
+        case .settings: return .panelOrSettings
+        case nil: return .none
+        }
     }
 
-    private struct SettingsRoute: Identifiable {
+    private func presentationEnded() {
+        isDismissing = false
+        openReminded()
+    }
+
+    private func showDetail(_ id: Subscription.ID) { show(.detail(id)) }
+
+    private func show(_ page: Sheet.Page) { sheet = Sheet(page: page) }
+
+    private struct Sheet: Identifiable {
+        enum Page {
+            case add(SubscriptionDraft)
+            case fix(Subscription, SubscriptionDraft)
+            case detail(Subscription.ID)
+            case settings([SettingsSheet.Page])
+        }
+
         let id = UUID()
-        var path: [SettingsSheet.Page] = []
-    }
+        let page: Page
 
-    private struct RemindedRoute: Identifiable { let id: Subscription.ID }
-
-    private struct RemindedWait: Equatable {
-        let id: Subscription.ID?
-        let isLoaded: Bool
+        var coversHomeBuild: Bool {
+            switch page {
+            case .add, .settings: true
+            case .detail, .fix: false
+            }
+        }
     }
 
     /// One thing to fix opens at once; of more, the panel asks which.
@@ -271,17 +308,17 @@ struct PhoneRootView: View {
 
     private func fix(_ id: Subscription.ID) {
         guard let subscription = model.subscription(id) else { return }
-        fixing = FixRoute(original: subscription, draft: model.editDraft(subscription))
+        show(.fix(subscription, model.editDraft(subscription)))
     }
+}
 
-    private struct FixRoute: Identifiable {
-        let id = UUID()
-        let original: Subscription
-        let draft: SubscriptionDraft
-    }
-
-    private struct NewSubscription: Identifiable {
-        let id = UUID()
-        let draft: SubscriptionDraft
+extension Binding {
+    /// A cleared item can still be on screen. Its presenter resets the flag in onDismiss.
+    @MainActor
+    func trackingDismissal<Item>(_ dismissing: Binding<Bool>) -> Self where Value == Item? {
+        Binding { wrappedValue } set: { next in
+            if next == nil, wrappedValue != nil { dismissing.wrappedValue = true }
+            wrappedValue = next
+        }
     }
 }

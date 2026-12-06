@@ -1,5 +1,6 @@
 import OboloCore
 import SwiftUI
+import UIKit
 
 /// New and Edit: one form over the draft both apps share.
 struct SubscriptionFormSheet: View {
@@ -23,8 +24,14 @@ struct SubscriptionFormSheet: View {
     /// The price the large amount edits, held while it is being typed.
     @State private var typedTarget: SubscriptionDraft.PriceTarget?
     @State private var panel: FormPanel?
+    @State private var isPanelActive = false
+    @State private var wantsCustomCountFocus = false
+    @State private var hasPresented = false
     /// The date whose wheels are open.
     @State private var openDay: FormDay?
+    @State private var dayOpening: UUID?
+    @State private var dayToReveal: FormDay?
+    @State private var hasKeyboard = false
     @State private var frames: [FormPanel.Anchor: CGRect] = [:]
     @State private var confirmsDiscard = false
     @State private var isSaving = false
@@ -33,6 +40,7 @@ struct SubscriptionFormSheet: View {
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let initialDraft: SubscriptionDraft
@@ -81,7 +89,7 @@ struct SubscriptionFormSheet: View {
         }
         .phoneSheet()
         .disabled(isSaving)
-        .sheetDismissal(isBlocked: isDirty || isSaving) { askToClose() }
+        .sheetDismissal(isBlocked: isDirty || isSaving, onPresented: { hasPresented = true }) { askToClose() }
         .onAppear {
             if original == nil, copying == nil { focus = .name }
         }
@@ -91,12 +99,12 @@ struct SubscriptionFormSheet: View {
         }
         .onChange(of: originalWasDeleted && !isSaving, initial: true) { _, wasDeleted in
             // An open picker or save alert must finish before the form can present an alert.
-            if wasDeleted, !isSaved, panel == nil, problem == nil { askToClose() }
+            if wasDeleted { closeIfDeleted() }
         }
         // Closed without saving: nothing is waiting for the logo any more.
         .onDisappear { if !isSaved { logo.cancel() } }
-        .formPanels($panel, draft: $draft, cycle: $cycle, logo: logo, storedIcon: initialDraft.icon, model: model) {
-            Task { focus = .count }
+        .formPanels($panel, draft: $draft, cycle: $cycle, logo: logo, storedIcon: initialDraft.icon, model: model, onDismiss: panelDismissed) {
+            if !originalWasDeleted { wantsCustomCountFocus = true }
         }
         .alert("Discard changes?", isPresented: $confirmsDiscard) {
             Button("Discard", role: .destructive) { dismiss() }
@@ -134,14 +142,15 @@ struct SubscriptionFormSheet: View {
                 .allowsHitTesting(false)
         }
         .accessibilityIdentifier("form-scroll")
-        .onChange(of: openDay) { _, day in
-            if let day { reveal(day, with: reader) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in hasKeyboard = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in hasKeyboard = false }
+        .onChange(of: hasKeyboard ? nil : dayToReveal) { _, day in
+            guard let day else { return }
+            dayToReveal = nil
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(day) }
         }
-        .task {
-            guard marksMissing else { return }
-            // Once the sheet is up, the first row to fill in, if it is not in sight.
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
+        .onChange(of: hasPresented) { _, isPresented in
+            guard isPresented, marksMissing else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(asksRate ? Mark.rate : Mark.firstPayment) }
         }
     }
@@ -173,6 +182,11 @@ struct SubscriptionFormSheet: View {
         guard !isSaving else { return }
         focus = nil
         if isDirty { confirmsDiscard = true } else { dismiss() }
+    }
+
+    private func closeIfDeleted() {
+        guard originalWasDeleted, !isSaving, !isSaved, !isPanelActive, problem == nil else { return }
+        askToClose()
     }
 
     private func save() {
@@ -228,21 +242,23 @@ struct SubscriptionFormSheet: View {
         guard openDay != day else { return fold() }
         focus = nil
         if draft[day: day] == nil { draft[day: day] = today }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openDay = day }
+        let opening = UUID()
+        dayOpening = opening
+        dayToReveal = nil
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2), completionCriteria: .removed) {
+            openDay = day
+        } completion: {
+            guard dayOpening == opening else { return }
+            dayOpening = nil
+            dayToReveal = day
+        }
     }
 
     private func fold() {
         guard openDay != nil else { return }
+        dayOpening = nil
+        dayToReveal = nil
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openDay = nil }
-    }
-
-    /// Once the keyboard has gone and the card has grown, far enough to see all of it.
-    private func reveal(_ day: FormDay, with reader: ScrollViewProxy) {
-        Task {
-            try? await Task.sleep(for: .milliseconds(280))
-            guard openDay == day else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(day) }
-        }
     }
 
     @ViewBuilder
@@ -259,9 +275,16 @@ struct SubscriptionFormSheet: View {
     // MARK: Panels
 
     private func show(_ kind: FormPanel.Kind, at anchor: FormPanel.Anchor) {
+        guard !isPanelActive else { return }
         focus = nil
         fold()
+        isPanelActive = true
         PhonePanels.withoutAnimation { panel = FormPanel(kind: kind, anchor: frames[anchor] ?? .zero) }
+    }
+
+    private func panelDismissed() {
+        isPanelActive = false
+        closeIfDeleted()
     }
 
     private func track(_ anchor: FormPanel.Anchor) -> (CGRect) -> Void {
@@ -309,7 +332,7 @@ struct SubscriptionFormSheet: View {
                 .textInputAutocapitalization(.words)
                 .submitLabel(.done)
                 .focused($focus, equals: .name)
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .accessibilityLabel("Name")
                 .accessibilityIdentifier("form-name")
         }
@@ -345,9 +368,9 @@ struct SubscriptionFormSheet: View {
                     line.tone == .plain ? PhoneDS.Palette.inkMuted
                         : line.tone == .missing ? PhoneDS.Palette.inkDisabled : PhoneDS.Palette.warning
                 )
-                .lineLimit(1)
+                .phoneLineLimit()
                 .minimumScaleFactor(0.7)
-                .frame(height: 20)
+                .frame(minHeight: 20)
                 .accessibilityIdentifier("form-price-line")
         }
         .padding(.horizontal, 4)
@@ -410,6 +433,11 @@ struct SubscriptionFormSheet: View {
                         FormTextField(text: $cycle.countText, prompt: "2", face: .mono)
                             .keyboardType(.numberPad)
                             .focused($focus, equals: .count)
+                            .onChange(of: wantsCustomCountFocus, initial: true) { _, wantsFocus in
+                                guard wantsFocus else { return }
+                                wantsCustomCountFocus = false
+                                focus = .count
+                            }
                             .accessibilityLabel("Every")
                             .accessibilityIdentifier("form-count")
                         FormSegments(
@@ -451,7 +479,7 @@ struct SubscriptionFormSheet: View {
                     Task { focus = .price(.change(id)) }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "plus").font(.system(size: 11, weight: .medium))
+                        Image(systemName: "plus").phoneSymbol(11, weight: .medium)
                         Text("Add")
                     }
                 }
@@ -480,50 +508,63 @@ struct SubscriptionFormSheet: View {
 
     private func changeRow(_ index: Int, _ change: SubscriptionDraft.PriceChangeRow) -> some View {
         let isOpen = openDay == .change(change.id)
-        return HStack(spacing: 10) {
-            Text("From")
-                .font(PhoneDS.font(.sans, 15))
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
-            Button { toggle(.change(change.id)) } label: {
-                HStack(spacing: 5) {
-                    Text(dayText(change.date))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9))
-                        .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
-                        .rotationEffect(.degrees(isOpen ? 180 : 0))
-                }
-                .font(PhoneDS.font(.mono, 13))
-                .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.ink)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(Capsule().fill(PhoneDS.Palette.bg300))
-                .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
-                .frame(height: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: "From \(dayText(change.date))"))
-            .accessibilityHint(Text(verbatim: isOpen ? "Collapses" : "Expands"))
-            .accessibilityIdentifier("form-change-date-\(index)")
-            priceField(.change(change.id), label: "New price", identifier: "form-change-\(index)")
-            Button {
-                if isOpen { fold() }
-                draft.priceChanges.removeAll { $0.id == change.id }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13))
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            HStack(spacing: 10) {
+                Text("From")
+                    .font(PhoneDS.font(.sans, 15))
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    .frame(width: 44, height: 50)
-                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+                changeDateButton(index, change, isOpen: isOpen)
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, -14)
-            .accessibilityLabel("Remove price change")
-            .accessibilityIdentifier("form-remove-change-\(index)")
+            HStack(spacing: 10) {
+                priceField(.change(change.id), label: "New price", identifier: "form-change-\(index)")
+                Button {
+                    if isOpen { fold() }
+                    draft.priceChanges.removeAll { $0.id == change.id }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .frame(width: 44, height: 50)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, -14)
+                .accessibilityLabel("Remove price change")
+                .accessibilityIdentifier("form-remove-change-\(index)")
+            }
         }
         .formRow()
+    }
+
+    private func changeDateButton(_ index: Int, _ change: SubscriptionDraft.PriceChangeRow, isOpen: Bool) -> some View {
+        Button { toggle(.change(change.id)) } label: {
+            HStack(spacing: 5) {
+                Text(dayText(change.date))
+                Image(systemName: "chevron.down")
+                    .phoneSymbol(9)
+                    .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+            }
+            .font(PhoneDS.font(.mono, 13))
+            .foregroundStyle(isOpen ? PhoneDS.Palette.accent : PhoneDS.Palette.ink)
+            .phoneLineLimit()
+            .phoneFixedSize()
+            .padding(.horizontal, 10)
+            .largerTextPadding()
+            .frame(minHeight: 30)
+            .background(Capsule().fill(PhoneDS.Palette.bg300))
+            .overlay(Capsule().strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "From \(dayText(change.date))"))
+        .accessibilityHint(Text(verbatim: isOpen ? "Collapses" : "Expands"))
+        .accessibilityIdentifier("form-change-date-\(index)")
     }
 
     private func priceField(_ target: SubscriptionDraft.PriceTarget, label: String, identifier: String) -> some View {
@@ -556,13 +597,13 @@ struct SubscriptionFormSheet: View {
                 Text("More options").phoneLabel()
                 Spacer()
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11))
+                    .phoneSymbol(11)
                     .foregroundStyle(PhoneDS.Palette.inkMuted)
                     .rotationEffect(.degrees(isMoreOpen ? 180 : 0))
             }
             .padding(.horizontal, 16)
             .padding(.top, 6)
-            .frame(height: 34)
+            .frame(minHeight: 34)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

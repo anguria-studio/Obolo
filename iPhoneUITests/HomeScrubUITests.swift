@@ -106,6 +106,42 @@ final class HomeScrubUITests: XCTestCase {
         }
     }
 
+    func testMonthCardAndChartPagingAtLargestTextSize() {
+        let app = TestDay.launch([
+            "-fixture", "mixed", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        let readout = app.descendants(matching: .any)["home-readout"].firstMatch
+        XCTAssertTrue(readout.waitForHittable(timeout: 10))
+        let scroll = app.scrollViews["home-scroll"]
+        XCTAssertTrue(scroll.exists)
+
+        readout.swipeLeft()
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+        readout.swipeRight()
+        XCTAssertTrue(app.buttons["Subscriptions"].firstMatch.waitForSelected())
+
+        let card = app.descendants(matching: .any)["home-card"].firstMatch
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.exists)
+        for _ in 0..<3 where card.frame.maxY > tabBar.frame.minY {
+            scroll.swipeUp()
+        }
+        XCTAssertTrue(card.waitForHittable())
+        XCTAssertLessThanOrEqual(card.frame.maxY, tabBar.frame.minY)
+
+        let rail = app.descendants(matching: .any)["home-rail"].firstMatch
+        XCTAssertTrue(rail.isHittable)
+        let restingValue = rail.value as? String ?? ""
+        XCTAssertTrue(restingValue.hasSuffix("none selected"))
+        app.chartPoint(x: 320, y: 186).tap()
+        XCTAssertTrue(rail.waitUntil(NSPredicate(format: "NOT (value CONTAINS %@)", "none selected")))
+        app.chartPoint(x: 380, y: 175).press(
+            forDuration: 0.1, thenDragTo: app.chartPoint(x: 380, y: 300),
+            withVelocity: .slow, thenHoldForDuration: 0.3
+        )
+        XCTAssertTrue(rail.waitForValue(restingValue))
+    }
+
     func testCategoryTapsAndScrubs() {
         let app = launch("category")
         let rail = app.descendants(matching: .any)["home-rail"]
@@ -539,6 +575,32 @@ final class HomeScrubUITests: XCTestCase {
         // The left gutter swipes back to Category.
         swipe(app, fromX: 30, toX: 260, chartY: 220)
         XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+    }
+
+    func testChangingChartsClearsThePickAndKeepsTheSharedMonth() {
+        let app = launch("category")
+        point(app, x: 146, chartY: 254).tap()
+        expectReadout(app, startsWith: "AI tools")
+
+        app.buttons["Months"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        point(app, x: 204, chartY: 345).tap()
+        expectReadout(app, startsWith: TestDay.full(5))
+        expectMonth(app, 5)
+
+        app.buttons["Category"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Category"].firstMatch.waitForSelected())
+        expectReadout(app, startsWith: "Per month")
+        expectMonth(app, 5)
+
+        app.buttons["Months"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].waitForValue("None selected"))
+        expectReadout(app, startsWith: "Per month")
+        expectMonth(app, 5)
+
+        tapOutside(app)
+        expectMonth(app, TestDay.month)
     }
 
     /// A fast sideways drag at `chartY`.

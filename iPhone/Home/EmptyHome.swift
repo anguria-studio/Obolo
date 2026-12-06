@@ -75,7 +75,7 @@ struct EmptyHome: View {
             Spacer(minLength: 0)
             HomeSettingsButton(action: onSettings)
         }
-        .frame(height: 44)
+        .frame(minHeight: 44)
         .padding(.leading, 4)
         .padding(.trailing, 2)
     }
@@ -307,7 +307,7 @@ private struct SetUpRow: View {
                     .font(PhoneDS.font(.sans, 13))
                     .foregroundStyle(isWarning ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)
             }
-            .lineLimit(1)
+            .phoneLineLimit()
             .minimumScaleFactor(0.8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
@@ -330,6 +330,7 @@ private struct SetUpRow: View {
             }
         }
         .padding(.horizontal, 16)
+        .largerTextPadding()
         .frame(minHeight: 60)
         .overlay(alignment: .top) { PhoneDS.Palette.line.frame(height: 1) }
     }
@@ -343,11 +344,13 @@ private struct OnboardingButtonStyle: ButtonStyle {
         configuration.label
             .font(PhoneDS.font(.sansMedium, 17))
             .foregroundStyle(isPrimary ? PhoneDS.Palette.accentInk : PhoneDS.Palette.ink)
-            .lineLimit(1)
+            .phoneLineLimit()
+            .multilineTextAlignment(.center)
             .minimumScaleFactor(0.8)
             .padding(.horizontal, 8)
+            .largerTextPadding()
             .frame(maxWidth: .infinity)
-            .frame(height: 50)
+            .frame(minHeight: 50)
             .background(Capsule().fill(isPrimary ? PhoneDS.Palette.accent : .clear))
             .overlay(Capsule().strokeBorder(isPrimary ? .clear : PhoneDS.Palette.lineStrong, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.75 : 1)

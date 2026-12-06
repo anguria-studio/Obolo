@@ -109,7 +109,7 @@ struct ImportPage: View {
                     Text(verbatim: name)
                         .font(PhoneDS.font(.sans, 15))
                         .foregroundStyle(PhoneDS.Palette.ink)
-                        .lineLimit(1)
+                        .phoneLineLimit()
                     HStack(spacing: 6) {
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
                             .fill(PhoneDS.category(selection.categoryHue(for: row.categoryName)))
@@ -120,7 +120,7 @@ struct ImportPage: View {
                             .font(PhoneDS.font(.mono, 12))
                             .tracking(0.24)
                             .foregroundStyle(PhoneDS.Palette.inkMuted)
-                            .lineLimit(1)
+                            .phoneLineLimit()
                             .minimumScaleFactor(0.8)
                     }
                 }
@@ -134,6 +134,7 @@ struct ImportPage: View {
                     .fixedSize()
             }
             .padding(.horizontal, 16)
+            .largerTextPadding()
             .frame(minHeight: 56)
             .opacity(!isImportable ? 0.45 : isOn ? 1 : 0.55)
             .contentShape(Rectangle())

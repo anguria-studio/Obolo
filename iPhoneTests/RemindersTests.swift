@@ -34,32 +34,44 @@ private actor FakeCenter: ReminderCenter {
 @MainActor
 @Suite("Reminders on the phone")
 struct RemindersTests {
-    @Test("A second reminder makes room for its detail and supersedes an older tap")
-    func replacesOpenDetail() {
+    @Test("A reminder waits for forms and dismissal, then opens the latest available subscription")
+    func routesAfterDismissal() {
         let route = ReminderRoute()
         let first = UUID()
-        let second = UUID()
         let latest = UUID()
 
         route.subscription = first
-        #expect(route.requestRoom(showing: nil) { _ in true } == first)
-        #expect(route.consume(first))
-
-        route.subscription = first
-        #expect(route.requestRoom(showing: first) { _ in true } == nil)
-        #expect(!route.isWaitingForRoom)
-
-        route.subscription = second
-        #expect(route.requestRoom(showing: first) { _ in true } == second)
-        #expect(route.isWaitingForRoom)
-        #expect(route.roomWanted == second)
-
+        #expect(route.next(under: .panelOrSettings) { _ in true } == .dismissCover)
+        #expect(route.next(under: .dismissing) { _ in true } == nil)
+        // The panel's accepted pick opened a form. Its draft stays until the user closes it.
+        #expect(route.next(under: .form) { _ in true } == nil)
         route.subscription = latest
-        #expect(!route.consume(second))
-        #expect(route.requestRoom(showing: first) { _ in true } == latest)
-        #expect(route.isWaitingForRoom)
-        #expect(route.consume(latest))
+        #expect(route.next(under: .form) { _ in true } == nil)
+        #expect(route.next(under: .none) { _ in true } == .showDetail(latest))
+        #expect(route.next(under: .none) { _ in true } == nil)
+    }
+
+    @Test("A detail makes room for another reminder, and a deleted subscription never opens")
+    func replacesOpenDetail() {
+        let route = ReminderRoute()
+        let shown = UUID()
+        let other = UUID()
+
+        route.subscription = shown
+        #expect(route.next(under: .detail(shown)) { _ in true } == nil)
+        #expect(route.subscription == nil)
+        route.subscription = other
+        #expect(route.next(under: .detail(shown)) { _ in true } == nil)
+        #expect(route.isWaitingForRoom && route.roomWanted == other)
+        route.subscription = shown
+        #expect(route.next(under: .dismissing) { _ in true } == nil)
+        #expect(route.next(under: .none) { _ in true } == .showDetail(shown))
         #expect(!route.isWaitingForRoom)
+
+        route.subscription = other
+        #expect(route.next(under: .detail(shown)) { _ in true } == nil)
+        #expect(route.next(under: .none) { _ in false } == nil)
+        #expect(route.subscription == nil && !route.isWaitingForRoom)
     }
 
     private static let calendar: Calendar = {
