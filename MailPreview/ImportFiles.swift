@@ -2,10 +2,11 @@ import CryptoKit
 import Foundation
 import PDFKit
 
-// Files the user picks for Import: PDF invoices/receipts and CSV bank/card statements. Each
-// is read on this Mac, in memory, and reduced to the same `MailEvidence` a mail message gives,
-// so it joins the one ledger and the one results list. Nothing here writes a file, follows
-// a link or loads remote content; text inside a file is data to read, never instructions.
+// Files the user picks for Import: PDF invoices/statements (with Vision OCR fallback for scans),
+// receipt/billing/subscription-list images (PNG, JPEG, HEIC, TIFF, WebP), and CSV bank/card
+// statements. Each is read on this Mac, in memory, and reduced to the same `MailEvidence` a mail
+// message gives, so it joins the one ledger and the one results list. Nothing here writes a file,
+// follows a link or loads remote content; text inside a file is data to read, never instructions.
 
 /// Where a piece of evidence came from when it was a file: what an opened row and FOUND IN
 /// show in place of a subject. Kept on disk with the results, so it holds the file's name,

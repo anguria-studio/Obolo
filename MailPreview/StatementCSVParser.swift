@@ -46,7 +46,7 @@ enum StatementCSVParser {
     /// Cap parsed transactions so huge multi-year statements remain fast and bounded.
     static let maxTransactions = 50_000
 
-    private static let gmtCalendar: Calendar = {
+    static let gmtCalendar: Calendar = {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = .gmt
         return cal
@@ -717,7 +717,8 @@ enum StatementCSVParser {
         return parseNamedMonthDate(token)
     }
 
-    private static let monthLookup: [String: Int] = [
+    /// Multilingual month lookup shared by CSV, PDF statement, billing-history, and subscription-list parsers.
+    static let monthLookup: [String: Int] = [
         "jan": 1, "january": 1, "gen": 1, "gennaio": 1, "janv": 1, "janvier": 1, "januar": 1, "ene": 1, "enero": 1, "januari": 1, "janeiro": 1,
         "feb": 2, "february": 2, "febbraio": 2, "fev": 2, "fevr": 2, "fevrier": 2, "februar": 2, "febrero": 2, "februari": 2, "fevereiro": 2,
         "mar": 3, "march": 3, "marzo": 3, "mars": 3, "marz": 3, "mrt": 3, "maart": 3, "marco": 3,
@@ -757,7 +758,7 @@ enum StatementCSVParser {
         return year >= 70 ? 1900 + year : 2000 + year
     }
 
-    private static func makeDate(year: Int, month: Int, day: Int) -> Date? {
+    static func makeDate(year: Int, month: Int, day: Int) -> Date? {
         guard (1990...2100).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
         let comps = DateComponents(calendar: gmtCalendar, timeZone: .gmt, year: year, month: month, day: day)
         guard let date = comps.date else { return nil }
@@ -857,6 +858,22 @@ enum StatementCSVParser {
         "EUR", "USD", "GBP", "CHF", "CAD", "AUD", "NZD", "JPY", "SEK", "NOK", "DKK", "PLN",
         "CZK", "HUF", "RON", "BGN", "TRY", "BRL", "MXN", "INR", "SGD", "HKD", "KRW", "ZAR", "ILS", "AED",
     ]
+
+    /// Maps a single currency symbol or ISO 4217 code token (`"€"`, `"US$"`, `"EUR"`, etc.) to its uppercase ISO code.
+    static func mapCurrencySymbolOrCode(_ raw: String) -> String? {
+        let upper = raw.uppercased()
+        switch upper {
+        case "€", "EUR": return "EUR"
+        case "$", "US$", "USD": return "USD"
+        case "£", "GBP": return "GBP"
+        case "¥", "JPY": return "JPY"
+        case "CA$", "CAD": return "CAD"
+        case "A$", "AUD": return "AUD"
+        case "NZ$", "NZD": return "NZD"
+        case "ZŁ", "PLN": return "PLN"
+        default: return knownCurrencies.contains(upper) ? upper : nil
+        }
+    }
 
     static func normalizeCurrency(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

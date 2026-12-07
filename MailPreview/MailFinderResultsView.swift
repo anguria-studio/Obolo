@@ -610,7 +610,7 @@ struct MailFinderResultsView: View {
     // MARK: Already added, not subscriptions
 
     /// A card under its mono label ("Already added · 9"), its first rows, then "Show N more".
-    /// Uses `LazyVStack` at both the card and row levels so expanding large statement lists stays fluid.
+    /// Uses a single non-nested `LazyVStack` for the row list so expanding large statement lists stays fluid.
     /// While searching (`searching`), every match shows under "Already added · 1" and no "Show N more".
     private func labeledCard<Item: Identifiable, Row: View>(_ card: MailFinderPresentation.Card, items: [Item], searching: Bool = false,
                                                             @ViewBuilder row: @escaping (Item) -> Row) -> some View {

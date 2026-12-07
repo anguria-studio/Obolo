@@ -30,11 +30,21 @@ enum SubscriptionListParser {
         let referenceDate: Date
     }
 
-    private static let gmtCalendar: Calendar = {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = .gmt
-        return cal
-    }()
+    private static let isoRenewalDateRegex = try! NSRegularExpression(
+        pattern: #"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)"#
+    )
+    private static let dayFirstRenewalDateRegex = try! NSRegularExpression(
+        pattern: #"(?<![\d.,])(\d{1,2})(?:st|nd|rd|th)?\.?\s+(?:de\s+)?([a-z]{3,10})\.?(?:\s+(?:de\s+)?(\d{4}))?\b"#
+    )
+    private static let monthFirstRenewalDateRegex = try! NSRegularExpression(
+        pattern: #"\b([a-z]{3,10})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b"#
+    )
+    private static let numericRenewalDateRegex = try! NSRegularExpression(
+        pattern: #"(?<![\d./-])(\d{1,2})([./-])(\d{1,2})\2(\d{2,4})(?![\d./-])"#
+    )
+    private static let byBrandTitleRegex = try! NSRegularExpression(
+        pattern: #"(?i)^.+?\s+by\s+([A-Za-z0-9][A-Za-z0-9 .&+-]{1,30})$"#
+    )
 
     // MARK: - Parse Entry Point
 
@@ -79,7 +89,7 @@ enum SubscriptionListParser {
         guard startIdx < endIdx else { return nil }
         let activeRows = Array(normalizedRows[startIdx..<endIdx])
 
-        let refDay = gmtCalendar.startOfDay(for: referenceDate)
+        let refDay = StatementCSVParser.gmtCalendar.startOfDay(for: referenceDate)
 
         // Find all renewal anchor lines inside the active region.
         var anchors: [(localIdx: Int, date: Date, line: String)] = []
@@ -316,21 +326,6 @@ enum SubscriptionListParser {
         "verlengt op", "wordt verlengd op", "renova em", "renovacao em",
     ]
 
-    private static let monthMap: [String: Int] = [
-        "jan": 1, "january": 1, "gen": 1, "gennaio": 1, "janv": 1, "janvier": 1, "januar": 1, "ene": 1, "enero": 1, "januari": 1, "janeiro": 1,
-        "feb": 2, "february": 2, "febbraio": 2, "fev": 2, "fevrier": 2, "februar": 2, "febrero": 2, "februari": 2, "fevereiro": 2,
-        "mar": 3, "march": 3, "marzo": 3, "mars": 3, "marz": 3, "mrt": 3, "maart": 3, "marco": 3,
-        "apr": 4, "april": 4, "aprile": 4, "avr": 4, "avril": 4, "abr": 4, "abril": 4,
-        "may": 5, "mag": 5, "maggio": 5, "mai": 5, "mayo": 5, "mei": 5, "maio": 5,
-        "jun": 6, "june": 6, "giu": 6, "giugno": 6, "juin": 6, "juni": 6, "junio": 6, "junho": 6,
-        "jul": 7, "july": 7, "lug": 7, "luglio": 7, "juil": 7, "juillet": 7, "juli": 7, "julio": 7, "julho": 7,
-        "aug": 8, "august": 8, "ago": 8, "agosto": 8, "aout": 8, "augustus": 8,
-        "sep": 9, "sept": 9, "september": 9, "set": 9, "settembre": 9, "septembre": 9, "septiembre": 9, "setembro": 9,
-        "oct": 10, "october": 10, "ott": 10, "ottobre": 10, "octobre": 10, "okt": 10, "oktober": 10, "octubre": 10, "out": 10, "outubro": 10,
-        "nov": 11, "november": 11, "novembre": 11, "noviembre": 11, "novembro": 11,
-        "dec": 12, "december": 12, "dic": 12, "dicembre": 12, "decembre": 12, "dez": 12, "dezember": 12, "diciembre": 12, "dezembro": 12,
-    ]
-
     private static func parseRenewalAnchorDate(in text: String, referenceDay: Date) -> Date? {
         let f = folded(text)
         var dateTail: String?
@@ -349,15 +344,15 @@ enum SubscriptionListParser {
         guard let tail = dateTail else { return nil }
 
         // 1. ISO: 2027-01-17
-        if let m = firstMatch(#"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)"#, in: tail),
+        if let m = firstMatch(isoRenewalDateRegex, in: tail),
            let y = Int(m[1]), let mo = Int(m[2]), let d = Int(m[3]) {
-            return makeDate(year: y, month: mo, day: d)
+            return StatementCSVParser.makeDate(year: y, month: mo, day: d)
         }
 
         // 2. Day-first named month: "17 january 2027", "€21.99 on 3 jan 2027", "17 december", "17 de enero de 2027"
-        for m in allMatches(#"(?<![\d.,])(\d{1,2})(?:st|nd|rd|th)?\.?\s+(?:de\s+)?([a-z]{3,10})\.?(?:\s+(?:de\s+)?(\d{4}))?\b"#, in: tail) {
-            if let d = Int(m[1]), let mo = monthMap[m[2]] {
-                if !m[3].isEmpty, let y = Int(m[3]), let date = makeDate(year: y, month: mo, day: d) {
+        for m in allMatches(dayFirstRenewalDateRegex, in: tail) {
+            if let d = Int(m[1]), let mo = StatementCSVParser.monthLookup[m[2]] {
+                if !m[3].isEmpty, let y = Int(m[3]), let date = StatementCSVParser.makeDate(year: y, month: mo, day: d) {
                     return date
                 }
                 if let date = inferUpcomingDate(month: mo, day: d, from: referenceDay) {
@@ -367,9 +362,9 @@ enum SubscriptionListParser {
         }
 
         // 3. Month-first named month: "january 17, 2027", "$9.99 on dec 17", "dec 17, 2026"
-        for m in allMatches(#"\b([a-z]{3,10})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b"#, in: tail) {
-            if let mo = monthMap[m[1]], let d = Int(m[2]) {
-                if !m[3].isEmpty, let y = Int(m[3]), let date = makeDate(year: y, month: mo, day: d) {
+        for m in allMatches(monthFirstRenewalDateRegex, in: tail) {
+            if let mo = StatementCSVParser.monthLookup[m[1]], let d = Int(m[2]) {
+                if !m[3].isEmpty, let y = Int(m[3]), let date = StatementCSVParser.makeDate(year: y, month: mo, day: d) {
                     return date
                 }
                 if let date = inferUpcomingDate(month: mo, day: d, from: referenceDay) {
@@ -379,11 +374,11 @@ enum SubscriptionListParser {
         }
 
         // 4. Numeric: "17/01/2027" or "01/17/2027"
-        if let m = firstMatch(#"(?<![\d./-])(\d{1,2})([./-])(\d{1,2})\2(\d{2,4})(?![\d./-])"#, in: tail),
+        if let m = firstMatch(numericRenewalDateRegex, in: tail),
            let a = Int(m[1]), let b = Int(m[3]), let rawY = Int(m[4]) {
             let y = rawY < 100 ? 2000 + rawY : rawY
             let (d, mo) = a > 12 ? (a, b) : (b > 12 ? (b, a) : (a, b))
-            return makeDate(year: y, month: mo, day: d)
+            return StatementCSVParser.makeDate(year: y, month: mo, day: d)
         }
 
         return nil
@@ -392,11 +387,11 @@ enum SubscriptionListParser {
     /// Infers the upcoming calendar year when Apple/Google omits the year (e.g. "Renews 17 December"
     /// read on 7 Dec 2026 → 17 Dec 2026; "Renews 5 January" read on 7 Dec 2026 → 5 Jan 2027).
     private static func inferUpcomingDate(month: Int, day: Int, from referenceDay: Date) -> Date? {
-        let year = gmtCalendar.component(.year, from: referenceDay)
-        if let thisYear = makeDate(year: year, month: month, day: day), thisYear >= referenceDay {
+        let year = StatementCSVParser.gmtCalendar.component(.year, from: referenceDay)
+        if let thisYear = StatementCSVParser.makeDate(year: year, month: month, day: day), thisYear >= referenceDay {
             return thisYear
         }
-        return makeDate(year: year + 1, month: month, day: day)
+        return StatementCSVParser.makeDate(year: year + 1, month: month, day: day)
     }
 
     // MARK: - Money, Cycle & Text Cleanup
@@ -426,7 +421,7 @@ enum SubscriptionListParser {
             rawCurr = ns.substring(with: m.range(at: 4))
         }
         let amount = StatementCSVParser.parseMoney(rawNum).map { abs($0.value) }
-        let currency = mapCurrency(rawCurr)
+        let currency = StatementCSVParser.mapCurrencySymbolOrCode(rawCurr)
         let prefix = ns.substring(to: m.range.location)
         let suffix = ns.substring(from: m.range.location + m.range.length)
         let remainder = stripChevrons((prefix + " " + suffix).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression))
@@ -453,7 +448,7 @@ enum SubscriptionListParser {
     /// Cleans App Store marketing titles such as "AI Calorie Tracker by Yazio" when the subtitle/plan
     /// ("YAZIO PRO") confirms the brand after "by".
     private static func refineMerchantName(title: String, product: String?) -> String {
-        if let m = firstMatch(#"(?i)^.+?\s+by\s+([A-Za-z0-9][A-Za-z0-9 .&+-]{1,30})$"#, in: title) {
+        if let m = firstMatch(byBrandTitleRegex, in: title) {
             let brand = m[1].trimmingCharacters(in: .whitespacesAndNewlines)
             if let product,
                folded(product).hasPrefix(folded(brand)) {
@@ -481,38 +476,16 @@ enum SubscriptionListParser {
         text.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n>›→•·|"))
     }
 
-    private static func mapCurrency(_ raw: String) -> String? {
-        switch raw.uppercased() {
-        case "€", "EUR": "EUR"
-        case "$", "US$", "USD": "USD"
-        case "£", "GBP": "GBP"
-        case "¥", "JPY": "JPY"
-        case "CA$", "CAD": "CAD"
-        case "A$", "AUD": "AUD"
-        case "CHF", "SEK", "NOK", "DKK", "PLN": raw.uppercased()
-        default: nil
-        }
-    }
-
     private static func folded(_ text: String) -> String {
         text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func makeDate(year: Int, month: Int, day: Int) -> Date? {
-        guard (2000...2100).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
-        guard let d = DateComponents(calendar: gmtCalendar, timeZone: .gmt, year: year, month: month, day: day).date else { return nil }
-        let check = gmtCalendar.dateComponents([.year, .month, .day], from: d)
-        guard check.year == year && check.month == month && check.day == day else { return nil }
-        return d
+    private static func firstMatch(_ regex: NSRegularExpression, in text: String) -> [String]? {
+        allMatches(regex, in: text).first
     }
 
-    private static func firstMatch(_ pattern: String, in text: String) -> [String]? {
-        allMatches(pattern, in: text).first
-    }
-
-    private static func allMatches(_ pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+    private static func allMatches(_ regex: NSRegularExpression, in text: String) -> [[String]] {
         let ns = text as NSString
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { match in
             (0..<match.numberOfRanges).map { idx in

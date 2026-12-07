@@ -527,7 +527,7 @@ enum StatementPDFParser {
 
     // MARK: - Row Parsing
 
-    private enum SignMarker: Equatable {
+    enum SignMarker: Equatable {
         case negative
         case positive
         case debitMarker
@@ -546,7 +546,7 @@ enum StatementPDFParser {
         let explicitSign: SignMarker?
     }
 
-    private struct MoneyHit {
+    struct MoneyHit {
         let range: NSRange
         let midX: Double
         let minX: Double
@@ -768,7 +768,7 @@ enum StatementPDFParser {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func isNonTransactionDescription(_ text: String) -> Bool {
+    static func isNonTransactionDescription(_ text: String) -> Bool {
         let lower = text.lowercased()
         let blocked = [
             "opening balance", "closing balance", "balance brought forward", "balance carried forward",
@@ -794,23 +794,30 @@ enum StatementPDFParser {
 
     // MARK: - Section Currency & Period Context
 
-    private struct PeriodCurrencyContext {
+    struct PeriodCurrencyContext {
         let currency: String?
         let period: (start: Date, end: Date)?
     }
 
+    private static let sectionCurrencyParenRegex = try! NSRegularExpression(
+        pattern: #"\((EUR|USD|GBP|CHF|CAD|AUD|JPY|SEK|NOK|DKK|PLN|CZK|HUF|RON|SGD|HKD|NZD)\)"#
+    )
+    private static let sectionCurrencyLabelRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:currency|valuta|divisa|devise|w[äa]hrung)\s*[:–-]?\s*(EUR|USD|GBP|CHF|CAD|AUD|JPY|SEK|NOK|DKK|PLN)\b"#
+    )
+
     private static func detectSectionCurrency(in text: String) -> String? {
         // e.g. "Personal Account (EUR)", "Account (USD)", "Currency: GBP", "Valuta: EUR".
-        if let m = firstMatch(#"\((EUR|USD|GBP|CHF|CAD|AUD|JPY|SEK|NOK|DKK|PLN|CZK|HUF|RON|SGD|HKD|NZD)\)"#, in: text) {
+        if let m = firstMatch(sectionCurrencyParenRegex, in: text) {
             return m[1].uppercased()
         }
-        if let m = firstMatch(#"(?i)\b(?:currency|valuta|divisa|devise|w[äa]hrung)\s*[:–-]?\s*(EUR|USD|GBP|CHF|CAD|AUD|JPY|SEK|NOK|DKK|PLN)\b"#, in: text) {
+        if let m = firstMatch(sectionCurrencyLabelRegex, in: text) {
             return m[1].uppercased()
         }
         return nil
     }
 
-    private static func detectPeriodAndCurrency(in rows: [PositionedRow]) -> PeriodCurrencyContext {
+    static func detectPeriodAndCurrency(in rows: [PositionedRow]) -> PeriodCurrencyContext {
         var currency: String?
         var period: (start: Date, end: Date)?
 
@@ -876,7 +883,7 @@ enum StatementPDFParser {
         return try! NSRegularExpression(pattern: "\(p1)|\(p2)|\(p3)")
     }()
 
-    private static func extractMoneyTokens(in row: PositionedRow, startingAt offset: Int = 0) -> [MoneyHit] {
+    static func extractMoneyTokens(in row: PositionedRow, startingAt offset: Int = 0) -> [MoneyHit] {
         let ns = row.text as NSString
         guard offset < ns.length else { return [] }
         let searchRange = NSRange(location: offset, length: ns.length - offset)
@@ -927,7 +934,7 @@ enum StatementPDFParser {
 
             guard let parsed = StatementCSVParser.parseMoney(rawNum) else { continue }
             let amount = abs(parsed.value)
-            let currency = rawCurr.flatMap(mapCurrency)
+            let currency = rawCurr.flatMap(StatementCSVParser.mapCurrencySymbolOrCode)
 
             let sign: SignMarker?
             if crdr.caseInsensitiveCompare("CR") == .orderedSame {
@@ -956,7 +963,7 @@ enum StatementPDFParser {
         return hits
     }
 
-    private static func xPosition(for range: NSRange, in row: PositionedRow) -> (minX: Double, midX: Double) {
+    static func xPosition(for range: NSRange, in row: PositionedRow) -> (minX: Double, midX: Double) {
         let overlapping = row.tokens.filter { tok in
             NSIntersectionRange(tok.range, range).length > 0
         }
@@ -966,49 +973,31 @@ enum StatementPDFParser {
         return (row.minX, (row.minX + row.maxX) / 2.0)
     }
 
-    private static func mapCurrency(_ raw: String) -> String? {
-        switch raw.uppercased() {
-        case "€", "EUR": "EUR"
-        case "$", "US$", "USD": "USD"
-        case "£", "GBP": "GBP"
-        case "¥", "JPY": "JPY"
-        case "CA$", "CAD": "CAD"
-        case "A$", "AUD": "AUD"
-        case "CHF", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "RON", "SGD", "HKD", "NZD": raw.uppercased()
-        default: nil
-        }
-    }
-
     // MARK: - Date Extraction & Disambiguation
 
-    private enum DateOrder { case dmy, mdy }
+    enum DateOrder { case dmy, mdy }
 
-    private static let gmtCalendar: Calendar = {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = .gmt
-        return cal
-    }()
-
-    private static let monthMap: [String: Int] = [
-        "jan": 1, "january": 1, "gen": 1, "gennaio": 1, "janv": 1, "janvier": 1, "januar": 1, "ene": 1, "enero": 1,
-        "feb": 2, "february": 2, "febbraio": 2, "fev": 2, "fevrier": 2, "februar": 2, "febrero": 2,
-        "mar": 3, "march": 3, "marzo": 3, "mars": 3, "marz": 3, "mrt": 3,
-        "apr": 4, "april": 4, "aprile": 4, "avr": 4, "avril": 4, "abr": 4, "abril": 4,
-        "may": 5, "mag": 5, "maggio": 5, "mai": 5, "mayo": 5, "mei": 5,
-        "jun": 6, "june": 6, "giu": 6, "giugno": 6, "juin": 6, "juni": 6, "junio": 6,
-        "jul": 7, "july": 7, "lug": 7, "luglio": 7, "juil": 7, "juillet": 7, "juli": 7, "julio": 7,
-        "aug": 8, "august": 8, "ago": 8, "agosto": 8, "aout": 8,
-        "sep": 9, "sept": 9, "september": 9, "set": 9, "settembre": 9, "septembre": 9, "septiembre": 9,
-        "oct": 10, "october": 10, "ott": 10, "ottobre": 10, "octobre": 10, "okt": 10, "oktober": 10, "octubre": 10, "out": 10,
-        "nov": 11, "november": 11, "novembre": 11, "noviembre": 11,
-        "dec": 12, "december": 12, "dic": 12, "dicembre": 12, "decembre": 12, "dez": 12, "dezember": 12, "diciembre": 12,
-    ]
+    private static let leadingNumericDateProofRegex = try! NSRegularExpression(
+        pattern: #"^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?\b"#
+    )
+    private static let isoLeadingDateRegex = try! NSRegularExpression(
+        pattern: #"^(\d{4})-(\d{2})-(\d{2})(?:\s+\d{2}:\d{2}(?::\d{2})?)?\b"#
+    )
+    private static let monthFirstLeadingDateRegex = try! NSRegularExpression(
+        pattern: #"^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b"#
+    )
+    private static let dayFirstLeadingDateRegex = try! NSRegularExpression(
+        pattern: #"^(\d{1,2})(?:st|nd|rd|th)?\.?\s+([a-z]{3,9})\.?(?:\s+(\d{2,4}))?\b"#
+    )
+    private static let numericLeadingDateRegex = try! NSRegularExpression(
+        pattern: #"^(\d{1,2})([./-])(\d{1,2})(?:\2(\d{2,4}))?\b"#
+    )
 
     private static func inferNumericDateOrder(in rows: [PositionedRow], currency: String?) -> DateOrder {
         var dmyProof = 0
         var mdyProof = 0
         for row in rows {
-            if let m = firstMatch(#"^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?\b"#, in: row.text),
+            if let m = firstMatch(leadingNumericDateProofRegex, in: row.text),
                let a = Int(m[1]), let b = Int(m[2]) {
                 if a > 12 && b <= 12 { dmyProof += 1 }
                 if b > 12 && a <= 12 { mdyProof += 1 }
@@ -1027,37 +1016,37 @@ enum StatementPDFParser {
         let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
 
         // 1. ISO: "2026-08-03"
-        if let m = firstMatch(#"^(\d{4})-(\d{2})-(\d{2})(?:\s+\d{2}:\d{2}(?::\d{2})?)?\b"#, in: text),
+        if let m = firstMatch(isoLeadingDateRegex, in: text),
            let y = Int(m[1]), let mo = Int(m[2]), let d = Int(m[3]),
-           let date = makeDate(year: y, month: mo, day: d) {
+           let date = StatementCSVParser.makeDate(year: y, month: mo, day: d) {
             return (date, (m[0] as NSString).length)
         }
 
         // 2. Month-first text: "Dec 31, 2024" or "Dec 31 2024" or "Dec 31"
-        if let m = firstMatch(#"^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b"#, in: folded),
-           let mo = monthMap[m[1]], let d = Int(m[2]) {
+        if let m = firstMatch(monthFirstLeadingDateRegex, in: folded),
+           let mo = StatementCSVParser.monthLookup[m[1]], let d = Int(m[2]) {
             let y = Int(m[3]) ?? inferYear(month: mo, day: d, period: period)
-            if let y, let date = makeDate(year: y, month: mo, day: d) {
+            if let y, let date = StatementCSVParser.makeDate(year: y, month: mo, day: d) {
                 return (date, (m[0] as NSString).length)
             }
         }
 
         // 3. Day-first text: "31 Dec 2024" or "31. Dez. 2024" or "31 dic"
-        if let m = firstMatch(#"^(\d{1,2})(?:st|nd|rd|th)?\.?\s+([a-z]{3,9})\.?(?:\s+(\d{2,4}))?\b"#, in: folded),
-           let d = Int(m[1]), let mo = monthMap[m[2]] {
+        if let m = firstMatch(dayFirstLeadingDateRegex, in: folded),
+           let d = Int(m[1]), let mo = StatementCSVParser.monthLookup[m[2]] {
             let y: Int?
             if !m[3].isEmpty, let rawY = Int(m[3]) {
                 y = rawY < 100 ? 2000 + rawY : rawY
             } else {
                 y = inferYear(month: mo, day: d, period: period)
             }
-            if let y, let date = makeDate(year: y, month: mo, day: d) {
+            if let y, let date = StatementCSVParser.makeDate(year: y, month: mo, day: d) {
                 return (date, (m[0] as NSString).length)
             }
         }
 
         // 4. Numeric: "03/08/2026", "03.08.26", "03/08" (slashes only when yearless so decimals never match).
-        if let m = firstMatch(#"^(\d{1,2})([./-])(\d{1,2})(?:\2(\d{2,4}))?\b"#, in: text),
+        if let m = firstMatch(numericLeadingDateRegex, in: text),
            let a = Int(m[1]), let b = Int(m[3]) {
             let sep = m[2]
             let rawYear = m[4]
@@ -1069,7 +1058,7 @@ enum StatementPDFParser {
             } else {
                 y = inferYear(month: mo, day: d, period: period)
             }
-            if let y, let date = makeDate(year: y, month: mo, day: d) {
+            if let y, let date = StatementCSVParser.makeDate(year: y, month: mo, day: d) {
                 return (date, (m[0] as NSString).length)
             }
         }
@@ -1079,11 +1068,12 @@ enum StatementPDFParser {
 
     private static func inferYear(month: Int, day: Int, period: (start: Date, end: Date)?) -> Int? {
         guard let period else { return nil }
-        let startYear = gmtCalendar.component(.year, from: period.start)
-        let endYear = gmtCalendar.component(.year, from: period.end)
+        let cal = StatementCSVParser.gmtCalendar
+        let startYear = cal.component(.year, from: period.start)
+        let endYear = cal.component(.year, from: period.end)
         if startYear == endYear { return endYear }
         for year in stride(from: endYear, through: startYear, by: -1) {
-            if let candidate = makeDate(year: year, month: month, day: day),
+            if let candidate = StatementCSVParser.makeDate(year: year, month: month, day: day),
                candidate >= period.start && candidate <= period.end {
                 return year
             }
@@ -1091,454 +1081,12 @@ enum StatementPDFParser {
         return endYear
     }
 
-    private static func makeDate(year: Int, month: Int, day: Int) -> Date? {
-        guard (2000...2100).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
-        guard let d = DateComponents(calendar: gmtCalendar, timeZone: .gmt, year: year, month: month, day: day).date else { return nil }
-        let check = gmtCalendar.dateComponents([.year, .month, .day], from: d)
-        guard check.year == year && check.month == month && check.day == day else { return nil }
-        return d
-    }
-
-    private static func firstMatch(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    private static func firstMatch(_ regex: NSRegularExpression, in text: String) -> [String]? {
         let ns = text as NSString
         guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
         return (0..<match.numberOfRanges).map { idx in
             let range = match.range(at: idx)
             return range.location == NSNotFound ? "" : ns.substring(with: range)
         }
-    }
-
-    // MARK: - SaaS / Account Billing History Table Fallback
-
-    private enum BillingStatus { case paid, refunded, skipped }
-
-    private struct BillingHistoryCandidate {
-        let row: PositionedRow
-        let date: Date
-        let dateRange: NSRange
-        let dateMinX: Double
-        let dateMaxX: Double
-        let money: MoneyHit
-        let status: BillingStatus?
-        let statusRange: NSRange?
-        let statusMaxX: Double?
-    }
-
-    private static let paidStatusWords: Set<String> = [
-        "paid", "pagato", "pagata", "paye", "bezahlt", "pagado", "betaald",
-        "completed", "succeeded", "charged", "billed", "settled",
-    ]
-    private static let refundedStatusWords: Set<String> = [
-        "refunded", "rimborsato", "rembourse", "erstattet", "reembolsado",
-    ]
-    private static let skippedStatusWords: Set<String> = [
-        "failed", "unpaid", "void", "canceled", "cancelled", "pending", "open", "declined", "expired",
-    ]
-
-    /// Parses SaaS / merchant account billing history tables (e.g. ChatGPT, Claude, Stripe Portal,
-    /// GitHub, Netflix, Apple billing screens) where rows carry a date anywhere on the line, a
-    /// positive billed amount, and explicit payment-status pills (`Paid`, `Refunded`, `Failed`) or
-    /// a clear billing-history header. Strips browser sidebars and right-hand action buttons via
-    /// token X-coordinate gaps.
-    private static func parseBillingHistory(
-        rows: [PositionedRow],
-        fallbackCurrency: String?
-    ) -> StatementCSVParser.ParsedStatement? {
-        guard rows.count >= 2 else { return nil }
-
-        let periodContext = detectPeriodAndCurrency(in: rows)
-        let activeCurrency = periodContext.currency ?? fallbackCurrency?.uppercased()
-        let dateOrder = inferEmbeddedNumericDateOrder(in: rows, currency: activeCurrency)
-        let portalDomain = detectPortalDomain(in: rows)
-        let hasHeader = rows.prefix(25).contains { row in
-            row.text.range(
-                of: #"(?i)\b(?:transaction history|billing history|invoice history|payment history|order history|past transactions|past invoices|storico pagamenti|storico fatture|historique de facturation|rechnungsverlauf)\b"#,
-                options: .regularExpression
-            ) != nil
-        }
-
-        var candidates: [BillingHistoryCandidate] = []
-        candidates.reserveCapacity(rows.count)
-
-        for row in rows {
-            guard let dateHit = findEmbeddedDate(in: row, dateOrder: dateOrder, period: periodContext.period) else {
-                continue
-            }
-            let moneyHits = extractMoneyTokens(in: row).filter { hit in
-                NSIntersectionRange(hit.range, dateHit.range).length == 0
-            }
-            // Prefer an amount with an explicit currency symbol/code ("$122.00", "€24.40").
-            guard let money = moneyHits.first(where: { $0.currency != nil }) ?? moneyHits.first else {
-                continue
-            }
-            let statusHit = findStatusToken(in: row, excluding: [dateHit.range, money.range])
-            candidates.append(BillingHistoryCandidate(
-                row: row,
-                date: dateHit.date,
-                dateRange: dateHit.range,
-                dateMinX: dateHit.minX,
-                dateMaxX: dateHit.maxX,
-                money: money,
-                status: statusHit?.status,
-                statusRange: statusHit?.range,
-                statusMaxX: statusHit?.maxX
-            ))
-        }
-
-        // Fail-closed: require at least 2 rows with an explicit payment-status pill (Paid/Refunded/Failed),
-        // OR at least 3 rows with explicit-currency amounts under a clear billing-history heading.
-        let statusRows = candidates.filter { $0.status != nil }
-        let allCurrencyMarked = !candidates.isEmpty && candidates.allSatisfy { $0.money.currency != nil }
-        guard statusRows.count >= 2 || (hasHeader && candidates.count >= 3 && allCurrencyMarked) else {
-            return nil
-        }
-
-        // If we have >= 2 rows with explicit status, keep only rows with a status (or currency-marked
-        // rows aligned with the same date/money columns so stray browser tabs never sneak in).
-        let validRows: [BillingHistoryCandidate]
-        let medianDateX: Double
-        if statusRows.count >= 2 {
-            let dateXs = statusRows.map(\.dateMinX).sorted()
-            medianDateX = dateXs[dateXs.count / 2]
-            validRows = candidates.filter { $0.status != nil || abs($0.dateMinX - medianDateX) <= 35 }
-        } else {
-            let dateXs = candidates.map(\.dateMinX).sorted()
-            medianDateX = dateXs[dateXs.count / 2]
-            validRows = candidates
-        }
-
-        // Determine whether this table actually has a Description/Plan column to the left of Date,
-        // or whether Date is Column 1 (e.g. Claude's "Date | Total | Status | Actions") where any
-        // tokens left of Date belong to a browser/settings sidebar.
-        let useLeftColumn = billingHistoryHasLeftDescriptionColumn(
-            rows: rows,
-            validRows: validRows,
-            medianDateX: medianDateX
-        )
-
-        var transactions: [StatementCSVParser.Transaction] = []
-        transactions.reserveCapacity(validRows.count)
-        var skippedRows = 0
-        var rowCounter = 1
-        var seenCurrency: String?
-
-        for candidate in validRows {
-            if candidate.status == .skipped {
-                skippedRows += 1
-                continue
-            }
-            guard candidate.money.amount > 0 else {
-                skippedRows += 1
-                continue
-            }
-            let desc = extractBillingHistoryDescription(
-                for: candidate,
-                allowLeftColumn: useLeftColumn,
-                fallbackDomain: portalDomain
-            )
-            guard !desc.isEmpty, !isNonTransactionDescription(desc) else {
-                skippedRows += 1
-                continue
-            }
-
-            let direction: StatementCSVParser.Direction = candidate.status == .refunded ? .credit : .debit
-            let currency = candidate.money.currency ?? activeCurrency
-            if seenCurrency == nil { seenCurrency = currency }
-
-            transactions.append(StatementCSVParser.Transaction(
-                rowNumber: rowCounter,
-                date: candidate.date,
-                rawDescription: desc,
-                rawDetails: nil,
-                amount: candidate.money.amount,
-                currency: currency,
-                direction: direction,
-                typeLabel: candidate.status == .refunded ? "Refund" : "Paid",
-                reference: nil,
-                pageNumber: candidate.row.page
-            ))
-            rowCounter += 1
-        }
-
-        guard !transactions.isEmpty else { return nil }
-        return StatementCSVParser.ParsedStatement(
-            transactions: transactions,
-            inferredCurrency: seenCurrency ?? activeCurrency,
-            skippedRows: skippedRows
-        )
-    }
-
-    /// Returns true only when the billing table genuinely has a description/plan column to the left
-    /// of the Date column (e.g. "ChatGPT Pro 100 | 11/25/2026 | Paid | $122.00"), and false when
-    /// Date is Column 1 (e.g. "Date | Total | Status | Actions") or left-side tokens are sparse/unaligned
-    /// sidebar navigation items.
-    private static func billingHistoryHasLeftDescriptionColumn(
-        rows: [PositionedRow],
-        validRows: [BillingHistoryCandidate],
-        medianDateX: Double
-    ) -> Bool {
-        guard !validRows.isEmpty else { return false }
-
-        // 1. Check for an explicit table header row above the first billing row whose Date column
-        // aligns with `medianDateX`. If that header has Total/Amount/Status/Actions to the right of
-        // Date and NO Description/Plan/Item/Product/Service/Merchant header to its left, Date is
-        // Column 1 and everything left of Date is sidebar chrome.
-        let topRowY = validRows.map(\.row.y).max() ?? 0
-        let descHeaderWords: Set<String> = [
-            "description", "plan", "item", "product", "service", "merchant", "subscription",
-            "descrizione", "servizio", "prodotto", "details", "name", "memo",
-        ]
-        let rightHeaderWords: Set<String> = [
-            "total", "amount", "price", "status", "actions", "action", "invoice", "receipt",
-            "importo", "totale", "stato", "azioni", "betrag", "montant",
-        ]
-        for row in rows where row.y > topRowY && row.y - topRowY <= 45 {
-            let dateHeader = row.tokens.first { tok in
-                let w = tok.text.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-                return (w == "date" || w == "data" || w == "datum" || w == "fecha")
-                    && abs(tok.minX - medianDateX) <= 30
-            }
-            guard let dateHeader else { continue }
-            let hasRightHeader = row.tokens.contains { tok in
-                guard tok.minX > dateHeader.maxX else { return false }
-                let w = tok.text.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-                return rightHeaderWords.contains(w)
-            }
-            if hasRightHeader {
-                let hasLeftDescHeader = row.tokens.contains { tok in
-                    guard tok.maxX < dateHeader.minX - 5 else { return false }
-                    let w = tok.text.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-                    return descHeaderWords.contains(w)
-                }
-                return hasLeftDescHeader
-            }
-        }
-
-        // 2. Without an explicit header, require left-side clusters to be present on >= 75% of rows
-        // AND aligned to a single consistent column X (within ±20pt of their median minX).
-        var clusterMinXs: [Double] = []
-        clusterMinXs.reserveCapacity(validRows.count)
-        for candidate in validRows {
-            if let cluster = extractLeftTokenCluster(for: candidate) {
-                clusterMinXs.append(cluster.minX)
-            }
-        }
-        guard Double(clusterMinXs.count) / Double(validRows.count) >= 0.75 else {
-            return false
-        }
-        let sortedXs = clusterMinXs.sorted()
-        let medianLeftX = sortedXs[sortedXs.count / 2]
-        let alignedCount = clusterMinXs.filter { abs($0 - medianLeftX) <= 20 }.count
-        return Double(alignedCount) / Double(clusterMinXs.count) >= 0.75
-    }
-
-    private static func extractLeftTokenCluster(for candidate: BillingHistoryCandidate) -> (minX: Double, text: String)? {
-        let excluded = [candidate.dateRange, candidate.money.range, candidate.statusRange].compactMap { $0 }
-        let leftLimit = min(candidate.dateMinX, candidate.money.minX)
-        let leftTokens = candidate.row.tokens.filter { token in
-            token.maxX <= leftLimit - 2 && !excluded.contains(where: { NSIntersectionRange($0, token.range).length > 0 })
-        }.sorted { $0.minX < $1.minX }
-        guard !leftTokens.isEmpty else { return nil }
-
-        var kept: [PositionedToken] = [leftTokens[leftTokens.count - 1]]
-        for idx in stride(from: leftTokens.count - 2, through: 0, by: -1) {
-            let gap = kept[0].minX - leftTokens[idx].maxX
-            if gap > 35.0 { break }
-            kept.insert(leftTokens[idx], at: 0)
-        }
-        let text = stripActionChrome(kept.map(\.text).joined(separator: " "))
-        guard !text.isEmpty else { return nil }
-        return (kept[0].minX, text)
-    }
-
-    private static func inferEmbeddedNumericDateOrder(in rows: [PositionedRow], currency: String?) -> DateOrder {
-        var dmyProof = 0
-        var mdyProof = 0
-        guard let regex = try? NSRegularExpression(pattern: #"(?<![\d./-])(\d{1,2})([./-])(\d{1,2})\2(\d{2,4})(?![\d./-])"#) else {
-            return currency == "USD" ? .mdy : .dmy
-        }
-        for row in rows {
-            let ns = row.text as NSString
-            for m in regex.matches(in: row.text, range: NSRange(location: 0, length: ns.length)) {
-                if let a = Int(ns.substring(with: m.range(at: 1))),
-                   let b = Int(ns.substring(with: m.range(at: 3))) {
-                    if a > 12 && b <= 12 { dmyProof += 1 }
-                    if b > 12 && a <= 12 { mdyProof += 1 }
-                }
-            }
-        }
-        if dmyProof > mdyProof { return .dmy }
-        if mdyProof > dmyProof { return .mdy }
-        return currency == "USD" ? .mdy : .dmy
-    }
-
-    private static func findEmbeddedDate(
-        in row: PositionedRow,
-        dateOrder: DateOrder,
-        period: (start: Date, end: Date)?
-    ) -> (date: Date, range: NSRange, minX: Double, maxX: Double)? {
-        let text = row.text
-        let ns = text as NSString
-        let fullRange = NSRange(location: 0, length: ns.length)
-
-        func bounds(for range: NSRange) -> (Double, Double) {
-            let overlapping = row.tokens.filter { NSIntersectionRange($0.range, range).length > 0 }
-            if let minX = overlapping.map(\.minX).min(), let maxX = overlapping.map(\.maxX).max() {
-                return (minX, maxX)
-            }
-            let (minX, midX) = xPosition(for: range, in: row)
-            return (minX, midX)
-        }
-
-        // 1. ISO: 2026-11-25
-        if let regex = try? NSRegularExpression(pattern: #"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)"#),
-           let m = regex.firstMatch(in: text, range: fullRange),
-           let y = Int(ns.substring(with: m.range(at: 1))),
-           let mo = Int(ns.substring(with: m.range(at: 2))),
-           let d = Int(ns.substring(with: m.range(at: 3))),
-           let date = makeDate(year: y, month: mo, day: d) {
-            let (minX, maxX) = bounds(for: m.range)
-            return (date, m.range, minX, maxX)
-        }
-
-        // 2. Numeric with year: 11/25/2026, 25/11/2026, 25.11.2026
-        if let regex = try? NSRegularExpression(pattern: #"(?<![\d./-])(\d{1,2})([./-])(\d{1,2})\2(\d{2,4})(?![\d./-])"#),
-           let m = regex.firstMatch(in: text, range: fullRange),
-           let a = Int(ns.substring(with: m.range(at: 1))),
-           let b = Int(ns.substring(with: m.range(at: 3))),
-           let rawY = Int(ns.substring(with: m.range(at: 4))) {
-            let (d, mo): (Int, Int) = dateOrder == .mdy ? (b, a) : (a, b)
-            let y = rawY < 100 ? 2000 + rawY : rawY
-            if let date = makeDate(year: y, month: mo, day: d) {
-                let (minX, maxX) = bounds(for: m.range)
-                return (date, m.range, minX, maxX)
-            }
-        }
-
-        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-        let foldedNS = folded as NSString
-        let foldedRange = NSRange(location: 0, length: foldedNS.length)
-
-        // 3. Month-first text: "Nov 25, 2026"
-        if let regex = try? NSRegularExpression(pattern: #"\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))\b"#),
-           let m = regex.firstMatch(in: folded, range: foldedRange),
-           let mo = monthMap[foldedNS.substring(with: m.range(at: 1))],
-           let d = Int(foldedNS.substring(with: m.range(at: 2))),
-           let y = Int(foldedNS.substring(with: m.range(at: 3))),
-           let date = makeDate(year: y, month: mo, day: d) {
-            let (minX, maxX) = bounds(for: m.range)
-            return (date, m.range, minX, maxX)
-        }
-
-        // 4. Day-first text: "25 Nov 2026"
-        if let regex = try? NSRegularExpression(pattern: #"\b(\d{1,2})(?:st|nd|rd|th)?\.?\s+([a-z]{3,9})\.?\s+(\d{4})\b"#),
-           let m = regex.firstMatch(in: folded, range: foldedRange),
-           let d = Int(foldedNS.substring(with: m.range(at: 1))),
-           let mo = monthMap[foldedNS.substring(with: m.range(at: 2))],
-           let y = Int(foldedNS.substring(with: m.range(at: 3))),
-           let date = makeDate(year: y, month: mo, day: d) {
-            let (minX, maxX) = bounds(for: m.range)
-            return (date, m.range, minX, maxX)
-        }
-
-        return nil
-    }
-
-    private static func findStatusToken(
-        in row: PositionedRow,
-        excluding ranges: [NSRange]
-    ) -> (status: BillingStatus, range: NSRange, maxX: Double)? {
-        for token in row.tokens {
-            if ranges.contains(where: { NSIntersectionRange($0, token.range).length > 0 }) { continue }
-            let word = token.text
-                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-                .trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-            if paidStatusWords.contains(word) { return (.paid, token.range, token.maxX) }
-            if refundedStatusWords.contains(word) { return (.refunded, token.range, token.maxX) }
-            if skippedStatusWords.contains(word) { return (.skipped, token.range, token.maxX) }
-        }
-        return nil
-    }
-
-    private static func extractBillingHistoryDescription(
-        for candidate: BillingHistoryCandidate,
-        allowLeftColumn: Bool,
-        fallbackDomain: String?
-    ) -> String {
-        let excluded = [candidate.dateRange, candidate.money.range, candidate.statusRange].compactMap { $0 }
-
-        // 1. Prefer tokens to the left of the date/money columns only when the table actually has a
-        // left description column (not a browser/settings sidebar beside a Date-first table).
-        if allowLeftColumn, let cluster = extractLeftTokenCluster(for: candidate) {
-            return cluster.text
-        }
-
-        // 2. Otherwise check tokens to the right of the date/money/status columns (e.g. Stripe Portal:
-        // "Nov 25, 2026 | $20.00 | Paid | Cursor Pro"), excluding action button chrome ("Expense this", "Download PDF").
-        let rightStart = max(candidate.dateMaxX, candidate.money.minX, candidate.statusMaxX ?? 0)
-        let rightTokens = candidate.row.tokens.filter { token in
-            token.minX >= rightStart + 2 && !excluded.contains(where: { NSIntersectionRange($0, token.range).length > 0 })
-        }.sorted { $0.minX < $1.minX }
-
-        if !rightTokens.isEmpty {
-            var kept: [PositionedToken] = [rightTokens[0]]
-            for idx in 1..<rightTokens.count {
-                let gap = rightTokens[idx].minX - kept[kept.count - 1].maxX
-                if gap > 45.0 { break }
-                kept.append(rightTokens[idx])
-            }
-            let joined = stripActionChrome(kept.map(\.text).joined(separator: " "))
-            if !joined.isEmpty { return joined }
-        }
-
-        // 3. Fallback to the browser URL-bar domain when rows carry no plan/merchant label.
-        if let fallbackDomain {
-            return fallbackDomain
-        }
-        return ""
-    }
-
-    private static func stripActionChrome(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " >›→•·|"))
-        let lower = trimmed.lowercased()
-        let exactChrome: Set<String> = [
-            "expense this", "view", "view invoice", "view receipt", "download", "download pdf",
-            "download invoice", "download receipt", "receipt", "invoice", "pdf", "details",
-            "manage", "open", "get receipt", "print",
-        ]
-        if exactChrome.contains(lower) { return "" }
-        // Also strip OCR-glitched action labels ("Download PDFI", "View invoice >", "Download receipt").
-        let chromePrefixes = [
-            "download pdf", "download invoice", "download receipt", "view invoice",
-            "view receipt", "expense this", "get receipt", "print invoice",
-        ]
-        if chromePrefixes.contains(where: { lower.hasPrefix($0) }) { return "" }
-        return trimmed
-    }
-
-    private static func detectPortalDomain(in rows: [PositionedRow]) -> String? {
-        // Match browser URL bar lines containing a billing/settings path OR fragment
-        // (e.g. "chatgpt.com/settings/billing?...", "claude.ai/new#settings/billing").
-        let billingURLPattern = #"(?i)\b([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.(?:com|ai|io|app|co|org|net|dev|so|tv|de|fr|it|es|nl|uk|eu))(?:/[^\s]*)?(?:settings|billing|account|invoices|payments|subscriptions|plans?|orders)\b"#
-        if let regex = try? NSRegularExpression(pattern: billingURLPattern) {
-            for row in rows.prefix(12) {
-                let ns = row.text as NSString
-                if let m = regex.firstMatch(in: row.text, range: NSRange(location: 0, length: ns.length)) {
-                    return ns.substring(with: m.range(at: 1)).lowercased()
-                }
-            }
-        }
-        // Secondary fallback: any explicit domain/path in the top browser address bar (first 4 rows).
-        let genericURLPattern = #"(?i)\b([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.(?:com|ai|io|app|co|org|net|dev|so|tv|de|fr|it|es|nl|uk|eu))/[^\s]+"#
-        if let regex = try? NSRegularExpression(pattern: genericURLPattern) {
-            for row in rows.prefix(4) {
-                let ns = row.text as NSString
-                if let m = regex.firstMatch(in: row.text, range: NSRange(location: 0, length: ns.length)) {
-                    return ns.substring(with: m.range(at: 1)).lowercased()
-                }
-            }
-        }
-        return nil
     }
 }

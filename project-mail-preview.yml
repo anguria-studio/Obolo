@@ -87,6 +87,7 @@ targets:
       - MailPreview/DocumentOCR.swift
       - MailPreview/StatementCSVParser.swift
       - MailPreview/StatementPDFParser.swift
+      - MailPreview/StatementPDFBillingHistory.swift
       - MailPreview/SubscriptionListParser.swift
       - MailPreview/ImportDrop.swift
       - MailPreview/StatementMerchantNormalizer.swift
