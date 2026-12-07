@@ -1,4 +1,5 @@
 import OboloCore
+import OboloImport
 import SwiftUI
 import UIKit
 
@@ -15,12 +16,16 @@ struct SubscriptionFormSheet: View {
     let copying: Subscription?
     /// Opened to fill in what is missing, which is marked until it has a value.
     let marksMissing: Bool
+    /// Invoked right after Save writes the subscription (for example `MailImport.sheetSaved`).
+    let onSaved: ((Subscription) -> Void)?
 
     @State private var rate = FormRate()
     @State private var draft: SubscriptionDraft
     @State private var logo: FormLogo
     @State private var cycle: FormCycle
     @State private var isMoreOpen: Bool
+    @State private var suggest = ServiceSuggest()
+    @State private var serviceFill: ServiceFill
     /// The price the large amount edits, held while it is being typed.
     @State private var typedTarget: SubscriptionDraft.PriceTarget?
     @State private var panel: FormPanel?
@@ -36,6 +41,7 @@ struct SubscriptionFormSheet: View {
     @State private var confirmsDiscard = false
     @State private var isSaving = false
     @State private var isSaved = false
+    @State private var isFetchingRate = false
     @State private var problem: String?
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
@@ -45,20 +51,35 @@ struct SubscriptionFormSheet: View {
 
     private let initialDraft: SubscriptionDraft
     private let initialCycle: FormCycle
+    private let initialLogo: FormLogo.Found?
 
     init(
-        model: PhoneLibrary, original: Subscription?, draft: SubscriptionDraft, copying: Subscription? = nil, marksMissing: Bool = false
+        model: PhoneLibrary,
+        original: Subscription?,
+        draft: SubscriptionDraft,
+        copying: Subscription? = nil,
+        prefill: SubscriptionFormPrefill? = nil,
+        marksMissing: Bool = false,
+        onSaved: ((Subscription) -> Void)? = nil
     ) {
         self.model = model
         self.marksMissing = marksMissing
         self.original = original
         self.copying = copying
+        self.onSaved = onSaved
         initialDraft = draft
         initialCycle = FormCycle(draft.cycle)
+        let formLogo = FormLogo(fetcher: model.logoFetcher, original: original ?? copying, prefill: prefill)
+        initialLogo = formLogo.logo(for: draft)
         _draft = State(initialValue: draft)
-        _logo = State(initialValue: FormLogo(fetcher: model.logoFetcher, original: original ?? copying))
+        _logo = State(initialValue: formLogo)
         _cycle = State(initialValue: FormCycle(draft.cycle))
-        let isFilled = original != nil || copying != nil
+        if original == nil, copying == nil {
+            _serviceFill = State(initialValue: ServiceFill(newSheet: draft, prefill: prefill))
+        } else {
+            _serviceFill = State(initialValue: ServiceFill(opened: ServiceFill.Values(draft), fillable: []))
+        }
+        let isFilled = original != nil || copying != nil || prefill != nil
         _isMoreOpen = State(initialValue: isFilled && draft.opensMoreOptions(
             defaultReminder: model.document.settings.defaultReminderLeadDays
         ))
@@ -66,13 +87,19 @@ struct SubscriptionFormSheet: View {
 
     private var today: BillingDay { BillingDay(model.ledger.today, calendar: model.calendar) }
     private var target: SubscriptionDraft.PriceTarget { typedTarget ?? draft.priceTarget(today: today) }
-    private var isDirty: Bool { draft != initialDraft || cycle != initialCycle || !rate.isEmpty || logo.logo(for: draft) != nil }
+    private var isDirty: Bool { draft != initialDraft || cycle != initialCycle || !rate.isEmpty || logo.logo(for: draft) != initialLogo }
+    private var supportsServiceSuggestions: Bool { original == nil && copying == nil }
     private var originalWasDeleted: Bool {
         original.map { model.subscription($0.id) == nil } ?? false
     }
     /// The currency of today's price.
     private var currency: String { Subscription.normalizedCurrency(draft.currency(at: target)) }
     private var asksRate: Bool { model.document.rates.canSetProvisionalRate(for: currency) }
+    private var showsRateRow: Bool { asksRate && !rate.hasAutomaticRate(currency, base: model.document.rates.base) }
+    private var rateLookupKey: String {
+        guard asksRate, model.document.settings.autoUpdateRates else { return "" }
+        return "\(model.document.rates.base):\(currency)"
+    }
 
     /// The draft as it would be saved, or `nil` while something is missing.
     private var prepared: SubscriptionDraft? {
@@ -91,7 +118,17 @@ struct SubscriptionFormSheet: View {
         .disabled(isSaving)
         .sheetDismissal(isBlocked: isDirty || isSaving, onPresented: { hasPresented = true }) { askToClose() }
         .onAppear {
-            if original == nil, copying == nil { focus = .name }
+            if original == nil, copying == nil {
+                model.mailImport.startServiceLogos(model)
+                if draft.name.isEmpty { focus = .name }
+            }
+        }
+        .onChange(of: draft.name) { _, name in
+            guard supportsServiceSuggestions, focus == .name else { return }
+            suggest.typed(name, in: model.mailImport.services)
+        }
+        .task(id: rateLookupKey) {
+            await fetchRateIfNeeded()
         }
         .onChange(of: focus) { left, now in focusMoved(from: left, to: now) }
         .onChange(of: cycle) { _, next in
@@ -123,6 +160,7 @@ struct SubscriptionFormSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 identity
+                if suggest.isOpen { serviceSuggestions }
                 price
                 mainCard
                 if !draft.priceChanges.isEmpty { pricesCard }
@@ -199,14 +237,18 @@ struct SubscriptionFormSheet: View {
                 logo.websiteSettled(prepared)
                 let base = model.document.rates.base
                 let typedRate = asksRate ? rate.value(currency, base: base).map { (currency: currency, base: base, value: $0) } : nil
+                let autoRate = asksRate && typedRate == nil
+                    ? rate.fetched(currency, base: base).map { (currency: currency, base: base, value: $0.value, asOf: $0.asOf) }
+                    : nil
                 // What goes in with the save, and the lookup still under way as it starts: one
                 // that ends while the library writes is no longer fetching after it.
                 let withSave = logo.logo(for: prepared)
                 let pending = logo.lookupUnderWay(for: prepared)
                 let saved = try await model.save(
-                    prepared, replacing: original, copying: copying, logo: withSave, rate: typedRate
+                    prepared, replacing: original, copying: copying, logo: withSave, rate: typedRate, automaticRate: autoRate
                 )
                 isSaved = true
+                onSaved?(saved)
                 // One still being looked up arrives after the form has closed.
                 if let pending {
                     Task { [logo, model] in
@@ -224,6 +266,8 @@ struct SubscriptionFormSheet: View {
     /// A price stays as typed while its field is on, and is written out once it is left.
     private func focusMoved(from left: Field?, to now: Field?) {
         switch left {
+        case .name:
+            suggest.close()
         case .amount:
             draft.tidyPrice(at: target)
             typedTarget = nil
@@ -339,6 +383,63 @@ struct SubscriptionFormSheet: View {
         .padding(.horizontal, 4)
     }
 
+    private var serviceSuggestions: some View {
+        FormCard {
+            ForEach(Array(suggest.rows.enumerated()), id: \.offset) { index, row in
+                let categoryID = ServiceCatalog.categoryID(for: row.service.category, in: model.document.categories)
+                let category = model.document.category(id: categoryID)
+                let domain = Subscription.normalizedDomain(row.service.website)
+                let cached = model.mailImport.serviceLogos.logo(for: domain).map { ($0.image, $0.dark) }
+                Button {
+                    pickService(at: index)
+                } label: {
+                    HStack(spacing: 12) {
+                        ImportMerchantTile(name: row.service.name, logo: cached, size: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(verbatim: row.service.name)
+                                .font(PhoneDS.font(.sansMedium, 15))
+                                .foregroundStyle(PhoneDS.Palette.ink)
+                                .lineLimit(1)
+                            if let category {
+                                HStack(spacing: 5) {
+                                    ImportCategoryMarker(hue: category.tint)
+                                    Text(verbatim: category.name)
+                                        .font(PhoneDS.font(.mono, 11.5))
+                                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 50)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(ServiceSuggest.accessibilityLabel(row, category: category?.name ?? ""))
+                .accessibilityIdentifier("form-service-\(index)")
+            }
+        }
+    }
+
+    private func pickService(at index: Int) {
+        guard let service = suggest.click(index) else { return }
+        let categoryID = ServiceCatalog.categoryID(for: service.category, in: model.document.categories)
+        let applied = serviceFill.applying(service, categoryID: categoryID, to: draft, setsName: true)
+        draft = applied.draft
+        serviceFill = applied.fill
+        if let domain = Subscription.normalizedDomain(draft.websiteText) {
+            if let cached = model.mailImport.serviceLogos.logo(for: domain) {
+                logo.seed(cached.data.logo, dark: cached.data.dark, for: domain, draft: draft)
+            } else {
+                logo.websiteSettled(draft)
+            }
+        }
+        focus = .amount
+    }
+
     // MARK: Price
 
     private var price: some View {
@@ -393,7 +494,7 @@ struct SubscriptionFormSheet: View {
             + SubscriptionDraft.symbol(of: base, locale: locale)
         return FormRow(LocalizedStringKey(label)) {
             FormTextField(
-                text: $rate[currency, base], prompt: "No rate", face: .mono,
+                text: $rate[currency, base], prompt: isFetchingRate ? "Checking…" : "No rate", face: .mono,
                 promptColor: isMarked ? PhoneDS.Palette.warning : PhoneDS.Palette.inkDisabled
             )
             .keyboardType(.decimalPad)
@@ -405,9 +506,26 @@ struct SubscriptionFormSheet: View {
         .id(Mark.rate)
     }
 
+    private func fetchRateIfNeeded() async {
+        let base = model.document.rates.base
+        let code = currency
+        guard asksRate, model.document.settings.autoUpdateRates, rate.fetched(code, base: base) == nil else {
+            isFetchingRate = false
+            return
+        }
+        isFetchingRate = true
+        defer { isFetchingRate = false }
+        if let fetched = await model.fetchAutomaticRate(for: code) {
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                rate.recordFetched(fetched.value, asOf: fetched.asOf, for: code, base: base)
+            }
+        }
+    }
+
     private var mainCard: some View {
         FormCard {
-            if asksRate { rateRow }
+            if showsRateRow { rateRow }
             FormRow("Website") {
                 FormTextField(text: $draft.websiteText, prompt: "netflix.com", face: .mono)
                     .textContentType(.URL)

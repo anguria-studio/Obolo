@@ -1,4 +1,5 @@
 import OboloCore
+import OboloImport
 import SwiftUI
 import UIKit
 
@@ -21,6 +22,7 @@ struct PhoneRootView: View {
 
     @State private var section: Section = .home
     @State private var sheet: Sheet?
+    @State private var activeSheetIsImport = false
     /// A binding can clear before the presentation has left the screen.
     @State private var isDismissing = false
     @State private var onboarding = Onboarding()
@@ -29,6 +31,7 @@ struct PhoneRootView: View {
     @State private var monthPanel: MonthPanelRequest?
     @State private var attentionPanel: AttentionRequest?
     @State private var sortPanel: MenuPanelRequest?
+    @State private var showsAddMenu = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.homeBuildLog) private var buildLog
 
@@ -43,13 +46,13 @@ struct PhoneRootView: View {
                     reminders: reminders,
                     stage: stage,
                     isCovered: sheet?.coversHomeBuild == true,
-                    onImport: { show(.settings([.data])) },
+                    onImport: presentImport,
                     onAdd: presentAdd,
                     onHome: endOnboarding,
                     cloudLook: cloudLook.phase,
                     onCloud: lookInCloud
                 )
-                .lastTabAction(presentAdd)
+                .lastTabAction(presentAdd, onLongPress: openAddMenu)
             } label: {
                 tabLabel("Home", symbol: "house")
             }
@@ -94,8 +97,38 @@ struct PhoneRootView: View {
             case .detail(let id):
                 DetailSheet(model: model, id: id) { $sheet.trackingDismissal($isDismissing).wrappedValue = nil }
             case .settings(let path):
-                SettingsSheet(model: model, reminders: reminders, path: path)
+                SettingsSheet(model: model, reminders: reminders, path: path) {
+                    presentImport()
+                }
+            case .importing:
+                PhoneImportSheet(model: model)
             }
+        }
+        .overlay(alignment: .bottom) {
+            if !model.importRouter.isPresented, !showsAddMenu, let chip = model.mailImport.chip(model) {
+                ImportFloatingPill(chip: chip, onTap: presentImport)
+                    .padding(.bottom, 74)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .overlay {
+            if showsAddMenu {
+                ImportAddLongPressOverlay(
+                    onNewSubscription: {
+                        closeAddMenu()
+                        presentAdd()
+                    },
+                    onImport: {
+                        closeAddMenu()
+                        presentImport()
+                    },
+                    onDismiss: closeAddMenu
+                )
+            }
+        }
+        .onChange(of: model.importRouter.isPresented) { _, presented in
+            guard presented else { return }
+            syncImportPresentation()
         }
         .phoneTheme(PhoneTheme.shown(theme, defaults: .standard))
         .onChange(of: theme, initial: true) { _, theme in
@@ -175,6 +208,31 @@ struct PhoneRootView: View {
         show(.add(model.newDraft()))
     }
 
+    private func presentImport() {
+        guard model.isLoaded, model.loadError == nil else { return }
+        model.importRouter.presentImport()
+        syncImportPresentation()
+    }
+
+    private func syncImportPresentation() {
+        guard model.importRouter.isPresented else { return }
+        if case .importing? = sheet?.page { return }
+        if sheet == nil {
+            show(.importing)
+        } else {
+            sheet = nil
+        }
+    }
+
+    private func openAddMenu() {
+        guard model.isLoaded, model.loadError == nil, sheet == nil else { return }
+        withAnimation(.spring(duration: 0.22)) { showsAddMenu = true }
+    }
+
+    private func closeAddMenu() {
+        withAnimation(.easeOut(duration: 0.16)) { showsAddMenu = false }
+    }
+
     /// The library's theme; `nil` while it is not read.
     private var theme: AppearanceSetting? {
         model.isLoaded && model.loadError == nil ? model.document.settings.appearance : nil
@@ -228,6 +286,10 @@ struct PhoneRootView: View {
     }
 
     private func addClosed() {
+        if activeSheetIsImport {
+            activeSheetIsImport = false
+            model.importRouter.isPresented = false
+        }
         let wasFirst = onboarding.first != nil
         onboarding.addClosed(subscriptions)
         if wasFirst, onboarding.first == nil { buildLog.startOver() }
@@ -263,19 +325,28 @@ struct PhoneRootView: View {
         switch sheet?.page {
         case .add, .fix: return .form
         case .detail(let id): return .detail(id)
-        case .settings: return .panelOrSettings
+        case .settings, .importing: return .panelOrSettings
         case nil: return .none
         }
     }
 
     private func presentationEnded() {
         isDismissing = false
+        if sheet == nil {
+            if model.importRouter.isPresented {
+                show(.importing)
+                return
+            }
+        }
         openReminded()
     }
 
     private func showDetail(_ id: Subscription.ID) { show(.detail(id)) }
 
-    private func show(_ page: Sheet.Page) { sheet = Sheet(page: page) }
+    private func show(_ page: Sheet.Page) {
+        if case .importing = page { activeSheetIsImport = true }
+        sheet = Sheet(page: page)
+    }
 
     private struct Sheet: Identifiable {
         enum Page {
@@ -283,6 +354,7 @@ struct PhoneRootView: View {
             case fix(Subscription, SubscriptionDraft)
             case detail(Subscription.ID)
             case settings([SettingsSheet.Page])
+            case importing
         }
 
         let id = UUID()
@@ -290,7 +362,7 @@ struct PhoneRootView: View {
 
         var coversHomeBuild: Bool {
             switch page {
-            case .add, .settings: true
+            case .add, .settings, .importing: true
             case .detail, .fix: false
             }
         }

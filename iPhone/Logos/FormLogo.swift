@@ -27,9 +27,27 @@ final class FormLogo {
     @ObservationIgnored private let fetcher: any LogoFetching
     @ObservationIgnored private(set) var lookup: Task<Void, Never>?
 
-    init(fetcher: any LogoFetching, original: Subscription?) {
+    init(fetcher: any LogoFetching, original: Subscription?, prefill: SubscriptionFormPrefill? = nil) {
         self.fetcher = fetcher
-        asked = Subscription.normalizedDomain(original?.website)
+        if original == nil || original?.icon == .initial,
+           let data = prefill?.logoData,
+           let domain = Subscription.normalizedDomain(prefill?.website ?? original?.website),
+           PhoneLogoPixels.png(data) != nil {
+            found = Found(domain: domain, logo: data, dark: prefill?.darkLogoData)
+            asked = domain
+        } else {
+            asked = Subscription.normalizedDomain(original?.website)
+        }
+    }
+
+    /// Seeds a logo already cached in memory (for example from `ServiceLogos`) without
+    /// hitting the network, unless the user already chose a custom icon.
+    func seed(_ data: Data, dark: Data?, for domain: String, draft: SubscriptionDraft) {
+        guard Self.takesLogo(draft.icon), PhoneLogoPixels.png(data) != nil else { return }
+        lookup?.cancel()
+        asked = domain
+        found = Found(domain: domain, logo: data, dark: dark)
+        state = .idle
     }
 
     /// The website as typed, as a host, and nothing else: an account page is not asked.

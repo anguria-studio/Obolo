@@ -1,4 +1,5 @@
 import OboloCore
+import OboloImport
 import SwiftUI
 import UserNotifications
 
@@ -23,6 +24,8 @@ struct OboloiPhoneApp: App {
 
     /// One per launch: each Home chart builds once, however often it is shown.
     @State private var buildLog = HomeBuildLog()
+    @State private var importBackground = PhoneImportBackground()
+    @State private var didStartImport = false
 
     private static let store: DocumentStore = {
         #if DEBUG
@@ -107,6 +110,13 @@ struct OboloiPhoneApp: App {
                         reminders.reschedule { library.isLoaded && library.loadError == nil ? library.ledger : nil }
                     }
                     await library.load()
+                    startMailImportIfNeeded()
+                }
+                .onOpenURL { url in
+                    let staged = PhoneImportStaging.stage(urls: [url])
+                    guard !staged.isEmpty else { return }
+                    startMailImportIfNeeded()
+                    library.handleSharedImportURLs(staged)
                 }
                 .task {
                     // Another day or another time zone, with the app open.
@@ -124,6 +134,53 @@ struct OboloiPhoneApp: App {
             guard await Self.usesReminderCenter else { return }
             await reminders.refill(from: Self.store)
         }
+    }
+
+    private static var usesStandardImportStore: Bool {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "fixture") != nil { return false }
+        #endif
+        return true
+    }
+
+    private func startMailImportIfNeeded() {
+        guard !didStartImport else { return }
+        didStartImport = true
+        PhoneImportStaging.pruneOldBatches()
+        library.mailImport.isWindowVisible = {
+            UIApplication.shared.applicationState == .active
+        }
+        library.mailImport.postNotice = { [reminders] state, notice, importOnScreen in
+            Task { @MainActor in
+                let allowed = reminders.permission == .allowed
+                guard MailFinderPresentation.endNoticeDue(
+                    ending: state,
+                    isDemo: library.mailImport.finder.isDemo,
+                    importOnScreen: importOnScreen,
+                    appActive: UIApplication.shared.applicationState == .active,
+                    notificationsAllowed: allowed
+                ) else { return }
+                let content = UNMutableNotificationContent()
+                content.title = notice.title
+                content.body = notice.body
+                content.userInfo = [MailFinderPresentation.endNoticeKey: true]
+                let request = UNNotificationRequest(
+                    identifier: MailFinderPresentation.endNoticeKey, content: content, trigger: nil
+                )
+                try? await UNUserNotificationCenter.current().add(request)
+            }
+        }
+        library.mailImport.clearDeliveredNotice = {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(
+                withIdentifiers: [MailFinderPresentation.endNoticeKey]
+            )
+        }
+        if Self.usesStandardImportStore {
+            library.beginStandardMailImport()
+        } else {
+            library.beginMailImport()
+        }
+        importBackground.observe(library.mailImport)
     }
 }
 

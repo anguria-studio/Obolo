@@ -1,0 +1,233 @@
+import Foundation
+import OboloCore
+import OboloImport
+import Observation
+
+/// Presentation state for the iPhone Import sheet and any Add/Edit/Detail sheet opened from it.
+/// Kept UIKit-free so `OboloiPhoneTests` can exercise the full `MailImportHost` flow on macOS.
+@MainActor
+@Observable
+final class PhoneImportRouter {
+    /// A sheet presented on top of Import (prefilled Add, Override Edit, or existing Detail).
+    struct Modal: Identifiable {
+        enum Kind {
+            case add(SubscriptionFormPrefill)
+            case edit(Subscription, SubscriptionFormPrefill?)
+            case detail(Subscription.ID)
+        }
+
+        let id: UUID
+        let kind: Kind
+
+        init(id: UUID = UUID(), kind: Kind) {
+            self.id = id
+            self.kind = kind
+        }
+    }
+
+    var isPresented = false
+    var modal: Modal?
+    /// Files handed to Obolo from the system share sheet / Files / Mail / Safari before or after launch.
+    var pendingSharedURLs: [URL] = []
+
+    var activeFormSheetID: UUID? {
+        guard let modal else { return nil }
+        switch modal.kind {
+        case .add, .edit: return modal.id
+        case .detail: return nil
+        }
+    }
+
+    var isFormPresented: Bool { activeFormSheetID != nil }
+
+    func presentImport() {
+        isPresented = true
+    }
+
+    func presentAdd(prefill: SubscriptionFormPrefill) {
+        modal = Modal(kind: .add(prefill))
+    }
+
+    func presentEdit(_ subscription: Subscription, prefill: SubscriptionFormPrefill?) {
+        modal = Modal(kind: .edit(subscription, prefill))
+    }
+
+    func presentDetail(_ id: Subscription.ID) {
+        modal = Modal(kind: .detail(id))
+    }
+
+    func dismissModal() {
+        modal = nil
+    }
+}
+
+/// Third-party open-source licenses bundled in the iPhone app.
+struct PhoneLicense: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let text: String
+
+    static func bundled(in bundle: Bundle = .main) -> [PhoneLicense] {
+        guard let url = bundle.url(forResource: "SwiftNIO-IMAP", withExtension: "txt"),
+              let text = try? String(contentsOf: url, encoding: .utf8)
+        else { return [] }
+        return [
+            PhoneLicense(
+                id: "swift-nio-imap",
+                name: "SwiftNIO IMAP",
+                subtitle: "Apache License 2.0",
+                text: text.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        ]
+    }
+}
+
+/// Bridges `PhoneLibrary` to `OboloImport.MailImportHost`.
+extension PhoneLibrary: MailImportHost {
+    var importLibrary: [Subscription] { document.subscriptions }
+    var importBaseCurrency: String { document.settings.baseCurrency }
+    var importCategories: [OboloCore.Category] { document.categories }
+    var isImportLibraryLoaded: Bool { isLoaded && loadError == nil }
+    var isImportFormPresented: Bool { importRouter.isFormPresented }
+    var activeImportSheetID: UUID? { importRouter.activeFormSheetID }
+    var isShowingImport: Bool { importRouter.isPresented }
+    var hasImportStoreRecovery: Bool { loadError != nil }
+
+    func presentImportAdd(prefill: SubscriptionFormPrefill) {
+        importRouter.presentAdd(prefill: prefill)
+    }
+
+    func presentImportEdit(_ id: Subscription.ID) {
+        guard subscription(id) != nil else { return }
+        importRouter.presentDetail(id)
+    }
+
+    func presentImportEdit(_ id: Subscription.ID, prefill: SubscriptionFormPrefill?) {
+        guard let existing = subscription(id) else { return }
+        if let prefill {
+            importRouter.presentEdit(existing, prefill: prefill)
+        } else {
+            importRouter.presentDetail(id)
+        }
+    }
+
+    func importSubscription(_ id: Subscription.ID) -> Subscription? {
+        subscription(id)
+    }
+
+    @discardableResult
+    func applyImportLogo(_ data: Data, dark: Data?, to id: Subscription.ID) -> Bool {
+        guard let existing = subscription(id), FormLogo.takesLogo(existing.icon),
+              let domain = Subscription.normalizedDomain(existing.website)
+        else { return false }
+        let found = FormLogo.Found(domain: domain, logo: data, dark: dark)
+        Task { await applyLogo(found, to: id) }
+        return true
+    }
+
+    func fetchImportLogo(for domain: String) async -> MailFinderLogoData? {
+        // Privacy invariant on iPhone: never query Google favicon fallback.
+        let answer = await logoFetcher.fetchWithDarkVariant(domain: domain, allowGoogleFallback: false)
+        guard let logo = answer.logo, PhoneLogoPixels.png(logo) != nil else { return nil }
+        return MailFinderLogoData(logo: logo, dark: answer.dark)
+    }
+
+    /// Starts `MailImport` with persistent stores (or in-memory test doubles).
+    func beginMailImport(
+        store: ImportResultsStore? = nil,
+        reportsDirectory: URL? = nil,
+        accounts: (any EmailAccountStore)? = nil,
+        resolver: (any EmailDNSResolver)? = nil,
+        logoStore: AccountLogoStore? = nil,
+        serviceLogoDirectory: URL? = nil
+    ) {
+        mailImport.begin(
+            model: self,
+            store: store,
+            reportsDirectory: reportsDirectory,
+            accounts: accounts,
+            resolver: resolver,
+            logoStore: logoStore,
+            serviceLogoDirectory: serviceLogoDirectory
+        )
+    }
+
+    /// Production configuration for `MailImport`, writing kept results and logo caches to
+    /// Application Support and credentials to the iOS Keychain.
+    func beginStandardMailImport() {
+        let importStore = (try? ImportResultsStore.defaultDirectory()).map(ImportResultsStore.init(directory:))
+        let reportsDir = importStore == nil ? nil : (try? MailScanReport.defaultDirectory())
+        let accountLogoStore = (try? AccountLogoStore.defaultDirectory()).map(AccountLogoStore.init(directory:))
+        let serviceLogoDir = try? ServiceLogoStore.defaultDirectory()
+        beginMailImport(
+            store: importStore,
+            reportsDirectory: reportsDir,
+            accounts: KeychainEmailAccountStore(),
+            resolver: SystemDNSResolver(),
+            logoStore: accountLogoStore,
+            serviceLogoDirectory: serviceLogoDir
+        )
+    }
+
+    /// Draft for a brand-new subscription, optionally seeded from an Import suggestion.
+    func newDraft(prefill: SubscriptionFormPrefill?) -> SubscriptionDraft {
+        let today = now()
+        var subscription = Subscription(
+            name: "",
+            tint: Tint.roundRobin(document.subscriptions.count),
+            categoryID: document.fallbackCategoryID,
+            price: 0,
+            currency: document.settings.baseCurrency,
+            cycle: .monthly,
+            createdAt: DocumentStore.storedDate(today)
+        )
+        subscription.icon = .initial
+        return SubscriptionDraft(subscription, isNew: true, prefill: prefill, calendar: calendar)
+    }
+
+    /// Draft for editing an existing subscription, optionally applying Import override values.
+    func editDraft(_ subscription: Subscription, prefill: SubscriptionFormPrefill?) -> SubscriptionDraft {
+        SubscriptionDraft(subscription, isNew: false, prefill: prefill, calendar: calendar)
+    }
+
+    /// Consumes files opened/shared into Obolo from Files, Mail, or Safari.
+    func handleSharedImportURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        importRouter.presentImport()
+        if mailImport.canChooseFiles {
+            mailImport.readFiles(urls)
+        } else {
+            importRouter.pendingSharedURLs.append(contentsOf: urls)
+        }
+    }
+
+    /// Summary line for Settings › Import & export ("Last read 7 Dec · 4 still to add.").
+    func importSummaryLine(locale: Locale = .current) -> String? {
+        let finder = mailImport.finder
+        if finder.phase == .scanning {
+            return finder.fileReading != nil ? "Reading files…" : "Reading email…"
+        }
+        let hasResults = finder.hasMail || finder.hasFileResults || !finder.candidates.isEmpty || !finder.dismissed.isEmpty
+        guard hasResults else { return nil }
+        let library = mailImport.library(self)
+        let groups = MailFinderPresentation.groups(
+            finder.candidates, library: library, addedHere: Set(mailImport.added.values)
+        )
+        let remaining = groups.main.filter {
+            MailFinderPresentation.addedSubscription(for: $0, added: mailImport.added, library: library) == nil
+        }.count
+        var parts: [String] = []
+        if let end = mailImport.storedEnd ?? finder.scanAccounts.compactMap({ _ in mailImport.setup.accounts.compactMap(\.lastRead).max() }).first {
+            parts.append("Last read \(MailFinderPresentation.readDay(end, now: now(), locale: locale))")
+        }
+        if remaining > 0 {
+            parts.append("\(remaining) still to add")
+        } else if !groups.main.isEmpty {
+            parts.append("All added")
+        } else {
+            parts.append("Nothing new found")
+        }
+        return parts.joined(separator: " · ") + "."
+    }
+}

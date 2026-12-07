@@ -4,22 +4,24 @@ import SwiftUI
 /// Settings, over Home. Every change applies at once.
 struct SettingsSheet: View {
     enum Page: Hashable {
-        case rates, categories, data, restore, cloud
+        case rates, categories, data, restore, cloud, licenses
         case conflict(SyncRecordID)
         case importing(ImportFile)
     }
 
     let model: PhoneLibrary
     let reminders: PhoneReminders
+    let onImport: () -> Void
 
     @State private var path: [Page]
     @State private var problem: String?
     @State private var notes = DataNotes()
     @Environment(\.dismiss) private var dismiss
 
-    init(model: PhoneLibrary, reminders: PhoneReminders, path: [Page] = []) {
+    init(model: PhoneLibrary, reminders: PhoneReminders, path: [Page] = [], onImport: @escaping () -> Void = {}) {
         self.model = model
         self.reminders = reminders
+        self.onImport = onImport
         _path = State(initialValue: path)
     }
 
@@ -30,7 +32,12 @@ struct SettingsSheet: View {
                     switch page {
                     case .rates: RatesPage(model: model, write: write)
                     case .categories: CategoriesPage(model: model, write: write)
-                    case .data: DataPage(model: model, path: $path, notes: $notes)
+                    case .data:
+                        DataPage(model: model, path: $path, notes: $notes) {
+                            dismiss()
+                            onImport()
+                        }
+                    case .licenses: LicensesPage()
                     case .cloud: if let sync = model.sync { CloudPage(model: model, sync: sync, path: $path) }
                     case .conflict(let id): if let sync = model.sync { CloudConflictPage(model: model, sync: sync, id: id, path: $path) }
                     case .restore: RestorePage(model: model, path: $path, notes: $notes)
@@ -148,13 +155,21 @@ private struct SettingsRootPage: View {
 
     private var footer: some View {
         VStack(spacing: 10) {
-            if let privacy = Self.privacy {
-                Button("Privacy") { openURL(privacy) }
+            HStack(spacing: 18) {
+                if let privacy = Self.privacy {
+                    Button("Privacy") { openURL(privacy) }
+                        .font(PhoneDS.font(.sans, 15))
+                        .foregroundStyle(PhoneDS.Palette.ink)
+                        .frame(minHeight: 44)
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens in the browser")
+                }
+                Button("Licenses") { path.append(.licenses) }
                     .font(PhoneDS.font(.sans, 15))
                     .foregroundStyle(PhoneDS.Palette.ink)
                     .frame(minHeight: 44)
                     .buttonStyle(.plain)
-                    .accessibilityHint("Opens in the browser")
+                    .accessibilityIdentifier("settings-licenses")
             }
             Text(verbatim: Self.version)
                 .font(PhoneDS.font(.mono, 12))
