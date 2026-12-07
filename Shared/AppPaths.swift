@@ -12,7 +12,9 @@ enum AppPathsError: Error, Equatable {
 /// where the store lives.
 enum AppPaths {
     static let appGroupIdentifier = "group.studio.anguria.obolo"
-    #if OBOLO_SYNC_VALIDATION && OBOLO_VALIDATION_5B
+    #if OBOLO_MAIL_PREVIEW
+    static let directoryName = "Obolo Mail Preview"
+    #elseif OBOLO_SYNC_VALIDATION && OBOLO_VALIDATION_5B
     // A zone of its own has a library, a token and backups of its own.
     static let directoryName = "Obolo Sync Validation 5b"
     #elseif OBOLO_SYNC_VALIDATION
@@ -26,12 +28,16 @@ enum AppPaths {
     static let cloudSyncBackupsDirectoryName = "iCloud Backups"
 
     static func containerURL(fileManager: FileManager = .default) throws -> URL {
+        #if OBOLO_MAIL_PREVIEW
+        return fileManager.homeDirectoryForCurrentUser
+        #else
         guard let url = fileManager.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) else {
             throw AppPathsError.appGroupUnavailable(appGroupIdentifier)
         }
         return url
+        #endif
     }
 
     static func supportDirectory(in containerURL: URL) -> URL {

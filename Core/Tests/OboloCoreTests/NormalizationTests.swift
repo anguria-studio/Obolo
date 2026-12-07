@@ -12,6 +12,7 @@ struct NormalizationTests {
     @Test("Payment frequency for each billing cycle")
     func paymentsPerYear() {
         #expect(BillingCycle.weekly.paymentsPerYear == 52)
+        #expect(BillingCycle.everyFourWeeks.paymentsPerYear == 13)
         #expect(BillingCycle.monthly.paymentsPerYear == 12)
         #expect(BillingCycle.quarterly.paymentsPerYear == 4)
         #expect(BillingCycle.yearly.paymentsPerYear == 1)
@@ -19,9 +20,10 @@ struct NormalizationTests {
         #expect(BillingCycle.custom(months: 4).paymentsPerYear == 3)
     }
 
-    @Test("Months per cycle, with weekly deliberately having none")
+    @Test("Week-based cycles have no month count")
     func monthsPerCycle() {
         #expect(BillingCycle.weekly.months == nil)
+        #expect(BillingCycle.everyFourWeeks.months == nil)
         #expect(BillingCycle.monthly.months == 1)
         #expect(BillingCycle.quarterly.months == 3)
         #expect(BillingCycle.yearly.months == 12)
@@ -39,6 +41,7 @@ struct NormalizationTests {
         #expect(Normalizer.monthlyEquivalent(price: price, cycle: .custom(months: 4)) == Fixed.money("30"))
         // price × 52 ÷ 12
         #expect(Normalizer.monthlyEquivalent(price: Fixed.money("3.00"), cycle: .weekly) == Fixed.money("13"))
+        #expect(Normalizer.monthlyEquivalent(price: 12, cycle: .everyFourWeeks) == 13)
     }
 
     @Test("Yearly equivalents are the charge times its frequency, not the rounded monthly figure")
@@ -52,6 +55,7 @@ struct NormalizationTests {
                 == Fixed.money("0.74"))
         #expect(Normalizer.yearlyEquivalent(price: Fixed.money("14.99"), cycle: .monthly) == Fixed.money("179.88"))
         #expect(Normalizer.yearlyEquivalent(price: Fixed.money("2.00"), cycle: .weekly) == Fixed.money("104"))
+        #expect(Normalizer.yearlyEquivalent(price: 12, cycle: .everyFourWeeks) == 156)
     }
 
     @Test("A custom cadence of one, three, twelve or twenty-four months folds onto its named cycle")

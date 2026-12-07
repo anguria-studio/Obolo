@@ -19,7 +19,7 @@ import OboloCore
 struct SubscriptionForm: View {
     enum Mode {
         case add(SubscriptionFormPrefill)
-        case edit(Subscription, focus: SubscriptionEditorFocus)
+        case edit(Subscription, focus: SubscriptionEditorFocus, prefill: SubscriptionFormPrefill? = nil)
         /// New, pre-filled with the copy `AppModel.presentDuplicate` prepared (Duplicate,
         /// from the detail's ⋮, a row's menu or ⌘D).
         case duplicate(Subscription)
@@ -30,8 +30,11 @@ struct SubscriptionForm: View {
     let sheetID: WindowSheet.ID
     let onAdded: (Subscription) -> Void
     let onDeleted: () -> Void
+    private let reviewLastPayment: Bool
 
     @State private var draft: SubscriptionDraft
+    @State private var hasConfirmedCycle: Bool
+    @State private var tracksFromNextRenewal = false
     @FocusState private var focus: Field?
     @State private var isIconOpen = false
     @State private var isCategoryOpen = false
@@ -54,6 +57,19 @@ struct SubscriptionForm: View {
     /// The domain `fetchedLogo` came from: a website changed afterwards fetches again.
     @State private var fetchedLogoDomain: String?
     @State private var logoFetchState: LogoFetchState = .idle
+    #if OBOLO_MAIL_PREVIEW
+    /// "+ Earlier price" made the oldest row and its date is still to pick.
+    @State private var earlierDateUnpicked = false
+    /// The earlier prices added while this sheet is open: removing one puts the start
+    /// date back as it was.
+    @State private var earlierAdded: [PriceCardPresentation.Earlier] = []
+    /// The services matching the name typed so far (New only).
+    @State private var suggest = ServiceSuggest()
+    /// Which of website, category and account page the list filled, and which are the user's.
+    @State private var serviceFill: ServiceFill
+    /// The panel's keys, while it shows.
+    @State private var suggestKeys = ServiceSuggestKeys()
+    #endif
 
     private enum LogoFetchState: Equatable {
         case idle
@@ -61,7 +77,7 @@ struct SubscriptionForm: View {
         case notFound(String)
     }
 
-    enum Field: Hashable { case name, website, price, change(UUID), account, notes, otherCount }
+    enum Field: Hashable { case name, website, price, change(UUID), paymentMethod, account, notes, otherCount }
     enum OtherUnit: String, CaseIterable { case months, years }
 
     init(
@@ -76,6 +92,24 @@ struct SubscriptionForm: View {
         self.sheetID = sheetID
         self.onAdded = onAdded
         self.onDeleted = onDeleted
+        if case .add(let prefill) = mode {
+            reviewLastPayment = prefill.reviewLastPayment
+            _hasConfirmedCycle = State(initialValue: prefill.cycle != nil || (!prefill.reviewLastPayment && !prefill.requiresCycleSelection))
+            if let logo = prefill.logoData {
+                _fetchedLogo = State(initialValue: AppModel.FetchedLogo(logo: logo, dark: prefill.darkLogoData))
+                _fetchedLogoDomain = State(initialValue: Subscription.normalizedDomain(prefill.website))
+            }
+        } else if case .edit(let subscription, _, let prefill) = mode {
+            reviewLastPayment = prefill?.reviewLastPayment ?? false
+            _hasConfirmedCycle = State(initialValue: true)
+            if subscription.icon == .initial, let logo = prefill?.logoData {
+                _fetchedLogo = State(initialValue: AppModel.FetchedLogo(logo: logo, dark: prefill?.darkLogoData))
+                _fetchedLogoDomain = State(initialValue: Subscription.normalizedDomain(prefill?.website ?? subscription.website))
+            }
+        } else {
+            reviewLastPayment = false
+            _hasConfirmedCycle = State(initialValue: true)
+        }
 
         let draft: SubscriptionDraft
         switch mode {
@@ -83,18 +117,22 @@ struct SubscriptionForm: View {
             var template = model.newSubscriptionTemplate()
             // Logo mode by default: the quiet initial until a logo arrives.
             template.icon = .initial
-            // The first payment starts empty: today is almost never the
-            // first payment, and a plausible default gets accepted and loses the history
-            // before it. The draft already leaves it unset for a new row.
             draft = SubscriptionDraft(template, isNew: true, prefill: prefill, calendar: model.calendar)
-        case .edit(let subscription, _):
-            draft = SubscriptionDraft(subscription, isNew: false, calendar: model.calendar)
+        case .edit(let subscription, _, let prefill):
+            draft = SubscriptionDraft(subscription, isNew: false, prefill: prefill, calendar: model.calendar)
         case .duplicate(let copy):
             // The copy shows the original's logo. `AppModel.add` gives it its own file on
             // Add, so Cancel leaves no file behind.
             draft = SubscriptionDraft(copy, isNew: false, calendar: model.calendar)
         }
         _draft = State(initialValue: draft)
+        #if OBOLO_MAIL_PREVIEW
+        if case .add(let prefill) = mode {
+            _serviceFill = State(initialValue: ServiceFill(newSheet: draft, prefill: prefill))
+        } else {
+            _serviceFill = State(initialValue: ServiceFill(opened: ServiceFill.Values(draft), fillable: []))
+        }
+        #endif
         _cancelEnd = State(initialValue: BillingDay(model.today, calendar: model.calendar))
         _isOtherCycle = State(initialValue: Self.isOther(draft.cycle))
 
@@ -112,7 +150,7 @@ struct SubscriptionForm: View {
         }
 
         // More options opens by itself when anything in it differs from the defaults.
-        if case .edit = mode {
+        if case .edit(_, _, let prefill) = mode {
             let defaultReminder = model.document.settings.defaultReminderLeadDays
             let reminderIsDefault = draft.reminderLeadDays == nil || draft.reminderLeadDays == defaultReminder
             let differs = draft.status != .active
@@ -120,7 +158,17 @@ struct SubscriptionForm: View {
                 || !draft.manageURLText.trimmingCharacters(in: .whitespaces).isEmpty
                 || !draft.notes.trimmingCharacters(in: .whitespaces).isEmpty
                 || draft.isEstimate
+                || prefill?.paymentMethod != nil
             _isMoreOpen = State(initialValue: differs)
+        } else if case .add(let prefill) = mode {
+            #if OBOLO_MAIL_PREVIEW
+            // An Add from Import always carries a status: the drawer stays closed while
+            // that is the default, Active, as in a plain Add.
+            let opens = (prefill.status ?? .active) != .active || prefill.paymentMethod != nil
+            #else
+            let opens = prefill.status != nil || prefill.paymentMethod != nil
+            #endif
+            if opens { _isMoreOpen = State(initialValue: true) }
         }
     }
 
@@ -131,12 +179,12 @@ struct SubscriptionForm: View {
 
     /// The subscription as it was when the sheet opened.
     private var original: Subscription? {
-        if case .edit(let subscription, _) = mode { return subscription }
+        if case .edit(let subscription, _, _) = mode { return subscription }
         return nil
     }
 
     private var openingFocus: SubscriptionEditorFocus {
-        if case .edit(_, let focus) = mode { return focus }
+        if case .edit(_, let focus, _) = mode { return focus }
         return .name
     }
 
@@ -157,7 +205,11 @@ struct SubscriptionForm: View {
                 ScrollView(.vertical) {
                     VStack(spacing: 8) {
                         identityCard
+                        #if OBOLO_MAIL_PREVIEW
+                        priceCard
+                        #else
                         moneyCard
+                        #endif
                         moreCard
                         if isEditing { manageCard }
                     }
@@ -180,11 +232,28 @@ struct SubscriptionForm: View {
         }
         .frame(width: 580, height: 600)
         .background(DS.Palette.bg100)
+        #if OBOLO_MAIL_PREVIEW
+        // A click on nothing in particular leaves the field being typed in: the cursor and
+        // the selection go, and a price is written out in full.
+        .onTapGesture { leaveField() }
+        #endif
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(DS.Palette.lineStrong, lineWidth: DS.hairline)
         )
+        #if OBOLO_MAIL_PREVIEW
+        // Above the cards and outside the sheet's click-outside, so a click on a row reaches
+        // the row and the Name field keeps the keyboard.
+        .overlayPreferenceValue(NameFieldAnchor.self) { anchor in suggestionPanel(under: anchor) }
+        .onChange(of: draft.name) { _, _ in nameChanged() }
+        .onChange(of: focus) { left, new in focusChanged(from: left, to: new) }
+        .onChange(of: suggest.isOpen) { _, open in suggestOpenChanged(open) }
+        .onChange(of: isIconOpen || isCategoryOpen) { _, open in if open { suggest.close() } }
+        .onChange(of: draftDomain) { _, _ in websiteChanged() }
+        .onAppear { suggestAppeared() }
+        .onDisappear { suggestKeys.stop() }
+        #endif
         // A price stays as typed while its field has focus, and is written out with the
         // currency's fraction digits once the person leaves it: "108,8" → "108,80".
         .onChange(of: focus) { left, _ in
@@ -203,7 +272,11 @@ struct SubscriptionForm: View {
         .onAppear {
             switch openingFocus {
             case .newPriceChange:
+                #if OBOLO_MAIL_PREVIEW
+                addNewPrice(opensPicker: true)
+                #else
                 addPriceChange(opensPicker: true)
+                #endif
             case .name:
                 Task { @MainActor in focus = .name }
             case .firstPayment:
@@ -252,7 +325,7 @@ struct SubscriptionForm: View {
                 .buttonStyle(DSPrimaryButtonStyle())
                 .dsFocusRing(Capsule())
                 .keyboardShortcut(.return, modifiers: [.command])
-                .disabled(draft.subscription() == nil)
+                .disabled(!hasConfirmedCycle || draft.subscription() == nil || isPriceBlocked)
         }
         .padding(.leading, 16)
         .padding(.trailing, 16)
@@ -261,12 +334,17 @@ struct SubscriptionForm: View {
     }
 
     private var summary: Text {
+        #if OBOLO_MAIL_PREVIEW
+        if let blocker = PriceCardPresentation.blocker(draft, earlierUnpicked: earlierDateUnpicked) { return Text(blocker) }
+        #endif
         switch draft.priceSummary {
         case .unreadableChange:
             return Text("Price change needs a price")
         case .missingStartingPrice:
             return Text("Price is required")
         case .currentPrice(let amount, let currency):
+            guard hasConfirmedCycle else { return Text("Choose a billing cycle") }
+            if !draft.status.isBilling { return Text(draft.status.displayName) }
             let monthly = MoneyFormatting.amount(
                 Normalizer.monthlyEquivalent(price: amount, cycle: draft.cycle), currency: currency
             )
@@ -304,6 +382,9 @@ struct SubscriptionForm: View {
                         .font(DSFonts.font(DSFonts.sansRegular, size: 22))
                         .foregroundStyle(DS.Palette.ink)
                         .focused($focus, equals: .name)
+                        #if OBOLO_MAIL_PREVIEW
+                        .anchorPreference(key: NameFieldAnchor.self, value: .bounds) { $0 }
+                        #endif
                 }
             }
             .padding(.vertical, 14)
@@ -523,6 +604,9 @@ struct SubscriptionForm: View {
                         trailing: isSelected ? "✓" : "\(model.activeCount(in: category.id))"
                     ) {
                         draft.categoryID = category.id
+                        #if OBOLO_MAIL_PREVIEW
+                        serviceFill.choose(.category)
+                        #endif
                         isCategoryOpen = false
                     }
                     .id(category.id)
@@ -544,17 +628,25 @@ struct SubscriptionForm: View {
 
     private var moneyCard: some View {
         FormCard {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    FormLabel(draft.priceChanges.isEmpty ? "Price" : "Starting price", isFocused: focus == .price)
-                    TextField("", text: $draft.priceText, prompt: placeholder(pricePlaceholder(for: currency)))
-                        .textFieldStyle(.plain)
-                        .font(DSTextStyle.numLG.font)
-                        .foregroundStyle(DS.Palette.ink)
-                        .focused($focus, equals: .price)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        FormLabel(draft.priceChanges.isEmpty ? "Price" : "Starting price", isFocused: focus == .price)
+                        TextField("", text: $draft.priceText, prompt: placeholder(pricePlaceholder(for: currency)))
+                            .textFieldStyle(.plain)
+                            .font(DSTextStyle.numLG.font)
+                            .foregroundStyle(DS.Palette.ink)
+                            .focused($focus, equals: .price)
+                    }
+                    Spacer()
+                    currencyMenu
                 }
-                Spacer()
-                currencyMenu
+                if reviewLastPayment {
+                    Text("Price from your last payment. Confirm it for future renewals.")
+                        .font(.callout)
+                        .foregroundStyle(DS.Palette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.vertical, 12)
             .formRow()
@@ -613,56 +705,39 @@ struct SubscriptionForm: View {
 
             FormDivider()
 
-            HStack {
-                FormLabel("Every", isFocused: false)
-                Spacer()
-                DSSegmentedSwitch(
-                    options: CycleChoice.allCases.map { ($0, $0.title) },
-                    selection: cycleChoice,
-                    onSelect: selectCycle,
-                    accessibilityLabel: "Billing cycle",
-                    itemHeight: 24,
-                    itemPadding: 10,
-                    trackFill: DS.Palette.bg100
-                )
-            }
-            .frame(height: 46)
-            .formRow()
+            everyRow
 
             if isOtherCycle {
                 FormDivider()
-                HStack(spacing: 10) {
-                    FormLabel("Every", isFocused: focus == .otherCount)
-                    Spacer()
-                    TextField("", value: $otherCount, format: .number)
-                        .textFieldStyle(.plain)
-                        .multilineTextAlignment(.trailing)
-                        .font(DSFonts.font(DSFonts.monoRegular, size: 17))
-                        .foregroundStyle(DS.Palette.ink)
-                        .frame(width: 44)
-                        .focused($focus, equals: .otherCount)
-                        .onChange(of: otherCount) { _, _ in applyOtherCycle() }
-                    DSSegmentedSwitch(
-                        options: [(OtherUnit.months, "Months"), (.years, "Years")],
-                        selection: otherUnit,
-                        onSelect: { otherUnit = $0; applyOtherCycle() },
-                        accessibilityLabel: "Unit",
-                        itemHeight: 24,
-                        itemPadding: 10,
-                        trackFill: DS.Palette.bg100
-                    )
-                }
-                .frame(height: 46)
-                .formRow()
+                otherCycleRow
             }
 
             FormDivider()
 
+            if draft.status == .active, let next = draft.nextRenewalDate {
+                HStack(spacing: 10) {
+                    FormLabel("Confirmed next charge", isFocused: false)
+                    Spacer()
+                    Text(DateFormatting.full(next.startOfDay(in: model.calendar), calendar: model.calendar))
+                        .font(.callout)
+                    if !draft.hasAnchor {
+                        Button("Track from this date") {
+                            draft.anchorDate = next
+                            draft.hasAnchor = true
+                            tracksFromNextRenewal = true
+                        }
+                        .buttonStyle(DSSecondaryButtonStyle(height: 28))
+                        .dsFocusRing(Capsule())
+                    }
+                }
+                .frame(minHeight: 46)
+                .formRow()
+                FormDivider()
+            }
+
             HStack {
-                FormLabel("First payment", isFocused: false)
+                FormLabel(tracksFromNextRenewal && draft.hasAnchor ? "Tracking starts" : "First payment", isFocused: false)
                 Spacer()
-                // Empty until picked; a subscription may be added without one and then
-                // shows "–" (no renewal date) in the lists.
                 DatePill(
                     date: $draft.anchorDate,
                     isSet: $draft.hasAnchor,
@@ -674,7 +749,62 @@ struct SubscriptionForm: View {
             }
             .frame(height: 46)
             .formRow()
+            if case .add(let prefill) = mode, prefill.usesPurchaseEmailDate,
+               draft.hasAnchor, draft.anchorDate == prefill.anchorDate {
+                Text("Suggested from your purchase confirmation email.")
+                    .font(.callout)
+                    .foregroundStyle(DS.Palette.inkMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 10)
+                    .formRow()
+            }
         }
+    }
+
+    /// The billing cycle's switch.
+    private var everyRow: some View {
+        HStack {
+            FormLabel("Every", isFocused: false)
+            Spacer()
+            DSSegmentedSwitch(
+                options: CycleChoice.allCases.map { ($0, $0.title) },
+                selection: hasConfirmedCycle ? cycleChoice : nil,
+                onSelect: selectCycle,
+                accessibilityLabel: "Billing cycle",
+                itemHeight: 24,
+                itemPadding: 10,
+                trackFill: DS.Palette.bg100
+            )
+        }
+        .frame(height: 46)
+        .formRow()
+    }
+
+    /// Other's count and unit, under the cycle's switch.
+    private var otherCycleRow: some View {
+        HStack(spacing: 10) {
+            FormLabel("Every", isFocused: focus == .otherCount)
+            Spacer()
+            TextField("", value: $otherCount, format: .number)
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.trailing)
+                .font(DSFonts.font(DSFonts.monoRegular, size: 17))
+                .foregroundStyle(DS.Palette.ink)
+                .frame(width: 44)
+                .focused($focus, equals: .otherCount)
+                .onChange(of: otherCount) { _, _ in applyOtherCycle() }
+            DSSegmentedSwitch(
+                options: [(OtherUnit.months, "Months"), (.years, "Years")],
+                selection: otherUnit,
+                onSelect: { otherUnit = $0; applyOtherCycle() },
+                accessibilityLabel: "Unit",
+                itemHeight: 24,
+                itemPadding: 10,
+                trackFill: DS.Palette.bg100
+            )
+        }
+        .frame(height: 46)
+        .formRow()
     }
 
     private func pricePlaceholder(for currency: String) -> String {
@@ -689,23 +819,12 @@ struct SubscriptionForm: View {
     }
 
     private var currencyMenu: some View {
-        Menu {
+        DSMenuPill("\(currency) \(currencySymbol(for: currency))", size: .large,
+                   accessibilityLabel: "Currency", accessibilityValue: currency) {
             ForEach(model.currencyChoices, id: \.self) { code in
                 Button(code) { draft.setCurrency(code) }
             }
-        } label: {
-            HStack(spacing: 6) {
-                Text("\(currency) \(currencySymbol(for: currency))")
-                Image(systemName: "chevron.down").font(.system(size: 10))
-                    .foregroundStyle(DS.Palette.inkMuted)
-            }
         }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(DSSecondaryButtonStyle(height: 30, mono: true))
-        .fixedSize()
-        .dsFocusRing(Capsule())
-        .accessibilityLabel("Currency, \(currency)")
     }
 
     private var priceChangesLabel: String {
@@ -729,14 +848,14 @@ struct SubscriptionForm: View {
 
     // MARK: Cycle
 
-    /// The four common cycles, and Other for any number of months or years (2 years,
-    /// 6 months), which the app already supports as `custom(months:)`.
+    /// Common cycles and Other for a custom number of months or years.
     enum CycleChoice: CaseIterable, Hashable {
-        case weekly, monthly, quarterly, yearly, other
+        case weekly, everyFourWeeks, monthly, quarterly, yearly, other
 
         var title: String {
             switch self {
             case .weekly: "Weekly"
+            case .everyFourWeeks: "4 Weeks"
             case .monthly: "Monthly"
             case .quarterly: "Quarterly"
             case .yearly: "Yearly"
@@ -747,7 +866,7 @@ struct SubscriptionForm: View {
 
     private static func isOther(_ cycle: BillingCycle) -> Bool {
         switch cycle {
-        case .weekly, .monthly, .quarterly, .yearly: false
+        case .weekly, .everyFourWeeks, .monthly, .quarterly, .yearly: false
         case .everyTwoYears, .custom: true
         }
     }
@@ -756,6 +875,7 @@ struct SubscriptionForm: View {
         if isOtherCycle { return .other }
         switch draft.cycle {
         case .weekly: return .weekly
+        case .everyFourWeeks: return .everyFourWeeks
         case .monthly: return .monthly
         case .quarterly: return .quarterly
         case .yearly: return .yearly
@@ -764,8 +884,10 @@ struct SubscriptionForm: View {
     }
 
     private func selectCycle(_ choice: CycleChoice) {
+        hasConfirmedCycle = true
         switch choice {
         case .weekly: draft.cycle = .weekly
+        case .everyFourWeeks: draft.cycle = .everyFourWeeks
         case .monthly: draft.cycle = .monthly
         case .quarterly: draft.cycle = .quarterly
         case .yearly: draft.cycle = .yearly
@@ -827,9 +949,8 @@ struct SubscriptionForm: View {
                     FormLabel("Status", isFocused: false)
                     Spacer()
                     DSSegmentedSwitch(
-                        // No Pause; cancelling is in the last card.
-                        options: [(Status.active, "Active"), (.trial, "Trial")],
-                        selection: draft.status,
+                        options: statusChoices,
+                        selection: selectedStatus,
                         onSelect: selectStatus,
                         accessibilityLabel: "Status",
                         itemHeight: 24,
@@ -845,33 +966,60 @@ struct SubscriptionForm: View {
                     HStack {
                         FormLabel("Trial ends", isFocused: false)
                         Spacer()
-                        DatePill(date: $draft.endDate, isAccent: true, today: model.today, calendar: model.calendar)
+                        DatePill(date: $draft.endDate, isSet: $draft.hasEndDate, allowsClear: true,
+                                 isAccent: true, today: model.today, calendar: model.calendar)
+                    }
+                    .frame(height: 46)
+                    .formRow()
+                } else if !draft.status.isBilling {
+                    FormDivider()
+                    HStack {
+                        FormLabel("Access ends", isFocused: false)
+                        Spacer()
+                        DatePill(date: $draft.endDate, isSet: $draft.hasEndDate, allowsClear: true,
+                                 today: model.today, calendar: model.calendar)
+                    }
+                    .frame(height: 46)
+                    .formRow()
+                    FormDivider()
+                    HStack {
+                        FormLabel("Billing stopped", isFocused: false)
+                        Spacer()
+                        DatePill(date: $draft.billingStopDate, isSet: $draft.hasBillingStop, allowsClear: true,
+                                 today: model.today, calendar: model.calendar)
                     }
                     .frame(height: 46)
                     .formRow()
                 }
 
-                FormDivider()
-                HStack {
-                    FormLabel("Remind me", isFocused: false)
-                    Spacer()
-                    // Four segments, and a fifth for a lead that has none of its own.
-                    let reminderSwitch = SubscriptionReminderSwitch(
-                        stored: draft.reminderLeadDays,
-                        defaultLead: model.document.settings.defaultReminderLeadDays
-                    )
-                    DSSegmentedSwitch(
-                        options: reminderSwitch.segments.map { ($0.days, $0.title) },
-                        selection: reminderSwitch.selected,
-                        onSelect: { draft.reminderLeadDays = $0 },
-                        accessibilityLabel: "Remind me",
-                        itemHeight: 24,
-                        itemPadding: 10,
-                        trackFill: DS.Palette.bg100
-                    )
+                if draft.status.isBilling {
+                    FormDivider()
+                    HStack {
+                        FormLabel("Remind me", isFocused: false)
+                        Spacer()
+                        // Four segments, and a fifth for a lead that has none of its own.
+                        let reminderSwitch = SubscriptionReminderSwitch(
+                            stored: draft.reminderLeadDays,
+                            defaultLead: model.document.settings.defaultReminderLeadDays
+                        )
+                        DSSegmentedSwitch(
+                            options: reminderSwitch.segments.map { ($0.days, $0.title) },
+                            selection: reminderSwitch.selected,
+                            onSelect: { draft.reminderLeadDays = $0 },
+                            accessibilityLabel: "Remind me",
+                            itemHeight: 24,
+                            itemPadding: 10,
+                            trackFill: DS.Palette.bg100
+                        )
+                    }
+                    .frame(height: 46)
+                    .formRow()
                 }
-                .frame(height: 46)
-                .formRow()
+
+                if showsPaymentMethod {
+                    FormDivider()
+                    textRow("Payment method", text: $draft.paymentMethod, prompt: "Card", field: .paymentMethod, mono: false)
+                }
 
                 FormDivider()
                 textRow("Account page", text: $draft.manageURLText, prompt: "netflix.com/account", field: .account, mono: true)
@@ -911,9 +1059,28 @@ struct SubscriptionForm: View {
         draft.reminderLeadDays ?? model.document.settings.defaultReminderLeadDays
     }
 
+    private var statusChoices: [(Status, String)] {
+        let standard: [(Status, String)] = [(.active, "Active"), (.trial, "Trial")]
+        if case .add(let prefill) = mode, prefill.status != nil { return standard + [(.cancelled, "Cancelled")] }
+        return draft.status.isBilling ? standard : standard + [(.cancelled, "Cancelled")]
+    }
+
+    private var selectedStatus: Status {
+        draft.status.isBilling ? draft.status : .cancelled
+    }
+
+    private var showsPaymentMethod: Bool {
+        switch mode {
+        case .add(let prefill): prefill.paymentMethod != nil
+        case .edit(let subscription, _, let prefill): !subscription.paymentMethod.isEmpty || prefill?.paymentMethod != nil
+        case .duplicate(let subscription): !subscription.paymentMethod.isEmpty
+        }
+    }
+
     private func selectStatus(_ status: Status) {
-        if !draft.status.isBilling {
-            // Back from cancelled: billing again, with no stop and no end.
+        guard status != selectedStatus else { return }
+        if !draft.status.isBilling || !status.isBilling {
+            // Dates from the old status do not apply after the transition.
             draft.hasBillingStop = false
             draft.hasEndDate = false
             beforeCancel = nil
@@ -927,20 +1094,49 @@ struct SubscriptionForm: View {
     }
 
     private var moreSummary: String {
-        let reminder = switch reminderDays {
+        guard draft.status.isBilling else { return draft.status.displayName }
+        return "\(draft.status.displayName) · \(reminderSummary)"
+    }
+
+    private var reminderSummary: String {
+        switch reminderDays {
         case Subscription.noReminder: "No reminder"
         case 0: "Remind on the day"
         case 1: "Remind 1 day"
         case 7: "Remind 1 week"
         default: "Remind \(reminderDays) days"
         }
-        return "\(draft.status.displayName) · \(reminder)"
+    }
+
+    /// A price or a date the preview's price card still needs: the sheet cannot save yet.
+    private var isPriceBlocked: Bool {
+        #if OBOLO_MAIL_PREVIEW
+        return PriceCardPresentation.blocker(draft, earlierUnpicked: earlierDateUnpicked) != nil
+        #else
+        return false
+        #endif
     }
 
     // MARK: - Save
 
     private func submit() {
-        guard model.activeSheet?.id == sheetID, let subscription = draft.subscription() else { return }
+        #if OBOLO_MAIL_PREVIEW
+        // ↩ straight from the Name field never leaves it: a name typed out exactly is filled
+        // from the list here, by the same rule, and takes the logo the list keeps.
+        if isNew, let service = services.service(named: draft.name) {
+            fill(from: service, setsName: false)
+            websiteChanged()
+        }
+        #endif
+        guard hasConfirmedCycle, !isPriceBlocked, model.activeSheet?.id == sheetID,
+              let subscription = draft.subscription() else { return }
+        #if OBOLO_MAIL_PREVIEW
+        // Import's demo: the sheet is real, the row it saves stays in the demo.
+        if original == nil, model.mailImport.keepsDemoRow(subscription, sheetID: sheetID) {
+            close()
+            return
+        }
+        #endif
         if let original {
             model.update(subscription)
             // In Logo mode only (a letter or an icon the person chose stays as it is): a
@@ -966,11 +1162,14 @@ struct SubscriptionForm: View {
             if let copy, added.icon.imageFilename != nil {
                 needsLogo = copy.effectiveDomain != added.effectiveDomain
             }
-            if !storeFetchedLogo(for: added), needsLogo, added.effectiveDomain != nil {
-                Task { await model.fetchLogo(for: added.id) }
-            }
+            let storedLogo = storeFetchedLogo(for: added)
             close()
             onAdded(added)
+            // Re-check after `onAdded`: Import may have already applied its cached logo.
+            let alreadyHasLogo = storedLogo || (copy == nil && model.subscription(added.id)?.icon != .initial)
+            if !alreadyHasLogo, needsLogo, added.effectiveDomain != nil {
+                Task { await model.fetchLogo(for: added.id) }
+            }
         }
     }
 
@@ -1414,3 +1613,537 @@ private struct DangerFillStyle: ButtonStyle {
     }
     return MainWindow(model: model)
 }
+
+#if OBOLO_MAIL_PREVIEW
+// MARK: - Card 2 in the preview app: prices newest first
+
+/// The price card of the preview app, the same in Add, Add from Import and Edit: the
+/// prices as one list, newest first, then the price buttons, Every and the confirmed next
+/// charge. Every word and decision comes from `PriceCardPresentation`; the draft and what
+/// it saves are the same as with `moneyCard`.
+extension SubscriptionForm {
+    private typealias Prices = PriceCardPresentation
+
+    private var priceCard: some View {
+        let rows = Prices.rows(draft)
+        return FormCard {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { FormDivider() }
+                if row.isCurrent {
+                    currentPriceRow(row)
+                } else {
+                    olderPriceRow(row)
+                }
+                priceHint(for: row)
+            }
+
+            if let buttons = Prices.buttons(draft, earlierUnpicked: earlierDateUnpicked, kind: isEditing ? .edit : .add) {
+                FormDivider()
+                HStack(spacing: 6) {
+                    Spacer()
+                    if let quiet = buttons.quiet {
+                        Button(quiet.title) { perform(quiet) }
+                            .buttonStyle(QuietTextButtonStyle())
+                            .dsFocusRing(Capsule())
+                    }
+                    Button { perform(buttons.pill) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus").font(.system(size: 11))
+                            Text(buttons.pill.title)
+                        }
+                    }
+                    .buttonStyle(DSSecondaryButtonStyle(height: 28, mono: true))
+                    .dsFocusRing(Capsule())
+                }
+                .frame(height: 44)
+                .formRow()
+            }
+
+            FormDivider()
+            everyPillRow
+
+            if isOtherCycle {
+                FormDivider()
+                otherCycleRow
+            }
+
+            if draft.status == .active, let next = draft.nextRenewalDate {
+                FormDivider()
+                HStack(spacing: 10) {
+                    FormLabel("Confirmed next charge", isFocused: false)
+                    Spacer()
+                    Text(DateFormatting.full(next.startOfDay(in: model.calendar), calendar: model.calendar))
+                        .font(DSFonts.font(DSFonts.monoRegular, size: 14))
+                        .foregroundStyle(DS.Palette.ink)
+                }
+                .frame(height: 44)
+                .formRow()
+            }
+        }
+        // The list stays in date order, so the top row is always the price in force now.
+        .onChange(of: draft.priceChanges.map(\.date)) { _, _ in
+            let ordered = Prices.ordered(draft.priceChanges)
+            if ordered.map(\.id) != draft.priceChanges.map(\.id) { draft.priceChanges = ordered }
+        }
+    }
+
+    /// Every, as a pill with a menu: the label in the prices' label column, the pill on
+    /// the right. Other… keeps its count and unit under the row.
+    private var everyPillRow: some View {
+        let current: Prices.Every? = hasConfirmedCycle ? Self.every(cycleChoice) : nil
+        let pill = Prices.everyPill(current)
+        return HStack(spacing: 0) {
+            FormLabel("Every", isFocused: false)
+                .fixedSize()
+                .frame(minWidth: 52, alignment: .leading)
+                .padding(.trailing, 10)
+            Spacer(minLength: 12)
+            DSMenuPill(pill.title, isPlaceholder: !pill.isChosen, accessibilityLabel: "Billing cycle",
+                       accessibilityValue: pill.title) {
+                ForEach(Array(Prices.everyMenu.enumerated()), id: \.offset) { index, group in
+                    if index > 0 { Divider() }
+                    ForEach(group, id: \.self) { item in
+                        // A toggle draws the menu's check beside the current cycle.
+                        Toggle(item.menuTitle, isOn: Binding(
+                            get: { current == item },
+                            set: { _ in selectCycle(Self.choice(item)) }
+                        ))
+                    }
+                }
+            }
+        }
+        .frame(height: 44)
+        .formRow()
+    }
+
+    private static func every(_ choice: CycleChoice) -> Prices.Every {
+        switch choice {
+        case .weekly: .weekly
+        case .everyFourWeeks: .fourWeeks
+        case .monthly: .monthly
+        case .quarterly: .quarterly
+        case .yearly: .yearly
+        case .other: .other
+        }
+    }
+
+    private static func choice(_ every: Prices.Every) -> CycleChoice {
+        switch every {
+        case .weekly: .weekly
+        case .fourWeeks: .everyFourWeeks
+        case .monthly: .monthly
+        case .quarterly: .quarterly
+        case .yearly: .yearly
+        case .other: .other
+        }
+    }
+
+    /// The price in force now: the label and date on the left, the big price and the
+    /// currency pill on the right.
+    private func currentPriceRow(_ row: Prices.Row) -> some View {
+        HStack(spacing: 0) {
+            priceLabel(row)
+            priceDatePill(row)
+            removePriceButton(row)
+            Spacer(minLength: 12)
+            PriceField(
+                text: priceBinding(row.source),
+                placeholder: pricePlaceholder(for: Prices.currency(row.source, in: draft)),
+                font: DSTextStyle.numLG.font,
+                height: 40
+            )
+            .focused($focus, equals: field(for: row.source))
+            currencyPill(for: row.source)
+                .padding(.leading, 12)
+        }
+        .frame(height: 56)
+        .formRow()
+    }
+
+    /// An older price: mono, with the currency symbol muted in the pill's slot.
+    private func olderPriceRow(_ row: Prices.Row) -> some View {
+        let rowCurrency = Prices.currency(row.source, in: draft)
+        return HStack(spacing: 0) {
+            priceLabel(row)
+            priceDatePill(row)
+            removePriceButton(row)
+            Spacer(minLength: 12)
+            PriceField(
+                text: priceBinding(row.source),
+                placeholder: pricePlaceholder(for: rowCurrency),
+                font: DSFonts.font(DSFonts.monoRegular, size: 17),
+                height: 22
+            )
+            .focused($focus, equals: field(for: row.source))
+            Text(currencySymbol(for: rowCurrency))
+                .font(DSFonts.font(DSFonts.monoRegular, size: 15))
+                .foregroundStyle(DS.Palette.inkMuted)
+                .lineLimit(1)
+                .frame(minWidth: 34)
+                .frame(minWidth: 48, alignment: .leading)
+                .padding(.leading, 12)
+        }
+        .frame(height: 44)
+        .formRow()
+    }
+
+    /// The label column: just wide enough for SINCE, so the date pills line up close to
+    /// the left; PRICE SINCE takes what it needs.
+    private func priceLabel(_ row: Prices.Row) -> some View {
+        FormLabel(row.label, isFocused: focus == field(for: row.source))
+            .fixedSize()
+            .frame(minWidth: 52, alignment: .leading)
+            .padding(.trailing, 10)
+    }
+
+    /// ⊖ right after the date pill, on every row once there are two prices: it keeps clear
+    /// of the price column. The date picker's "Remove this price" does the same.
+    @ViewBuilder
+    private func removePriceButton(_ row: Prices.Row) -> some View {
+        if row.isRemovable {
+            Button { removePrice(row.source) } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(RemovePriceButtonStyle())
+            .dsFocusRing(Circle())
+            .padding(.leading, 4)
+            .help(Prices.removeTitle)
+            .accessibilityLabel(Prices.removeTitle)
+        }
+    }
+
+    private func priceDatePill(_ row: Prices.Row) -> some View {
+        let isFirst = row.source == .first
+        let opens: Bool = switch row.source {
+        case .first: openingFocus == .firstPayment
+        case .change(let id): id == autoOpenChange
+        }
+        return PriceDatePill(
+            date: dateBinding(row.source),
+            isSet: dateIsSetBinding(row.source),
+            // The first payment may stay unknown, as in today's form.
+            allowsClear: isFirst,
+            today: model.today,
+            calendar: model.calendar,
+            opensOnAppear: opens,
+            onRemove: row.isRemovable ? { removePrice(row.source) } : nil
+        )
+    }
+
+    /// The hints today's form shows: under the price now while it comes from the last
+    /// payment, and under the first payment while it is the date the email suggested.
+    @ViewBuilder
+    private func priceHint(for row: Prices.Row) -> some View {
+        if row.isCurrent, reviewLastPayment {
+            Text("Price from your last payment. Confirm it for future renewals.")
+                .font(.callout)
+                .foregroundStyle(DS.Palette.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 10)
+                .formRow()
+        }
+        if row.source == .first, case .add(let prefill) = mode, prefill.usesPurchaseEmailDate,
+           draft.hasAnchor, draft.anchorDate == prefill.anchorDate {
+            Text("Suggested from your purchase confirmation email.")
+                .font(.callout)
+                .foregroundStyle(DS.Palette.inkMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 10)
+                .formRow()
+        }
+    }
+
+    /// The currency as a 48pt pill, "€ ▾", in the slot the older rows' symbols use.
+    private func currencyPill(for source: Prices.Source) -> some View {
+        let rowCurrency = Prices.currency(source, in: draft)
+        return DSMenuPill(
+            currencySymbol(for: rowCurrency),
+            size: .symbol,
+            accessibilityLabel: "Currency",
+            accessibilityValue: rowCurrency
+        ) {
+            ForEach(model.currencyChoices, id: \.self) { code in
+                Button(code) { Prices.setCurrency(code, for: source, in: &draft) }
+            }
+        }
+    }
+
+    // MARK: Bindings
+
+    private func field(for source: Prices.Source) -> Field {
+        switch source {
+        case .first: .price
+        case .change(let id): .change(id)
+        }
+    }
+
+    private func priceBinding(_ source: Prices.Source) -> Binding<String> {
+        switch source {
+        case .first:
+            return $draft.priceText
+        case .change(let id):
+            return Binding(
+                get: { draft.priceChanges.first { $0.id == id }?.priceText ?? "" },
+                set: { text in
+                    if let index = draft.priceChanges.firstIndex(where: { $0.id == id }) {
+                        draft.priceChanges[index].priceText = text
+                    }
+                }
+            )
+        }
+    }
+
+    /// The first price's date is the stored first payment; a change's is its own.
+    private func dateBinding(_ source: Prices.Source) -> Binding<BillingDay> {
+        switch source {
+        case .first:
+            return $draft.anchorDate
+        case .change(let id):
+            return Binding(
+                get: { draft.priceChanges.first { $0.id == id }?.date ?? draft.anchorDate },
+                set: { day in
+                    if let index = draft.priceChanges.firstIndex(where: { $0.id == id }) {
+                        draft.priceChanges[index].date = day
+                    }
+                }
+            )
+        }
+    }
+
+    private func dateIsSetBinding(_ source: Prices.Source) -> Binding<Bool> {
+        switch source {
+        case .first:
+            // "Pick date" while the first payment is unknown, or an earlier price waits for its own.
+            return Binding(
+                get: { Prices.isDatePicked(.first, in: draft, earlierUnpicked: earlierDateUnpicked) },
+                set: { isSet in
+                    draft.hasAnchor = isSet
+                    if isSet { earlierDateUnpicked = false }
+                }
+            )
+        case .change:
+            // A change always has its date.
+            return .constant(true)
+        }
+    }
+
+    // MARK: Actions
+
+    private func perform(_ action: Prices.Action) {
+        switch action {
+        case .earlierPrice: addEarlierPrice()
+        case .newPrice: addNewPrice()
+        }
+    }
+
+    /// "+ Earlier price": every price keeps its date, and an empty row below asks for the
+    /// earlier price and the day it started.
+    private func addEarlierPrice() {
+        draft.priceText = SubscriptionDraft.tidied(draft.priceText, currency: draft.currency)
+        apply(Prices.addingEarlierPrice(to: draft, added: earlierAdded), opensPicker: false)
+    }
+
+    /// "+ New price": an empty big field from the next charge; the old price moves down.
+    private func addNewPrice(opensPicker: Bool = false) {
+        apply(Prices.addingNewPrice(to: draft, earlierUnpicked: earlierDateUnpicked, earlierAdded: earlierAdded,
+                                    today: model.today, calendar: model.calendar),
+              opensPicker: opensPicker)
+    }
+
+    private func apply(_ change: Prices.Change, opensPicker: Bool) {
+        draft = change.draft
+        earlierDateUnpicked = change.earlierUnpicked
+        earlierAdded = change.earlierAdded
+        if opensPicker, case .change(let id) = change.focus {
+            autoOpenChange = id
+        } else {
+            let target = field(for: change.focus)
+            Task { @MainActor in focus = target }
+        }
+    }
+
+    // MARK: Services (New only)
+
+    /// The sheet is a New subscription (also from Import); never Edit or Duplicate.
+    private var isNew: Bool {
+        if case .add = mode { return true }
+        return false
+    }
+
+    private var services: ServiceCatalog { model.mailImport.services }
+
+    /// The panel under the Name field, while it is open.
+    @ViewBuilder
+    private func suggestionPanel(under anchor: Anchor<CGRect>?) -> some View {
+        if isNew, suggest.isOpen, let anchor {
+            GeometryReader { proxy in
+                let field = proxy[anchor]
+                ServiceSuggestPanel(
+                    rows: suggest.rows,
+                    highlighted: suggest.highlighted,
+                    category: { model.category(ServiceCatalog.categoryID(for: $0.category, in: model.document.categories)) },
+                    logo: { model.mailImport.serviceLogos.images(for: $0) },
+                    onHover: { suggest.hover($0) },
+                    onPick: { index in
+                        if let service = suggest.click(index) { fill(from: service, setsName: true) }
+                    }
+                )
+                // Its left edge under the name's first letter, just below the field.
+                .offset(x: field.minX, y: field.maxY + 10)
+            }
+        }
+    }
+
+    /// Fills the name (from a pick) and the website, category and account page the user has
+    /// not made their own, by `ServiceFill`'s rule.
+    private func fill(from service: ServiceCatalog.Service, setsName: Bool) {
+        let categoryID = ServiceCatalog.categoryID(for: service.category, in: model.document.categories)
+        (draft, serviceFill) = serviceFill.applying(service, categoryID: categoryID, to: draft, setsName: setsName)
+    }
+
+    /// The Name field changed while it had focus: the panel follows what was typed.
+    private func nameChanged() {
+        guard isNew, focus == .name else { return }
+        suggest.typed(draft.name, in: services)
+    }
+
+    /// Focus moved. Leaving Name closes the panel, and a name that is a service's exactly
+    /// fills what the user has not made their own.
+    private func focusChanged(from left: Field?, to new: Field?) {
+        guard isNew, left == .name, new != .name else { return }
+        suggest.close()
+        if let service = services.service(named: draft.name) { fill(from: service, setsName: false) }
+    }
+
+    /// A key while the panel shows: true when the panel used it.
+    private func suggestKey(_ key: ServiceSuggest.Key) -> Bool {
+        guard isNew, focus == .name else { return false }
+        switch suggest.press(key, typed: draft.name) {
+        case .passOn: return false
+        case .handled: return true
+        case .pick(let service):
+            fill(from: service, setsName: true)
+            return true
+        }
+    }
+
+    /// The panel opened or closed: its keys go to it only while it shows.
+    private func suggestOpenChanged(_ open: Bool) {
+        if open {
+            suggestKeys.start { suggestKey($0) }
+        } else {
+            suggestKeys.stop()
+        }
+    }
+
+    /// The website changed: a logo the service list keeps for it is shown at once, with no
+    /// request. Anything else is fetched after Save, as before.
+    private func websiteChanged() {
+        guard isNew, let domain = draftDomain, fetchedLogoDomain != domain, Self.isLogoMode(draft.icon),
+              let cached = model.mailImport.serviceLogos.logo(for: domain) else { return }
+        fetchedLogo = AppModel.FetchedLogo(logo: cached.data.logo, dark: cached.data.dark)
+        fetchedLogoDomain = domain
+    }
+
+    /// The sheet opened: a New one starts the service logo prefetch (once per launch).
+    private func suggestAppeared() {
+        guard isNew else { return }
+        model.mailImport.startServiceLogos(model)
+        websiteChanged()
+    }
+
+    /// A click on the sheet outside every control. One that lands in a text field is that
+    /// field's own, whatever the gesture says.
+    private func leaveField() {
+        if let event = NSApp.currentEvent,
+           let hit = event.window?.contentView?.hitTest(event.locationInWindow),
+           hit is NSText || hit is NSTextField {
+            return
+        }
+        focus = nil
+    }
+
+    /// "Remove this price", from the ⊖ or a row's date picker.
+    private func removePrice(_ source: Prices.Source) {
+        if focus == field(for: source) { focus = nil }
+        (draft, earlierDateUnpicked, earlierAdded) = Prices.removing(source, from: draft, earlierUnpicked: earlierDateUnpicked,
+                                                                    added: earlierAdded)
+    }
+}
+
+/// A price, right-aligned in a field of a set height. Not single-line mode (`lineLimit(1)`):
+/// with a large font that mode draws the text above the field, cut off by the card's edge.
+private struct PriceField: View {
+    @Binding var text: String
+    let placeholder: String
+    let font: Font
+    let height: CGFloat
+
+    var body: some View {
+        TextField("", text: $text)
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.trailing)
+            .font(font)
+            .foregroundStyle(DS.Palette.ink)
+            .frame(height: height)
+            // The field's own prompt ignores the alignment and sits on the left: this one
+            // is drawn where the price will be.
+            .background(alignment: .trailing) {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .font(font)
+                        .foregroundStyle(DS.Palette.inkDisabled)
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityLabel(placeholder)
+    }
+}
+
+/// The ⊖ that removes a price: a 16pt glyph in a 26pt circle, `inkDisabled` at rest and
+/// `danger` on hover, so it stays quiet beside the date.
+private struct RemovePriceButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label(configuration: configuration)
+    }
+
+    private struct Label: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(isHovering || configuration.isPressed ? DS.Palette.danger : DS.Palette.inkDisabled)
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+                .onHover { isHovering = $0 }
+        }
+    }
+}
+
+/// A quiet text button: mono, `inkMuted`, no border; `ink` on hover.
+private struct QuietTextButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label(configuration: configuration)
+    }
+
+    private struct Label: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .dsStyle(.column)
+                .foregroundStyle(isHovering || configuration.isPressed ? DS.Palette.ink : DS.Palette.inkMuted)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .contentShape(Capsule())
+                .onHover { isHovering = $0 }
+        }
+    }
+}
+#endif

@@ -47,6 +47,7 @@ public struct SubscriptionDraft: Equatable, Sendable {
     public var cycle: BillingCycle
     public var hasAnchor: Bool
     public var anchorDate: BillingDay
+    public let nextRenewalDate: BillingDay?
     public var status: Status
     /// The two halves of `Subscription.billingStoppedOn`, so that "unknown" stays
     /// expressible: a row can be cancelled without anybody remembering when it last
@@ -65,6 +66,8 @@ public struct SubscriptionDraft: Equatable, Sendable {
     public var notes: String
     /// Preserves the subscription's identity, creation time and stored price dates.
     private let original: Subscription
+    private let prefilledPriceStart: BillingDay?
+    private let prefilledAnchor: BillingDay?
 
     public var startingPrice: Decimal? { Self.parsePrice(priceText, currency: currency) }
 
@@ -109,13 +112,19 @@ public struct SubscriptionDraft: Equatable, Sendable {
         // Editing the first payment moves the starting price with it.
         let createdDay = BillingDay(subscription.createdAt, calendar: calendar)
         original = subscription
-        let timeline: [(date: BillingDay, price: Decimal, currency: String)] =
-            subscription.priceChanges.map { ($0.effectiveFrom, $0.price, $0.currency) }
-            + [(
+        let prefilledRates = prefill?.priceTimeline.sorted { $0.effectiveFrom < $1.effectiveFrom } ?? []
+        prefilledPriceStart = prefilledRates.first?.effectiveFrom
+        prefilledAnchor = prefill?.anchorDate
+        let timeline: [(date: BillingDay, price: Decimal, currency: String)]
+        if prefilledRates.isEmpty {
+            timeline = subscription.priceChanges.map { ($0.effectiveFrom, $0.price, $0.currency) } + [(
                 subscription.currentPriceStart ?? createdDay,
                 subscription.price,
                 subscription.currency
             )]
+        } else {
+            timeline = prefilledRates.map { ($0.effectiveFrom, $0.price, $0.currency) }
+        }
 
         let start = timeline[0]
         priceText = isNew && start.price == 0 ? "" : Self.format(start.price, currency: start.currency)
@@ -136,22 +145,30 @@ public struct SubscriptionDraft: Equatable, Sendable {
         // question instead of answering it wrongly.
         hasAnchor = isNew ? false : subscription.anchorDate != nil
         anchorDate = subscription.anchorDate ?? createdDay
-        status = subscription.status
-        hasBillingStop = subscription.billingStoppedOn != nil
-        billingStopDate = subscription.billingStoppedOn ?? createdDay
-        hasEndDate = subscription.endsOn != nil
-        endDate = subscription.endsOn ?? createdDay
+        nextRenewalDate = prefill?.nextRenewalDate
+        status = prefill?.status == .paused ? .cancelled : prefill?.status ?? subscription.status
+        let importedStop = prefill?.billingStoppedOn ?? subscription.billingStoppedOn
+        hasBillingStop = importedStop != nil
+        billingStopDate = importedStop ?? createdDay
+        let importedEnd = prefill?.endsOn ?? subscription.endsOn
+        hasEndDate = importedEnd != nil
+        endDate = importedEnd ?? createdDay
         isEstimate = subscription.isEstimate
         reminderLeadDays = subscription.reminderLeadDays
-        paymentMethod = subscription.paymentMethod
+        paymentMethod = prefill?.paymentMethod ?? subscription.paymentMethod
         manageURLText = subscription.manageURL?.absoluteString ?? ""
         websiteText = subscription.website ?? ""
         notes = subscription.notes
         if let name = prefill?.name { self.name = name }
-        if let price = prefill?.price {
-            priceText = Self.format(price, currency: prefill?.currency ?? currency)
+        if let website = prefill?.website { websiteText = website }
+        if let categoryID = prefill?.categoryID { self.categoryID = categoryID }
+        if let manageURLText = prefill?.manageURLText { self.manageURLText = manageURLText }
+        if prefilledRates.isEmpty {
+            if let price = prefill?.price {
+                priceText = Self.format(price, currency: prefill?.currency ?? currency)
+            }
+            if let currency = prefill?.currency { self.currency = currency }
         }
-        if let currency = prefill?.currency { self.currency = currency }
         if let cycle = prefill?.cycle { self.cycle = cycle }
         if let anchorDate = prefill?.anchorDate {
             hasAnchor = true
@@ -194,8 +211,12 @@ public struct SubscriptionDraft: Equatable, Sendable {
         // makes it answer for every charge below the first change, which is what it
         // means, without inventing an anchor date the user did not give.
         let anchor = hasAnchor ? anchorDate : nil
-        let retainedStart = anchor == original.anchorDate ? original.priceChanges.first?.effectiveFrom : nil
-        let startDate = retainedStart ?? anchor ?? timeline.first?.date ?? anchorDate
+        // An observed rate start is independent of the first payment.
+        let importedStart = anchor == prefilledAnchor ? prefilledPriceStart : nil
+        let retainedStart = anchor == original.anchorDate
+            ? original.priceChanges.first?.effectiveFrom ?? original.currentPriceSince
+            : nil
+        let startDate = importedStart ?? retainedStart ?? anchor ?? timeline.first?.date ?? anchorDate
         timeline.insert((startDate, price, code), at: 0)
 
         // The store keeps the *current* price plus everything before it.
@@ -205,7 +226,7 @@ public struct SubscriptionDraft: Equatable, Sendable {
         }
         let currentPriceSince: BillingDay?
         if history.isEmpty {
-            currentPriceSince = original.priceChanges.isEmpty ? original.currentPriceSince : nil
+            currentPriceSince = importedStart ?? (original.priceChanges.isEmpty ? original.currentPriceSince : nil)
         } else if !original.priceChanges.isEmpty, current.date == original.currentPriceStart, anchor == original.anchorDate {
             currentPriceSince = original.currentPriceSince
         } else {
@@ -280,13 +301,25 @@ public struct SubscriptionDraft: Equatable, Sendable {
         }
     }
 
+    /// Schedule anchors implied by the draft so far: `anchorDate`, followed by every off-cycle
+    /// price-change start date after it.
+    public func scheduleAnchors(calendar: Calendar) -> [Date] {
+        RenewalSchedule.anchors(
+            initial: anchorDate.startOfDay(in: calendar),
+            changes: priceChanges.map { $0.date.startOfDay(in: calendar) },
+            cycle: cycle,
+            calendar: calendar
+        )
+    }
+
     /// Where a new price change goes: the plan's first payment after the latest date on file,
-    /// on the plan's own schedule from its first payment. A week on for a weekly plan, and a
-    /// month-end plan keeps its month ends: 31 Jan, then 28 Feb, then 31 Mar.
+    /// on the plan's own schedule (following any billing-day reset on an earlier change).
     public func nextPriceChangeDay(calendar: Calendar) -> BillingDay {
         let last = (priceChanges.map(\.date).max() ?? anchorDate).startOfDay(in: calendar)
         let after = calendar.date(byAdding: .day, value: 1, to: last) ?? last
         let date = RenewalSchedule.nextPayment(
+            anchors: scheduleAnchors(calendar: calendar), cycle: cycle, today: after, calendar: calendar
+        ) ?? RenewalSchedule.nextPayment(
             anchor: anchorDate.startOfDay(in: calendar), cycle: cycle, today: after, calendar: calendar
         )
         return BillingDay(date, calendar: calendar)

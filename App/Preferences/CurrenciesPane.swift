@@ -37,7 +37,7 @@ struct CurrenciesPane: View {
     private var money: some View {
         PrefSection("Base currency") {
             PrefRow("Base currency", "Obolo converts each amount to this currency before it adds the totals.") {
-                PrefMenu(base, accessibilityLabel: "Base currency") {
+                DSMenuPill(base, size: .small, accessibilityLabel: "Base currency") {
                     Picker("Base currency", selection: baseBinding) {
                         ForEach(preferredCurrencies, id: \.self) { code in
                             Text(currencyLabel(code)).tag(code)

@@ -287,7 +287,7 @@ struct SyncMergeTests {
         // The cloud library moved to USD, and to version 2.
         var ancestor = Self.document()
         ancestor.preferences.baseCurrency = "USD"
-        ancestor.schemaVersion = 2
+        ancestor.schemaVersion = SyncedDocument.currentSchemaVersion
         ancestor.manualRates["CHF"] = SyncedManualRate(value: Fixed.money("1.25"), updatedAt: Fixed.today, base: "USD")
         let local = ancestor
         // An Obolo 1.0 sends the 1 CHF = 1 EUR it had queued, with no currency.
@@ -315,7 +315,7 @@ struct SyncMergeTests {
         // The cloud library moved from EUR to USD, and to version 2.
         var ancestor = Self.document()
         ancestor.preferences.baseCurrency = "USD"
-        ancestor.schemaVersion = 2
+        ancestor.schemaVersion = SyncedDocument.currentSchemaVersion
         let local = ancestor
         // An Obolo 1.0 on EUR sends the 1 USD = 0.80 EUR it had queued.
         var remote = ancestor
@@ -345,7 +345,7 @@ struct SyncMergeTests {
     func turnedRoundRateKeepsTheOther() throws {
         var ancestor = Self.document()
         ancestor.preferences.baseCurrency = "USD"
-        ancestor.schemaVersion = 2
+        ancestor.schemaVersion = SyncedDocument.currentSchemaVersion
         // 1 EUR = 0.85 GBP, typed before the move to USD.
         ancestor.manualRates["EUR"] = SyncedManualRate(value: Fixed.money("0.85"), updatedAt: Fixed.today, base: "GBP")
         var remote = ancestor
@@ -377,7 +377,7 @@ struct SyncMergeTests {
     func overdeterminedRateReplacesOne() throws {
         var ancestor = Self.document()
         ancestor.preferences.baseCurrency = "USD"
-        ancestor.schemaVersion = 2
+        ancestor.schemaVersion = SyncedDocument.currentSchemaVersion
         let euro = SyncedManualRate(value: Fixed.money("0.85"), updatedAt: Fixed.today, base: "GBP")
         ancestor.manualRates["EUR"] = euro
         ancestor.manualRates["GBP"] = SyncedManualRate(value: Fixed.money("1.50"), updatedAt: Fixed.today, base: "USD")
@@ -412,7 +412,7 @@ struct SyncMergeTests {
     func loopingRate() throws {
         var ancestor = Self.document()
         ancestor.preferences.baseCurrency = "USD"
-        ancestor.schemaVersion = 2
+        ancestor.schemaVersion = SyncedDocument.currentSchemaVersion
         // 1 EUR = 0.80 GBP; the pound has a downloaded rate here, which iCloud doesn't carry.
         let euro = SyncedManualRate(value: Fixed.money("0.80"), updatedAt: Fixed.today, base: "GBP")
         ancestor.manualRates["EUR"] = euro
@@ -503,7 +503,7 @@ struct SyncMergeTests {
     func unknownRateTakesTheCurrencyPicked() throws {
         var ancestor = Self.document()
         ancestor.preferences.baseCurrency = "USD"
-        ancestor.schemaVersion = 2
+        ancestor.schemaVersion = SyncedDocument.currentSchemaVersion
         var remote = ancestor
         remote.manualRates["CHF"] = SyncedManualRate(value: 1, updatedAt: Fixed.today)
         let conflict = try #require(try Self.merge(base: ancestor, local: ancestor, remote: remote).conflicts.first)
@@ -524,14 +524,33 @@ struct SyncMergeTests {
         #expect(SyncedManualRate(value: Fixed.money("1.25"), updatedAt: Fixed.today, base: "EUR").quote(locale: locale) == "1.25 EUR")
     }
 
-    @Test("Merged data is this build's version, so Obolo 1.0 stops at it instead of misreading a rate")
+    @Test("Merged data is this build's version, so older clients stop at it instead of misreading newer records")
     func schemaGoesUp() throws {
         var old = Self.document()
         old.schemaVersion = 1
         let result = try Self.merge(base: old, local: old, remote: old)
-        #expect(SyncedDocument.currentSchemaVersion == 2 && result.document.schemaVersion == 2)
+        #expect(SyncedDocument.currentSchemaVersion == 3 && result.document.schemaVersion == 3)
         #expect(result.conflicts.isEmpty)
         #expect(result.changesForRemoteStore.changes.contains { $0.recordID == .preferences })
+    }
+
+    @Test("A four-week subscription projects at schema 3 and round-trips through sync")
+    func fourWeekSubscriptionUsesSchema3() throws {
+        var doc = StoreDocument.initial()
+        doc.subscriptions.append(Subscription(
+            name: "Gym",
+            categoryID: doc.fallbackCategoryID,
+            price: Fixed.money("14.99"),
+            currency: "EUR",
+            cycle: .everyFourWeeks,
+            createdAt: Fixed.today
+        ))
+        let projected = SyncedDocument(document: doc)
+        #expect(projected.schemaVersion == 3)
+        let encoded = try JSONEncoder().encode(projected)
+        let decoded = try JSONDecoder().decode(SyncedDocument.self, from: encoded)
+        #expect(decoded == projected)
+        #expect(decoded.subscriptions.first?.cycle == .everyFourWeeks)
     }
 
     @Test func mergeNormalizesPortableData() throws {

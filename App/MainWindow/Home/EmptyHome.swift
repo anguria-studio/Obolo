@@ -144,8 +144,8 @@ private struct EmptySpendPanel: View {
     }
 }
 
-/// "Add subscription" and "Import CSV", the two ways into an empty list: on Home and
-/// on All.
+/// "Add subscription" and "Import CSV" ("Import…" in the Mail preview), the two ways into
+/// an empty list: on Home and on All.
 struct EmptyStateActions: View {
     let model: AppModel
 
@@ -154,9 +154,16 @@ struct EmptyStateActions: View {
             Button("Add subscription") { model.presentAdd() }
                 .buttonStyle(DSPrimaryButtonStyle(height: 32))
                 .dsFocusRing(Capsule())
+            #if OBOLO_MAIL_PREVIEW
+            // Import: email and files, the existing CSV import from File and Settings.
+            Button("Import…") { model.openImport() }
+                .buttonStyle(DSSecondaryButtonStyle(height: 32))
+                .dsFocusRing(Capsule())
+            #else
             Button("Import CSV") { ImportCoordinator.chooseAndPreview(model: model) }
                 .buttonStyle(DSSecondaryButtonStyle(height: 32))
                 .dsFocusRing(Capsule())
+            #endif
         }
         .fixedSize()
     }

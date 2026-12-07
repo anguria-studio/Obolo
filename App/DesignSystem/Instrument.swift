@@ -431,15 +431,18 @@ struct DSDangerButtonStyle: ButtonStyle {
 struct DSSecondaryButtonStyle: ButtonStyle {
     var height: CGFloat = DS.Size.control
     var mono = false
+    /// The padding left and right of the label; nil: the style's own (14, or 12 in mono).
+    var sidePadding: CGFloat? = nil
 
     func makeBody(configuration: Configuration) -> some View {
-        DSSecondaryButton(configuration: configuration, height: height, mono: mono)
+        DSSecondaryButton(configuration: configuration, height: height, mono: mono, sidePadding: sidePadding)
     }
 
     private struct DSSecondaryButton: View {
         let configuration: ButtonStyleConfiguration
         let height: CGFloat
         let mono: Bool
+        let sidePadding: CGFloat?
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovering = false
 
@@ -447,7 +450,7 @@ struct DSSecondaryButtonStyle: ButtonStyle {
             configuration.label
                 .dsStyle(mono ? .column : .button)
                 .foregroundStyle(DS.Palette.ink)
-                .padding(.horizontal, mono ? 12 : 14)
+                .padding(.horizontal, sidePadding ?? (mono ? 12 : 14))
                 .frame(height: height)
                 .background(Capsule().fill(configuration.isPressed ? DS.Palette.bg400 : isHovering ? DS.Palette.bg300 : .clear))
                 .overlay(Capsule().strokeBorder(DS.Palette.lineStrong, lineWidth: DS.hairline))

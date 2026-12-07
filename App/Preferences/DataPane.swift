@@ -24,11 +24,24 @@ struct DataPane: View {
     /// A conflict whose iCloud rate needs the currency it was typed in.
     @State private var quotingConflict: SyncConflict?
     @State private var cloudSyncActionInProgress = false
+    #if OBOLO_MAIL_PREVIEW
+    @Environment(\.openWindow) private var openWindow
+    /// The saved email account whose Remove… asks for confirmation.
+    @State private var removingAccount: SavedEmailAccount?
+    #endif
 
     var body: some View {
         PrefPage(tab: .data) {
+            #if OBOLO_MAIL_PREVIEW
+            // Import and Export lead, as the Settings board draws them; iCloud, Backup and
+            // the store keep their places after them.
+            importSection
+            exportSection
+            cloudSync
+            #else
             cloudSync
             csv
+            #endif
             backup
             store
         }
@@ -161,6 +174,106 @@ struct DataPane: View {
             PrefFootnote("You can also drop a CSV anywhere on the Obolo window.")
         }
     }
+
+    #if OBOLO_MAIL_PREVIEW
+    // MARK: - Import and Export
+
+    private var importSection: some View {
+        PrefSection("Import") {
+            let accounts = model.mailImport.setup.accounts
+            PrefRow(
+                EmailSetupPresentation.settingsTitle,
+                EmailSetupPresentation.settingsDescription(accounts, now: Date())
+            ) {
+                Button(EmailSetupPresentation.settingsButton) { scanEmail(hasAccounts: !accounts.isEmpty) }
+                    .prefButton()
+            }
+
+            ForEach(accounts) { account in
+                PrefRow(account.address, EmailSetupPresentation.settingsAccountDescription(account)) {
+                    Button(EmailSetupPresentation.removeButton, role: .destructive) { removingAccount = account }
+                        .prefButton(destructive: true)
+                        .accessibilityLabel(EmailSetupPresentation.removeLabel(account))
+                }
+            }
+
+            lastScanRow
+
+            PrefRow("Files", MailFinderPresentation.filesDescription) {
+                Button("Choose files…") { chooseFiles() }
+                    .prefButton()
+                    .disabled(!model.mailImport.canChooseFiles)
+                    .help(model.mailImport.chooseFilesUnavailableReason ?? "")
+            }
+
+            PrefRow(
+                "Spreadsheet",
+                "A CSV exported from Obolo, or your own. You see each row before Obolo adds it."
+            ) {
+                Button("Import CSV…") { ImportCoordinator.chooseAndPreview(model: model) }
+                    .prefButton()
+            }
+        } footer: {
+            PrefFootnote("Everything is read on this Mac. You can also drop a CSV anywhere on the Obolo window. File › Import… (⇧⌘I).")
+        }
+        .confirmationDialog(
+            removingAccount.map(EmailSetupPresentation.removeTitle) ?? "",
+            isPresented: Binding(get: { removingAccount != nil }, set: { if !$0 { removingAccount = nil } }),
+            titleVisibility: .visible,
+            presenting: removingAccount
+        ) { account in
+            Button("Remove", role: .destructive) { model.mailImport.removeAccount(account) }
+            Button("Cancel", role: .cancel) {}
+        } message: { account in
+            Text(EmailSetupPresentation.removeMessage(account))
+        }
+    }
+
+    private var exportSection: some View {
+        PrefSection("Export") {
+            PrefRow(
+                "Export as CSV",
+                "Every subscription and its price history, to open in Numbers or keep as a backup."
+            ) {
+                Button("Export…") { exportCSV() }
+                    .prefButton()
+            }
+        }
+    }
+
+    /// What Import keeps of its last scan, with Clear. Follows the store as scans end.
+    private var lastScanRow: some View {
+        let mailImport = model.mailImport
+        let busy = mailImport.finder.phase == .scanning || mailImport.finder.phase == .connecting
+        let row = MailFinderPresentation.keptRow(keptEnd: mailImport.kept.keptEnd,
+                                                 scanning: busy, now: Date())
+        return PrefRow("Last scan", row.description) {
+            Button("Clear") { mailImport.clearKeptResults() }
+                .prefButton()
+                .disabled(!row.canClear)
+                .help(row.help ?? "")
+        }
+    }
+
+    /// The picker, then the main window on Import reading the chosen files.
+    private func chooseFiles() {
+        model.mailImport.chooseFiles {
+            MainWindowPresenter.present {
+                openWindow(id: OboloWindow.main)
+            }
+            model.openImport()
+        }
+    }
+
+    /// The main window, on Import: on Start when no email account is saved.
+    private func scanEmail(hasAccounts: Bool) {
+        if !hasAccounts { model.mailImport.showStart() }
+        MainWindowPresenter.present {
+            openWindow(id: OboloWindow.main)
+        }
+        model.openImport()
+    }
+    #endif
 
     // MARK: - Backup
 

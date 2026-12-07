@@ -23,12 +23,16 @@ struct OboloApp: App {
         #endif
         let storeURL: URL
         let deviceStateURL: URL
+        #if !OBOLO_MAIL_PREVIEW
         let cloudSyncStateURL: URL
+        #endif
         let iconsDirectory: URL
         do {
             storeURL = try AppPaths.storeURL()
             deviceStateURL = try AppPaths.deviceStateURL()
+            #if !OBOLO_MAIL_PREVIEW
             cloudSyncStateURL = try AppPaths.cloudSyncStateURL()
+            #endif
             iconsDirectory = try AppPaths.iconsDirectory()
         } catch {
             preconditionFailure(
@@ -38,12 +42,16 @@ struct OboloApp: App {
 
         LogoStore.configureSharedDirectory(iconsDirectory)
         let store = DocumentStore(url: storeURL)
+        #if OBOLO_MAIL_PREVIEW
+        let cloudSyncService = DisabledCloudSyncService()
+        #else
         let cloudSyncService = CloudKitSyncService(
             stateStore: CloudSyncStateStore(url: cloudSyncStateURL),
             libraryStore: store,
             iconsDirectory: iconsDirectory,
             logos: LogoStore.shared
         )
+        #endif
         let model = AppModel(
             store: store,
             deviceStateStore: DeviceStateStore(url: deviceStateURL),
@@ -65,6 +73,52 @@ struct OboloApp: App {
             guard model.isLoaded else { return }
             try? await model.flushSave()
         }
+        #if OBOLO_MAIL_PREVIEW
+        // The results kept from the last scan, never in a demo; then the scan is followed
+        // for the bottom bar, the Dock and the notification. Must run before `MailFinderDemo.start`
+        // so demo setup (e.g. `backgroundDone` unseen chip) is not overwritten.
+        let isDemo = MailFinderDemo.requested != nil
+        let importStore = !isDemo
+            ? (try? ImportResultsStore.defaultDirectory()).map(ImportResultsStore.init(directory:)) : nil
+        // Clear in Settings also removes the container's scan reports (`-scanReports`).
+        // Saved email accounts live in the Keychain, and lookups ask the system resolver;
+        // a demo keeps its own invented accounts in memory and asks no DNS.
+        model.mailImport.dock = ImportDockProgress()
+        model.mailImport.demoLibraryProvider = { MailFinderDemo.library }
+        model.mailImport.isWindowVisible = {
+            guard let window = NSApp.windows.first(where: { $0.identifier == MainWindowIdentityView.identifier }) else { return false }
+            return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        }
+        model.mailImport.postNotice = { state, notice, importOnScreen in
+            let appActive = NSApp.isActive
+            Task {
+                let allowed = NotificationScheduler.allowsNotifications(await NotificationScheduler.authorizationStatus())
+                guard MailFinderPresentation.endNoticeDue(ending: state, isDemo: false, importOnScreen: importOnScreen,
+                                                          appActive: appActive,
+                                                          notificationsAllowed: allowed) else { return }
+                let content = UNMutableNotificationContent()
+                content.title = notice.title
+                content.body = notice.body
+                content.userInfo = [MailFinderPresentation.endNoticeKey: true]
+                let request = UNNotificationRequest(identifier: MailFinderPresentation.endNoticeKey, content: content, trigger: nil)
+                try? await UNUserNotificationCenter.current().add(request)
+            }
+        }
+        model.mailImport.clearDeliveredNotice = {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [MailFinderPresentation.endNoticeKey])
+        }
+        model.mailImport.begin(model: model, store: importStore,
+                               reportsDirectory: importStore == nil ? nil : try? MailScanReport.defaultDirectory(),
+                               accounts: isDemo ? nil : KeychainEmailAccountStore(),
+                               resolver: isDemo ? nil : SystemDNSResolver(),
+                               logoStore: isDemo ? nil : (try? AccountLogoStore.defaultDirectory()).map(AccountLogoStore.init(directory:)),
+                               serviceLogoDirectory: isDemo ? nil : try? ServiceLogoStore.defaultDirectory())
+        // `-finderDemo <state>`: the main window opens on Import, in that state, on synthetic data.
+        if let demo = MailFinderDemo.requested {
+            MailFinderDemo.start(demo, in: model.mailImport, model: model)
+            if demo.opensImport { model.openImport() }
+        }
+        #endif
         // The one-time dark-logo pass, once the document has been read.
         Task { @MainActor in
             while !model.isLoaded { try? await Task.sleep(for: .milliseconds(100)) }
@@ -142,6 +196,11 @@ struct OboloApp: App {
         // own and the taller panes are cut off at the bottom with nothing to scroll.
         .windowResizability(.contentSize)
 
+        Window("Open-Source Licenses", id: OboloWindow.licenses) {
+            ThirdPartyLicensesView()
+        }
+        .defaultSize(width: 760, height: 540)
+
         // The menu bar item is `StatusItemController`: a left click opens the window,
         // a right click shows a menu, which SwiftUI's `MenuBarExtra` cannot do.
     }
@@ -155,6 +214,9 @@ struct OboloApp: App {
         CommandGroup(after: .help) {
             Button("Privacy Policy") {
                 NSWorkspace.shared.open(URL(string: "https://github.com/anguria-studio/Obolo/blob/main/docs/privacy.md")!)
+            }
+            Button("Open-Source Licenses…") {
+                openWindow(id: OboloWindow.licenses)
             }
         }
 
@@ -178,6 +240,10 @@ struct OboloApp: App {
 
         CommandGroup(replacing: .importExport) {
             Group {
+                #if OBOLO_MAIL_PREVIEW
+                Button("Import…") { openImport() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                #endif
                 Button("Import CSV") { importCSV() }
                     .keyboardShortcut("i")
                 Button("Export CSV") { exportCSV() }
@@ -251,6 +317,16 @@ struct OboloApp: App {
     private func exportCSV() {
         CSVExportPanel.run(model: model)
     }
+
+    #if OBOLO_MAIL_PREVIEW
+    /// File › Import…: the main window, on Import.
+    private func openImport() {
+        MainWindowPresenter.present {
+            openWindow(id: OboloWindow.main)
+        }
+        model.openImport()
+    }
+    #endif
 }
 
 // MARK: - Wiring
@@ -325,6 +401,11 @@ private struct AppWiring: ViewModifier {
                     model.closeSubscriptionDetail()
                     OpenMainWindow(model: model, openWindow: openWindow)()
                 }
+            #if OBOLO_MAIL_PREVIEW
+            case .importMail:
+                OpenMainWindow(model: model, openWindow: openWindow)()
+                model.openImport()
+            #endif
             }
         }
     }

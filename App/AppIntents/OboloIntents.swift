@@ -130,6 +130,10 @@ enum OboloIntentRoute: Equatable, Sendable {
     /// Deliberately not an `OboloIntentLink`: the URL scheme is open to every app,
     /// page and script on the Mac, and nothing outside Obolo needs to open a detail.
     case subscription(Subscription.ID)
+    #if OBOLO_MAIL_PREVIEW
+    /// The main window on Import: the notification a scan sends as it ends.
+    case importMail
+    #endif
 }
 
 /// The app's own `studio.anguria.obolo://intent` links: what a Shortcuts action opens
@@ -140,7 +144,11 @@ enum OboloIntentLink: Equatable, Sendable {
     case upcoming
     case addSubscription(SubscriptionFormPrefill)
 
+    #if OBOLO_MAIL_PREVIEW
+    private static let scheme = Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview"
+    #else
     private static let scheme = "studio.anguria.obolo"
+    #endif
     private static let host = "intent"
 
     /// A link with no destination behind it. Opening it only makes SwiftUI build the
@@ -278,6 +286,7 @@ struct OpenUpcomingSubscriptionsIntent: AppIntent {
 
 enum IntentBillingCycle: String, AppEnum {
     case weekly
+    case everyFourWeeks
     case monthly
     case quarterly
     case yearly
@@ -286,6 +295,7 @@ enum IntentBillingCycle: String, AppEnum {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Billing Cycle"
     static let caseDisplayRepresentations: [IntentBillingCycle: DisplayRepresentation] = [
         .weekly: "Weekly",
+        .everyFourWeeks: "Every 4 weeks",
         .monthly: "Monthly",
         .quarterly: "Quarterly",
         .yearly: "Yearly",
@@ -295,6 +305,7 @@ enum IntentBillingCycle: String, AppEnum {
     var billingCycle: BillingCycle {
         switch self {
         case .weekly: .weekly
+        case .everyFourWeeks: .everyFourWeeks
         case .monthly: .monthly
         case .quarterly: .quarterly
         case .yearly: .yearly

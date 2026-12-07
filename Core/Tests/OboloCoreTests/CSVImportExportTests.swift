@@ -114,6 +114,9 @@ struct CSVImportExportTests {
     @Test("Cycles are read from every spelling the contract lists")
     func cycleParsing() {
         #expect(BillingCycle(parsing: "Weekly") == .weekly)
+        #expect(BillingCycle(parsing: "Every 4 weeks") == .everyFourWeeks)
+        #expect(BillingCycle(parsing: BillingCycle.everyFourWeeks.encoded) == .everyFourWeeks)
+        #expect(BillingCycle(parsing: "Every 28 days") == .everyFourWeeks)
         #expect(BillingCycle(parsing: "Monthly") == .monthly)
         #expect(BillingCycle(parsing: "Quarterly") == .quarterly)
         #expect(BillingCycle(parsing: "Yearly") == .yearly)

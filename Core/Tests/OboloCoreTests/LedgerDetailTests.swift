@@ -13,7 +13,7 @@ struct LedgerDetailTests {
         )
         if rose {
             plan.priceChanges = [PriceChange(effectiveFrom: Fixed.billingDay(2026, 3, 10), price: Fixed.money("10"), currency: "EUR")]
-            plan.currentPriceSince = Fixed.billingDay(2026, 6, 1)
+            plan.currentPriceSince = Fixed.billingDay(2026, 6, 10)
         }
         return plan
     }
@@ -100,7 +100,7 @@ struct LedgerDetailTests {
     func periods() {
         let periods = plan(rose: true).pricePeriods(today: Fixed.today, calendar: Fixed.calendar)
         #expect(periods.map(\.price) == [Fixed.money("10"), Fixed.money("12")])
-        #expect(periods.map(\.start) == [Fixed.day(2026, 3, 10), Fixed.day(2026, 6, 1)])
+        #expect(periods.map(\.start) == [Fixed.day(2026, 3, 10), Fixed.day(2026, 6, 10)])
         #expect(periods.map(\.change) == [nil, Fixed.money("2")])
         #expect(periods.map(\.isCurrent) == [false, true])
 

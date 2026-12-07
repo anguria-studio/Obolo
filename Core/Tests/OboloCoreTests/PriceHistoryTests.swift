@@ -549,4 +549,45 @@ struct PriceHistoryTests {
         #expect(decoded.currentPriceSince == PriceHistoryTests.currentPriceFrom)
         #expect(decoded == subscription)
     }
+
+    @Test("A mid-cycle price change re-anchors future renewals by default while keeping prior history")
+    func midCyclePriceChangeReanchorsBillingDay() throws {
+        let cal = Fixed.calendar
+        // Started at 0.99 € on 8 Jun 2026; upgraded mid-cycle to 2.99 € starting 17 Sep 2026 (new billing day: 17th).
+        let sub = Subscription(
+            name: "iCloud+",
+            categoryID: Category.unknown.id,
+            price: Decimal(string: "2.99")!,
+            currency: "EUR",
+            priceChanges: [PriceChange(effectiveFrom: Fixed.billingDay(2026, 6, 8), price: Decimal(string: "0.99")!, currency: "EUR")],
+            currentPriceSince: Fixed.billingDay(2026, 9, 17),
+            cycle: .monthly,
+            anchorDate: Fixed.billingDay(2026, 6, 8),
+            status: .active
+        )
+        let today = Fixed.day(2026, 12, 4)
+        let ledger = Ledger(document: StoreDocument(subscriptions: [sub]), today: today, calendar: cal)
+        let summary = try #require(ledger.summary(id: sub.id))
+
+        // Next payment lands on 17 Dec 2026 (not 8 Dec 2026).
+        #expect(summary.nextPayment == Fixed.day(2026, 12, 17))
+        #expect(sub.activeScheduleAnchor(today: today, calendar: cal) == Fixed.day(2026, 9, 17))
+
+        // Paid history steps on the 8th before 17 Sep (Jun/Jul/Aug/Sep 8 @ 0.99) and on the 17th from 17 Sep (Sep/Oct/Nov 17 @ 2.99).
+        let payments = ledger.payments(for: sub.id)
+        let paidDates = payments.filter { !$0.isNext }.map(\.date)
+        #expect(paidDates == [
+            Fixed.day(2026, 6, 8), Fixed.day(2026, 7, 8), Fixed.day(2026, 8, 8), Fixed.day(2026, 9, 8),
+            Fixed.day(2026, 9, 17), Fixed.day(2026, 10, 17), Fixed.day(2026, 11, 17),
+        ])
+        #expect(payments.last?.isNext == true && payments.last?.date == Fixed.day(2026, 12, 17))
+        #expect(summary.paidSoFar?.count == 7)
+
+        // Draft + SyncedSubscription round-trips preserve the re-anchored schedule.
+        let draft = SubscriptionDraft(sub, isNew: false, calendar: cal)
+        #expect(draft.nextPriceChangeDay(calendar: cal) == Fixed.billingDay(2026, 10, 17))
+        let saved = try #require(draft.subscription())
+        #expect(saved.scheduleAnchors(calendar: cal) == [Fixed.day(2026, 6, 8), Fixed.day(2026, 9, 17)])
+        #expect(SyncedSubscription(saved).subscription.scheduleAnchors(calendar: cal) == [Fixed.day(2026, 6, 8), Fixed.day(2026, 9, 17)])
+    }
 }

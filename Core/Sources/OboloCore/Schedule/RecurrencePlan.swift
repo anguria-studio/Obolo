@@ -54,16 +54,15 @@ public struct RecurrencePlan: Hashable, Sendable {
 
     /// The rule a cycle anchored on this date repeats by.
     ///
-    /// Weekly is the one cadence the calendar cannot lose a day of. Everything else is
-    /// month arithmetic, and the anchor's day-of-month decides whether the rule needs
-    /// the clamp above.
+    /// Week-based cycles stay on the same weekday. For month-based cycles, the
+    /// anchor's day of the month determines whether the rule needs the clamp above.
     public static func plan(for cycle: BillingCycle, anchor: Date, calendar: Calendar) -> RecurrencePlan {
         let day = calendar.component(.day, from: anchor)
         let month = calendar.component(.month, from: anchor)
 
         switch cycle {
-        case .weekly:
-            return RecurrencePlan(frequency: .weekly, interval: 1)
+        case .weekly, .everyFourWeeks:
+            return RecurrencePlan(frequency: .weekly, interval: cycle.weeks ?? 1)
 
         case .yearly, .everyTwoYears:
             let interval = cycle == .yearly ? 1 : 2

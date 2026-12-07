@@ -40,21 +40,45 @@ struct MainWindow: View {
     /// moving on (see `EmptyHomeView`). Forgotten when the window closes.
     @State private var firstSlab: Subscription.ID?
 
+    /// Import, in place of the panel and the bottom bar, while it is on screen. Never over
+    /// the recovery panel.
+    private var showsImport: Bool {
+        #if OBOLO_MAIL_PREVIEW
+        model.isShowingImport && model.storeRecovery == nil
+        #else
+        false
+        #endif
+    }
+
+    /// The panel and the bottom bar.
+    @ViewBuilder
+    private var screen: some View {
+        panel
+            .padding(.horizontal, DS.Size.gutter)
+            .padding(.bottom, model.storeRecovery == nil ? 0 : DS.Size.gutter)
+
+        if model.storeRecovery == nil {
+            WindowBottomBar(
+                model: model,
+                allScope: allScope,
+                search: $search,
+                isAttentionOpen: $isAttentionOpen,
+                onSetDate: { model.presentEdit($0, focus: .firstPayment) }
+            )
+        }
+    }
+
     private var windowContent: some View {
         VStack(spacing: 0) {
-            panel
-                .padding(.horizontal, DS.Size.gutter)
-                .padding(.bottom, model.storeRecovery == nil ? 0 : DS.Size.gutter)
-
-            if model.storeRecovery == nil {
-                WindowBottomBar(
-                    model: model,
-                    allScope: allScope,
-                    search: $search,
-                    isAttentionOpen: $isAttentionOpen,
-                    onSetDate: { model.presentEdit($0, focus: .firstPayment) }
-                )
+            #if OBOLO_MAIL_PREVIEW
+            if showsImport {
+                ImportScreen(model: model)
+            } else {
+                screen
             }
+            #else
+            screen
+            #endif
         }
         .frame(width: DS.Size.window, height: DS.Size.window - DS.Size.topBar)
         .background(DS.Palette.bg100)
@@ -71,7 +95,8 @@ struct MainWindow: View {
         .toolbar {
             WindowToolbar(
                 model: model,
-                showsMonthPicker: !model.hasNoSubscriptions && firstSlab == nil
+                showsMonthPicker: !model.hasNoSubscriptions && firstSlab == nil && !showsImport,
+                showsImport: showsImport
             )
         }
         .toolbar(removing: .title)
@@ -112,6 +137,9 @@ struct MainWindow: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.isFormPresented)
+        #if OBOLO_MAIL_PREVIEW
+        .modifier(ImportWiring(model: model))
+        #endif
         .alert(
             deleteTitle,
             isPresented: deleteAlertPresented,
@@ -125,14 +153,23 @@ struct MainWindow: View {
         // Drop a CSV anywhere on the window. The whole window rather than a strip of it:
         // there is no "drop zone" in this design, and aiming at one would be worse than
         // the gesture it replaces.
+        #if OBOLO_MAIL_PREVIEW
+        // The same one destination, which also takes files for Import to read and shows
+        // the drop overlay while they hover. A backup still goes to `ImportCoordinator`.
+        .modifier(ImportDropTarget(model: model))
+        #else
         .onDrop(of: [.fileURL], isTargeted: nil) { providers, _ in
             ImportCoordinator.handleDrop(providers: providers, model: model)
         }
+        #endif
     }
 
     private var searchAction: (() -> Void)? {
         guard !model.isFormPresented else { return nil }
         return {
+            #if OBOLO_MAIL_PREVIEW
+            model.closeImport()
+            #endif
             if model.isShowingSubscriptionDetail { model.closeSubscriptionDetail() }
             if model.section == .overview || model.section == .calendar { model.section = .all }
             search.pendingOpen = true
@@ -238,9 +275,9 @@ struct MainWindow: View {
             subscriptionForm(.add(prefill), sheetID: sheet.id)
         case .duplicate(let copy):
             subscriptionForm(.duplicate(copy), sheetID: sheet.id)
-        case .edit(let id, let focus):
+        case .edit(let id, let focus, let prefill):
             if let subscription = model.subscription(id) {
-                subscriptionForm(.edit(subscription, focus: focus), sheetID: sheet.id)
+                subscriptionForm(.edit(subscription, focus: focus, prefill: prefill), sheetID: sheet.id)
             }
         case .reactivate(let subscription):
             subscriptionForm(.edit(subscription, focus: .name), sheetID: sheet.id)
@@ -254,12 +291,33 @@ struct MainWindow: View {
             model: model,
             mode: mode,
             sheetID: sheetID,
-            onAdded: landOnAll,
+            onAdded: { added(subscription: $0, sheetID: sheetID) },
             onDeleted: {
+                #if OBOLO_MAIL_PREVIEW
+                // Over Import the sheet closes back onto Import.
+                if showsImport {
+                    model.selectSubscriptionRow(nil)
+                    return
+                }
+                #endif
                 model.section = .all
                 model.selectSubscriptionRow(nil)
             }
         )
+    }
+
+    /// After Add. Over Import the sheet closes back onto Import, at the same scroll position,
+    /// and tells Import which suggestion it stored a row for; elsewhere it lands on All.
+    private func added(subscription: Subscription, sheetID: WindowSheet.ID) {
+        #if OBOLO_MAIL_PREVIEW
+        if showsImport {
+            model.mailImport.sheetSaved(subscription, sheetID: sheetID, model: model)
+            // `add` selects the new row; Import does not open its detail.
+            model.selectSubscriptionRow(nil)
+            return
+        }
+        #endif
+        landOnAll(subscription)
     }
 
     /// After Add: the sheet closes onto All, the filter that holds the new row, and the

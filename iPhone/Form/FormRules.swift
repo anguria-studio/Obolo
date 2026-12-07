@@ -125,7 +125,7 @@ extension SubscriptionDraft {
 /// years, folded onto the cycles the model already names.
 struct FormCycle: Equatable {
     enum Choice: String, CaseIterable {
-        case weekly = "Weekly", monthly = "Monthly", quarterly = "Quarterly", yearly = "Yearly", other = "Other"
+        case weekly = "Weekly", everyFourWeeks = "Every 4 weeks", monthly = "Monthly", quarterly = "Quarterly", yearly = "Yearly", other = "Other"
     }
 
     enum Unit: String, CaseIterable { case months = "Months", years = "Years" }
@@ -141,6 +141,7 @@ struct FormCycle: Equatable {
         start = cycle
         switch cycle {
         case .weekly: choice = .weekly
+        case .everyFourWeeks: choice = .everyFourWeeks
         case .monthly: choice = .monthly
         case .quarterly: choice = .quarterly
         case .yearly: choice = .yearly
@@ -158,6 +159,7 @@ struct FormCycle: Equatable {
     var cycle: BillingCycle? {
         switch choice {
         case .weekly: return .weekly
+        case .everyFourWeeks: return .everyFourWeeks
         case .monthly: return .monthly
         case .quarterly: return .quarterly
         case .yearly: return .yearly

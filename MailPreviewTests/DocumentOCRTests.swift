@@ -1,0 +1,479 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import ImageIO
+import OboloCore
+import PDFKit
+import Testing
+import UniformTypeIdentifiers
+
+/// End-to-end tests for on-device Vision OCR fallback on scanned (image-only) PDFs,
+/// standalone receipt/statement images (PNG/JPEG), and scanned email PDF attachments.
+@Suite struct DocumentOCRTests {
+    // MARK: - Synthetic Raster Image & Scanned PDF Fixtures
+
+    /// Renders positioned text onto a crisp white RGB `CGImage` (no PDF text layer).
+    private static func rasterImage(
+        width: Int = 1190,
+        height: Int = 1684,
+        fontSize: CGFloat = 22,
+        spans: [(x: CGFloat, y: CGFloat, text: String)]
+    ) -> CGImage {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: colorSpace, bitmapInfo: bitmapInfo
+        )!
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        let font = CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+        ]
+        for span in spans {
+            let attrStr = NSAttributedString(string: span.text, attributes: attrs)
+            ctx.textPosition = CGPoint(x: span.x, y: span.y)
+            CTLineDraw(CTLineCreateWithAttributedString(attrStr), ctx)
+        }
+        return ctx.makeImage()!
+    }
+
+    private static func encodeImage(_ image: CGImage, type: UTType) -> Data {
+        let data = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+        return data as Data
+    }
+
+    /// Embeds raster `CGImage` pages into a PDF with ZERO text layer (simulating a scanned PDF).
+    private static func scannedPDF(pages: [CGImage]) -> Data {
+        let data = NSMutableData()
+        var defaultBox = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let consumer = CGDataConsumer(data: data as CFMutableData)!
+        let ctx = CGContext(consumer: consumer, mediaBox: &defaultBox, nil)!
+        for img in pages {
+            let aspect = CGFloat(img.height) / max(1, CGFloat(img.width))
+            var pageBox = CGRect(x: 0, y: 0, width: 595, height: 595 * aspect)
+            let boxData = Data(bytes: &pageBox, count: MemoryLayout<CGRect>.size) as CFData
+            let pageInfo = [kCGPDFContextMediaBox: boxData] as CFDictionary
+            ctx.beginPDFPage(pageInfo)
+            ctx.draw(img, in: pageBox)
+            ctx.endPDFPage()
+        }
+        ctx.closePDF()
+        return data as Data
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value = 0
+        var value: Int { lock.withLock { _value } }
+        func increment() { lock.withLock { _value += 1 } }
+    }
+
+    // MARK: - Digital PDF Must Skip OCR Completely
+
+    @Test func digitalPDFNeverInvokesOCR() async throws {
+        let ocrCalls = Counter()
+        let docCalls = ImportFilesTests.Calls()
+        let reader = ImportFileReader(
+            extractDocument: { doc in
+                docCalls.add(doc)
+                return [ImportFilesTests.evidence()]
+            },
+            recognizePDF: { _, _ in
+                ocrCalls.increment()
+                return []
+            }
+        )
+        let digitalPDF = ImportFilesTests.pdf(["Fernhill Water\nInvoice July 2026\nTotal due 38,20 EUR"])
+        let result = await reader.read(digitalPDF, name: "digital.pdf", fileDate: nil, url: nil)
+        #expect(result.outcome == .found)
+        #expect(ocrCalls.value == 0)
+        #expect(docCalls.documents.count == 1)
+    }
+
+    // MARK: - Scanned (Image-Only) Single-Bill PDF
+
+    @Test func scannedSingleBillPDFFallsBackToVisionOCR() async throws {
+        let img = Self.rasterImage(fontSize: 28, spans: [
+            (80, 1520, "Fernhill Water"),
+            (80, 1450, "Invoice July 2026"),
+            (80, 1380, "Monthly subscription"),
+            (80, 1310, "Total due 38.20 EUR"),
+        ])
+        let pdfData = Self.scannedPDF(pages: [img])
+
+        // Confirm PDFKit sees zero text on the scanned PDF.
+        let pdfText = try #require(PDFText.read(pdfData, pages: 1))
+        #expect(!DocumentOCR.hasUsableText(pdfText.pages))
+
+        let calls = ImportFilesTests.Calls()
+        let reader = ImportFileReader(
+            extractDocument: { doc in
+                calls.add(doc)
+                return [ImportFilesTests.evidence()]
+            },
+            recognizePDF: { data, pages in DocumentOCR.recognizePDF(data, pages: pages) }
+        )
+
+        let result = await reader.read(pdfData, name: "scanned-bill.pdf", fileDate: nil, url: nil)
+        #expect(result.outcome == .found)
+        let doc = try #require(calls.documents.first)
+        #expect(doc.text.localizedCaseInsensitiveContains("Fernhill Water"))
+        #expect(doc.text.contains("38.20"))
+        let item = try #require(result.evidence.first)
+        #expect(item.file?.kind == .pdf)
+    }
+
+    // MARK: - Scanned (Image-Only) Bank Statement PDF → StatementPDFParser
+
+    @Test func scannedBankStatementPDFParsesTabularRowsWithoutLLM() async throws {
+        // Render an A4-proportioned (1190×1684 = 2× 595×842) columnar bank statement into a bitmap.
+        let img = Self.rasterImage(fontSize: 20, spans: [
+            (78, 1580, "Account Statement"),
+            (78, 1535, "Personal Account (EUR)"),
+            (78, 1480, "Date"),
+            (260, 1480, "Description"),
+            (530, 1480, "Category"),
+            (700, 1480, "Money in/out"),
+            (920, 1480, "Balance"),
+            // 8 dated transactions across 8 days so looksLikeStatement triggers
+            (78, 1420, "Jan 12, 2026"), (260, 1420, "OpenAI"), (530, 1420, "Merchant"), (700, 1420, "-18.40"), (920, 1420, "1,981.60"),
+            (78, 1365, "Feb 12, 2026"), (260, 1365, "OpenAI"), (530, 1365, "Merchant"), (700, 1365, "-18.65"), (920, 1365, "1,962.95"),
+            (78, 1310, "Mar 12, 2026"), (260, 1310, "OpenAI"), (530, 1310, "Merchant"), (700, 1310, "-18.52"), (920, 1310, "1,944.43"),
+            (78, 1255, "Jan 15, 2026"), (260, 1255, "Spotify"), (530, 1255, "Merchant"), (700, 1255, "-10.99"), (920, 1255, "1,933.44"),
+            (78, 1200, "Feb 15, 2026"), (260, 1200, "Spotify"), (530, 1200, "Merchant"), (700, 1200, "-10.99"), (920, 1200, "1,922.45"),
+            (78, 1145, "Mar 15, 2026"), (260, 1145, "Spotify"), (530, 1145, "Merchant"), (700, 1145, "-10.99"), (920, 1145, "1,911.46"),
+            (78, 1090, "Feb 20, 2026"), (260, 1090, "Corner Bakery"), (530, 1090, "Merchant"), (700, 1090, "-6.40"), (920, 1090, "1,905.06"),
+            (78, 1035, "Mar 18, 2026"), (260, 1035, "City Transit"), (530, 1035, "Merchant"), (700, 1035, "-2.50"), (920, 1035, "1,902.56"),
+        ])
+        let pdfData = Self.scannedPDF(pages: [img])
+
+        let llmCalls = ImportFilesTests.Calls()
+        let reader = ImportFileReader(
+            extractDocument: { doc in
+                llmCalls.add(doc)
+                return []
+            },
+            recognizePDF: { data, pages in DocumentOCR.recognizePDF(data, pages: pages) }
+        )
+
+        let result = await reader.read(pdfData, name: "scanned-statement.pdf", fileDate: nil, url: nil)
+        #expect(result.outcome == .found)
+        // Must route through deterministic StatementPDFParser, never the single-bill LLM extractor.
+        #expect(llmCalls.documents.isEmpty)
+        let spotifyRows = result.evidence.filter { $0.merchant.key == "spotify" }
+        #expect(spotifyRows.count == 3)
+        #expect(spotifyRows.allSatisfy { $0.amount == Decimal(string: "10.99") && $0.currency == "EUR" && $0.file?.kind == .pdf })
+    }
+
+    // MARK: - Standalone PNG & JPEG Receipt Images
+
+    @Test func standalonePNGAndJPEGImagesAreRecognizedByVisionOCR() async throws {
+        let img = Self.rasterImage(width: 900, height: 600, fontSize: 30, spans: [
+            (60, 480, "Fernhill Water"),
+            (60, 400, "Receipt for July 2026"),
+            (60, 320, "Amount paid: 38.20 EUR"),
+        ])
+        let pngData = Self.encodeImage(img, type: .png)
+        let jpgData = Self.encodeImage(img, type: .jpeg)
+
+        #expect(DocumentOCR.looksLikeImage(pngData))
+        #expect(DocumentOCR.looksLikeImage(jpgData))
+        #expect(!DocumentOCR.looksLikeImage(Data("not an image".utf8)))
+
+        let calls = ImportFilesTests.Calls()
+        let reader = ImportFileReader(
+            extractDocument: { doc in
+                calls.add(doc)
+                return [ImportFilesTests.evidence()]
+            },
+            recognizeImage: { data in DocumentOCR.recognizeImage(data) }
+        )
+
+        let pngRead = await reader.read(pngData, name: "receipt.png", fileDate: nil, url: nil)
+        #expect(pngRead.outcome == .found)
+        let pngItem = try #require(pngRead.evidence.first)
+        #expect(pngItem.file?.kind == .image)
+        #expect(pngItem.file?.name == "receipt.png")
+
+        let jpgRead = await reader.read(jpgData, name: "receipt.jpg", fileDate: nil, url: nil)
+        #expect(jpgRead.outcome == .found)
+        let jpgItem = try #require(jpgRead.evidence.first)
+        #expect(jpgItem.file?.kind == .image)
+
+        #expect(calls.documents.count == 2)
+        #expect(calls.documents.allSatisfy { $0.text.localizedCaseInsensitiveContains("Fernhill Water") })
+    }
+
+    // MARK: - Email Scanned PDF Attachment Fallback
+
+    @Test func emailPDFTextFallsBackToOCRWhenAttachmentHasNoTextLayer() throws {
+        let img = Self.rasterImage(width: 900, height: 600, fontSize: 28, spans: [
+            (60, 480, "Loomwise Invoice"),
+            (60, 400, "Monthly Plan 9.99 EUR"),
+        ])
+        let pdfData = Self.scannedPDF(pages: [img])
+        let text = try #require(MailReader.pdfText(pdfData))
+        #expect(text.localizedCaseInsensitiveContains("Loomwise"))
+        #expect(text.contains("9.99"))
+    }
+
+    // MARK: - Dark-Mode SaaS Billing History Screenshot (Sidebar + Paid Pills)
+
+    @Test func darkModeBillingHistoryScreenshotParsesWithoutLLMAndBuildsSubscription() async throws {
+        // Render a dark-mode browser screenshot (#111111 background, light text) mimicking a SaaS
+        // billing portal with a left navigation sidebar, plan column, MDY dates, Paid pills, USD amounts,
+        // and right-hand "Expense this" action buttons.
+        let width = 1400, height = 900
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: bitmapInfo)!
+        ctx.setFillColor(CGColor(red: 0.06, green: 0.06, blue: 0.06, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        let font = CTFontCreateWithName("Helvetica" as CFString, 22, nil)
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0.92, green: 0.92, blue: 0.92, alpha: 1),
+        ]
+        let spans: [(CGFloat, CGFloat, String)] = [
+            (460, 820, "Transaction history"),
+            // Sidebar tokens far to the left on the same Y-lines (must be stripped by X-gap)
+            (60, 720, "Account"),
+            (60, 640, "Usage"),
+            (60, 560, "Billing"),
+            (60, 480, "Appearance"),
+            (60, 400, "Notifications"),
+            // Billing history rows (ChatGPT Plus → upgraded to ChatGPT Pro 100)
+            (460, 720, "ChatGPT Pro 100"), (760, 720, "11/25/2026"), (940, 720, "Paid"), (1040, 720, "$122.00"), (1190, 720, "Expense this"),
+            (460, 640, "ChatGPT Pro 100"), (760, 640, "10/25/2026"), (940, 640, "Paid"), (1040, 640, "$122.00"), (1190, 640, "Expense this"),
+            (460, 560, "ChatGPT Pro 100"), (760, 560, "9/25/2026"),  (940, 560, "Paid"), (1040, 560, "$122.00"), (1190, 560, "Expense this"),
+            (460, 480, "ChatGPT Plus"),    (760, 480, "8/25/2026"),  (940, 480, "Paid"), (1040, 480, "$24.40"),  (1190, 480, "Expense this"),
+            (460, 400, "ChatGPT Plus"),    (760, 400, "7/25/2026"),  (940, 400, "Paid"), (1040, 400, "$24.40"),  (1190, 400, "Expense this"),
+        ]
+        for s in spans {
+            let attrStr = NSAttributedString(string: s.2, attributes: attrs)
+            ctx.textPosition = CGPoint(x: s.0, y: s.1)
+            CTLineDraw(CTLineCreateWithAttributedString(attrStr), ctx)
+        }
+        let pngData = Self.encodeImage(ctx.makeImage()!, type: .png)
+
+        let catalog = ServiceCatalog(services: [
+            .init(name: "ChatGPT", category: "AI tools", website: "chatgpt.com"),
+        ])
+        let llmCalls = ImportFilesTests.Calls()
+        let reader = ImportFileReader(
+            extractDocument: { doc in
+                llmCalls.add(doc)
+                return []
+            },
+            catalog: catalog,
+            recognizeImage: { data in DocumentOCR.recognizeImage(data) }
+        )
+
+        let read = await reader.read(pngData, name: "billing.png", fileDate: nil, url: nil)
+        #expect(read.outcome == .found)
+        #expect(llmCalls.documents.isEmpty)
+        #expect(read.evidence.count == 5)
+        #expect(read.evidence.allSatisfy { $0.file?.kind == .image && $0.currency == "USD" })
+
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.timeZone = TimeZone(secondsFromGMT: 0)
+        comps.year = 2026; comps.month = 12; comps.day = 6
+        let ledger = SubscriptionLedger.build(from: read.evidence, asOf: comps.date!)
+        let chatgpt = try #require(ledger.candidates.first)
+        #expect(chatgpt.merchant.name == "ChatGPT")
+        #expect(chatgpt.merchant.domain == "chatgpt.com")
+        #expect(chatgpt.cycle == .monthly)
+        #expect(chatgpt.price == Decimal(string: "122.00"))
+        #expect(chatgpt.currency == "USD")
+    }
+
+    @Test func dateFirstBillingPortalIgnoresSidebarAndUsesFragmentURLDomain() async throws {
+        // Mimics a Date-first portal ("Date | Total | Status | Actions") with a left settings
+        // sidebar, a fragment URL ("claude.ai/new#settings/billing"), and OCR-glitched "Download PDFI".
+        let rows: [StatementPDFParser.PositionedRow] = [
+            Self.makeRow(y: 340, tokens: [("claude.ai/new#settings/billing", 80, 160)]),
+            Self.makeRow(y: 298, tokens: [("Search", 124, 143), ("Date", 196, 210), ("Total", 334, 348), ("Status", 358, 375), ("Actions", 409, 428)]),
+            Self.makeRow(y: 280, tokens: [("Account", 123, 147), ("Nov", 195, 207), ("29,", 208, 218), ("2026", 219, 233), ("€109.80", 324, 348), ("Paid", 357, 371), ("Download", 409, 434), ("PDF", 435, 447)]),
+            Self.makeRow(y: 262, tokens: [("Billing", 124, 140), ("Oct", 196, 207), ("29,", 208, 217), ("2026", 218, 233), ("€109.80", 324, 348), ("Paid", 358, 371), ("Download", 409, 435), ("PDFI", 436, 448)]),
+            Self.makeRow(y: 244, tokens: [("Sep", 196, 206), ("30,", 207, 217), ("2026", 217, 233), ("€109.80", 327, 348), ("Paid", 358, 372), ("Download", 409, 435), ("PDF", 436, 448)]),
+            Self.makeRow(y: 226, tokens: [("Appearance", 124, 156), ("Aug", 194, 207), ("30,", 208, 218), ("2026", 219, 234), ("€109.80", 324, 348), ("Paid", 357, 371), ("Download", 409, 434), ("PDF", 435, 448)]),
+        ]
+
+        let parsed = try #require(StatementPDFParser.parse(rows: rows))
+        #expect(parsed.transactions.count == 4)
+        #expect(parsed.transactions.allSatisfy { $0.rawDescription == "claude.ai" && $0.amount == Decimal(string: "109.80") && $0.currency == "EUR" && $0.direction == .debit })
+
+        let catalog = ServiceCatalog(services: [
+            .init(name: "Claude", category: "AI tools", website: "claude.ai"),
+        ])
+        let evidence = try await StatementMerchantNormalizer.evidence(
+            from: parsed, fileKey: "file:claude-shot", fileName: "claude.png",
+            fileKind: .image, sourceURL: nil, catalog: catalog
+        )
+        #expect(evidence.count == 4)
+        #expect(evidence.allSatisfy { $0.merchant.name == "Claude" && $0.merchant.domain == "claude.ai" })
+    }
+
+    @Test func appStoreSubscriptionsScreenshotParsesActiveCardsAndIgnoresInactiveAndOptions() async throws {
+        // Mimics iOS Settings → Subscriptions (including Vision's "¡Cloud+" glyph glitch,
+        // "AI Calorie Tracker by Yazio" + "YAZIO PRO", yearless "Renews 17 December",
+        // Inactive expired items, and bottom "Options / Apple One" promo card).
+        let rows: [StatementPDFParser.PositionedRow] = [
+            Self.makeRow(y: 1150, tokens: [("<", 47, 70), ("Subscriptions", 213, 385)]),
+            Self.makeRow(y: 1050, tokens: [("Active", 54, 130), ("Sort", 468, 517)]),
+            Self.makeRow(y: 978, tokens: [("Al", 140, 164), ("Calorie", 168, 245), ("Tracker", 248, 336), ("by", 339, 367), ("Yazio", 371, 436)]),
+            Self.makeRow(y: 951, tokens: [("YAZIO", 139, 201), ("PRO", 204, 253), ("8,90", 456, 501), ("€", 504, 527), (">", 529, 547)]),
+            Self.makeRow(y: 921, tokens: [("Renews", 140, 216), ("17", 219, 242), ("January", 246, 328), ("2027", 332, 387)]),
+            Self.makeRow(y: 847, tokens: [("¡Cloud+", 136, 229)]),
+            Self.makeRow(y: 816, tokens: [("¡Cloud+", 138, 213), ("with", 216, 262), ("200", 266, 305), ("GB", 309, 341), ("of", 344, 369), ("stora...", 373, 447), ("2,99", 451, 504), ("€", 508, 526), (">", 529, 547)]),
+            Self.makeRow(y: 787, tokens: [("Renews", 140, 216), ("17", 219, 244), ("December", 247, 355)]),
+            Self.makeRow(y: 709, tokens: [("Strong", 139, 218)]),
+            Self.makeRow(y: 682, tokens: [("Strong", 139, 205), ("PRO", 207, 259), ("33,99", 443, 503), ("€", 506, 526), (">", 529, 547)]),
+            Self.makeRow(y: 652, tokens: [("Renews", 139, 213), ("30", 216, 248), ("January", 251, 332), ("2027", 335, 393)]),
+            // Inactive & Options sections must be ignored
+            Self.makeRow(y: 553, tokens: [("Inactive", 53, 145)]),
+            Self.makeRow(y: 484, tokens: [("OldApp", 139, 242)]),
+            Self.makeRow(y: 454, tokens: [("Premium", 138, 230)]),
+            Self.makeRow(y: 427, tokens: [("Expired", 139, 214), ("24", 217, 244), ("November", 247, 359)]),
+            Self.makeRow(y: 189, tokens: [("Options", 56, 146)]),
+            Self.makeRow(y: 115, tokens: [("Apple", 134, 201), ("One", 204, 255)]),
+        ]
+
+        var refComps = DateComponents()
+        refComps.calendar = Calendar(identifier: .gregorian)
+        refComps.timeZone = .gmt
+        refComps.year = 2026; refComps.month = 12; refComps.day = 7
+        let refDate = refComps.date!
+
+        let parsed = try #require(SubscriptionListParser.parse(rows: rows, referenceDate: refDate))
+        #expect(parsed.channel == .appStore)
+        #expect(parsed.items.count == 3)
+
+        #expect(parsed.items[0].merchantName == "Yazio")
+        #expect(parsed.items[0].product == "YAZIO PRO")
+        #expect(parsed.items[0].amount == Decimal(string: "8.90"))
+        #expect(parsed.items[0].currency == "EUR")
+
+        #expect(parsed.items[1].merchantName == "iCloud+")
+        #expect(parsed.items[1].amount == Decimal(string: "2.99"))
+        #expect(parsed.items[1].currency == "EUR")
+
+        #expect(parsed.items[2].merchantName == "Strong")
+        #expect(parsed.items[2].product == "Strong PRO")
+        #expect(parsed.items[2].amount == Decimal(string: "33.99"))
+        #expect(parsed.items[2].currency == "EUR")
+
+        let catalog = ServiceCatalog(services: [
+            .init(name: "iCloud+", category: "Cloud storage", website: "icloud.com"),
+        ])
+        let evidence = SubscriptionListParser.evidence(
+            from: parsed, fileKey: "file:appstore-shot", fileName: "subs.png",
+            fileKind: .image, sourceURL: nil, catalog: catalog
+        )
+        #expect(evidence.count == 3)
+
+        let ledger = SubscriptionLedger.build(from: evidence, asOf: refDate)
+        #expect(ledger.candidates.count == 3)
+        #expect(ledger.candidates.allSatisfy { $0.status == .active })
+
+        let icloud = try #require(ledger.candidates.first { $0.merchant.domain == "icloud.com" })
+        #expect(icloud.merchant.name == "iCloud+")
+        #expect(icloud.price == Decimal(string: "2.99"))
+        #expect(icloud.currency == "EUR")
+        let icloudNext = try #require(icloud.nextCharge)
+        var gmt = Calendar(identifier: .gregorian)
+        gmt.timeZone = .gmt
+        #expect(gmt.dateComponents([.year, .month, .day], from: icloudNext) == DateComponents(year: 2026, month: 12, day: 17))
+    }
+
+    @Test func googlePlaySubscriptionsScreenshotDetectsCycleAndChannel() async throws {
+        let rows: [StatementPDFParser.PositionedRow] = [
+            Self.makeRow(y: 900, tokens: [("Google", 60, 140), ("Play", 145, 200), ("Subscriptions", 210, 360)]),
+            Self.makeRow(y: 820, tokens: [("Duolingo", 120, 230)]),
+            Self.makeRow(y: 790, tokens: [("Super", 120, 180), ("Duolingo", 185, 280)]),
+            Self.makeRow(y: 760, tokens: [("€9.99/mo", 120, 220), ("·", 225, 235), ("Renews", 240, 310), ("Dec", 315, 355), ("22", 360, 385)]),
+        ]
+        var refComps = DateComponents()
+        refComps.calendar = Calendar(identifier: .gregorian)
+        refComps.timeZone = .gmt
+        refComps.year = 2026; refComps.month = 12; refComps.day = 7
+        let parsed = try #require(SubscriptionListParser.parse(rows: rows, referenceDate: refComps.date!))
+        #expect(parsed.channel == .googlePlay)
+        #expect(parsed.items.count == 1)
+        #expect(parsed.items[0].merchantName == "Duolingo")
+        #expect(parsed.items[0].amount == Decimal(string: "9.99"))
+        #expect(parsed.items[0].currency == "EUR")
+        #expect(parsed.items[0].cycle == .monthly)
+    }
+
+    @Test func googlePlayWebNextPaymentInlinePriceFormat() async throws {
+        let rows: [StatementPDFParser.PositionedRow] = [
+            Self.makeRow(y: 1100, tokens: [("Google", 100, 180), ("Play", 185, 240)]),
+            Self.makeRow(y: 1000, tokens: [("Payments", 40, 140), ("and", 145, 185), ("subscriptions", 190, 320)]),
+            Self.makeRow(y: 920, tokens: [("Payment", 60, 150), ("methods", 155, 245), ("Subscriptions", 290, 420), ("Budget", 470, 540)]),
+            Self.makeRow(y: 800, tokens: [("Active", 60, 120)]),
+            Self.makeRow(y: 740, tokens: [("Google", 150, 220), ("One", 225, 270)]),
+            Self.makeRow(y: 710, tokens: [("Google", 150, 215), ("AI", 220, 240), ("Pro", 245, 280), ("(5", 285, 305), ("TB)", 310, 345)]),
+            Self.makeRow(y: 680, tokens: [("Next", 150, 195), ("payment:", 200, 290), ("€21.99", 295, 360), ("on", 365, 390), ("3", 395, 410), ("Jan", 415, 450), ("2027", 455, 505)]),
+            Self.makeRow(y: 620, tokens: [("Manage", 420, 500)]),
+        ]
+        var refComps = DateComponents()
+        refComps.calendar = Calendar(identifier: .gregorian)
+        refComps.timeZone = .gmt
+        refComps.year = 2026; refComps.month = 12; refComps.day = 7
+        let refDate = refComps.date!
+
+        let parsed = try #require(SubscriptionListParser.parse(rows: rows, referenceDate: refDate))
+        #expect(parsed.channel == .googlePlay)
+        #expect(parsed.items.count == 1)
+        #expect(parsed.items[0].merchantName == "Google One")
+        #expect(parsed.items[0].product == "Google AI Pro (5 TB)")
+        #expect(parsed.items[0].amount == Decimal(string: "21.99"))
+        #expect(parsed.items[0].currency == "EUR")
+        var gmt = Calendar(identifier: .gregorian)
+        gmt.timeZone = .gmt
+        #expect(gmt.dateComponents([.year, .month, .day], from: parsed.items[0].nextChargeDate) == DateComponents(year: 2027, month: 1, day: 3))
+
+        let catalog = ServiceCatalog(services: [
+            .init(name: "Google One", category: "Cloud storage", website: "one.google.com"),
+            .init(name: "Google AI Pro", category: "AI tools", website: "gemini.google.com"),
+        ])
+        let evidence = SubscriptionListParser.evidence(
+            from: parsed, fileKey: "file:gplay-shot", fileName: "Google Play.png",
+            fileKind: .image, sourceURL: nil, catalog: catalog
+        )
+        let ledger = SubscriptionLedger.build(from: evidence, asOf: refDate)
+        let candidate = try #require(ledger.candidates.first)
+        #expect(candidate.status == .active)
+        #expect(candidate.price == Decimal(string: "21.99"))
+        #expect(candidate.currency == "EUR")
+    }
+
+    private static func makeRow(y: Double, tokens: [(String, Double, Double)]) -> StatementPDFParser.PositionedRow {
+        var text = ""
+        var positioned: [StatementPDFParser.PositionedToken] = []
+        var offset = 0
+        for (word, minX, maxX) in tokens {
+            if !text.isEmpty { text.append(" "); offset += 1 }
+            let len = (word as NSString).length
+            positioned.append(.init(text: word, minX: minX, maxX: maxX, range: NSRange(location: offset, length: len)))
+            text.append(word)
+            offset += len
+        }
+        return StatementPDFParser.PositionedRow(
+            page: 1, y: y,
+            minX: tokens.map(\.1).min() ?? 0,
+            maxX: tokens.map(\.2).max() ?? 0,
+            text: text, tokens: positioned
+        )
+    }
+}

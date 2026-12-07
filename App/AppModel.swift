@@ -215,6 +215,10 @@ final class AppModel {
 
     var section: Section = .overview {
         didSet {
+            #if OBOLO_MAIL_PREVIEW
+            // Asking for a section, even the one behind Import, is asking to leave Import.
+            isShowingImport = false
+            #endif
             guard section != oldValue else { return }
             // Navigation is not a request to open anything. Drop both kinds of subject so
             // a remembered selection cannot open a subscription's detail merely because
@@ -244,8 +248,34 @@ final class AppModel {
     /// A row and its detail are one interaction: selecting a row opens its detail on
     /// the first click, and clearing the selection closes it.
     func selectSubscriptionRow(_ id: Subscription.ID?) {
+        #if OBOLO_MAIL_PREVIEW
+        if id != nil { isShowingImport = false }
+        #endif
         selectedID = id
     }
+
+    #if OBOLO_MAIL_PREVIEW
+    // MARK: Import
+
+    /// Import is on screen in place of the section, as a subscription's detail is. The
+    /// section stays what it was, so ‹ Back returns to it.
+    private(set) var isShowingImport = false
+
+    /// The scan and what was added from it, for as long as the app runs: leaving Import
+    /// neither stops a scan nor loses its results.
+    @ObservationIgnored let mailImport = MailImport()
+
+    /// Opens Import on whatever it holds: the Start screen with no results in memory, the
+    /// running scan or the results otherwise. A detail on screen closes first.
+    func openImport() {
+        selectedID = nil
+        isShowingImport = true
+    }
+
+    func closeImport() {
+        isShowingImport = false
+    }
+    #endif
 
     func openHomeSubscriptionDetail(_ id: Subscription.ID) {
         guard section == .overview, subscription(id) != nil else { return }
@@ -352,9 +382,9 @@ final class AppModel {
         presentSheet(.add(prefill))
     }
 
-    func presentEdit(_ id: Subscription.ID?, focus: SubscriptionEditorFocus = .name) {
+    func presentEdit(_ id: Subscription.ID?, focus: SubscriptionEditorFocus = .name, prefill: SubscriptionFormPrefill? = nil) {
         guard let id, subscription(id) != nil else { return }
-        presentSheet(.edit(id, focus: focus))
+        presentSheet(.edit(id, focus: focus, prefill: prefill))
     }
 
     /// The add form, pre-filled from the row `id`: the detail's ⋮, a row's menu and ⌘D.
@@ -2369,3 +2399,30 @@ final class AppModel {
         Task { await refreshRates() }
     }
 }
+
+#if OBOLO_MAIL_PREVIEW
+extension AppModel: MailImportHost {
+    var importLibrary: [Subscription] { document.subscriptions }
+    var importBaseCurrency: String { document.settings.baseCurrency }
+    var importCategories: [OboloCore.Category] { document.categories }
+    var isImportLibraryLoaded: Bool { isLoaded }
+    var isImportFormPresented: Bool { isFormPresented }
+    var activeImportSheetID: UUID? { activeSheet?.id }
+    var hasImportStoreRecovery: Bool { storeRecovery != nil }
+
+    func presentImportAdd(prefill: SubscriptionFormPrefill) { presentAdd(prefill: prefill) }
+    func presentImportEdit(_ id: Subscription.ID) { presentEdit(id) }
+    func presentImportEdit(_ id: Subscription.ID, prefill: SubscriptionFormPrefill?) { presentEdit(id, prefill: prefill) }
+    func importSubscription(_ id: Subscription.ID) -> Subscription? { subscription(id) }
+
+    @discardableResult
+    func applyImportLogo(_ data: Data, dark: Data?, to id: Subscription.ID) -> Bool {
+        applyLogo(data, dark: dark, to: id)
+    }
+
+    func fetchImportLogo(for domain: String) async -> MailFinderLogoData? {
+        guard let fetched = await fetchLogoData(domain: domain) else { return nil }
+        return MailFinderLogoData(logo: fetched.logo, dark: fetched.dark)
+    }
+}
+#endif

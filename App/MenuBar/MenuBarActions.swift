@@ -8,6 +8,7 @@ import OboloCore
 /// caller and a scene declaration cannot drift apart.
 enum OboloWindow {
     static let main = "main"
+    static let licenses = "licenses"
 }
 
 extension Notification.Name {

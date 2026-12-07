@@ -94,6 +94,20 @@ public enum LogoCandidates {
         allIconLinks(inHTML: html, baseURL: baseURL).filter(\.isDark)
     }
 
+    /// The page's plain `rel="icon"` links that come after the first `limit`, in the order
+    /// given (largest first, as `iconLinks` returns them), at most `count` of them: the
+    /// favicons still worth a request when none of the first `limit` links gave a usable
+    /// icon. Touch icons past the limit are left out — they are the row that already
+    /// failed — and so are dark-mode links, which are not regular icons.
+    public static func faviconFallbacks(_ links: [IconLink], after limit: Int, atMost count: Int) -> [URL] {
+        guard count > 0, links.count > max(limit, 0) else { return [] }
+        return links
+            .dropFirst(max(limit, 0))
+            .filter { $0.rel == .icon && !$0.isDark }
+            .prefix(count)
+            .map(\.url)
+    }
+
     private static func allIconLinks(inHTML html: String, baseURL: URL) -> [IconLink] {
         var found: [(link: IconLink, order: Int)] = []
         var seen: [URL: Int] = [:]
@@ -242,5 +256,112 @@ public enum LogoCandidates {
             return nil
         }
         return url
+    }
+}
+
+/// Splits an adaptive SVG favicon that embeds `@media (prefers-color-scheme: dark)` rules
+/// (such as ChatGPT's icon) into explicit light and dark SVG variants.
+///
+/// Without splitting, rendering an adaptive SVG on a white icon tile in Dark Mode causes
+/// CoreSVG to evaluate `prefers-color-scheme: dark` and paint a white mark on a white square.
+public enum AdaptiveSVG {
+    /// Returns explicit `(light, dark)` SVG bytes when `data` is an SVG with a
+    /// `prefers-color-scheme: dark` media query; otherwise `nil`.
+    public static func split(_ data: Data) -> (light: Data, dark: Data)? {
+        guard data.count < 512_000,
+              let text = String(data: data, encoding: .utf8),
+              let head = text.prefix(512).lowercased() as String?,
+              head.contains("<svg"),
+              text.range(of: "prefers-color-scheme", options: .caseInsensitive) != nil
+        else { return nil }
+
+        guard let light = rewrite(text, darkMode: false),
+              let dark = rewrite(text, darkMode: true)
+        else { return nil }
+        return (Data(normalizeRootSelectors(light).utf8), Data(normalizeRootSelectors(dark).utf8))
+    }
+
+    /// CoreSVG ignores CSS rules targeting `:root` (and `svg`) inside `<style>` blocks, so an
+    /// SVG with `<svg fill="none">` and `:root { fill: #fff; }` (such as ChatGPT's icon) draws
+    /// completely transparent unless `:root` is rewritten to target shape elements directly.
+    private static func normalizeRootSelectors(_ svg: String) -> String {
+        guard svg.range(of: ":root", options: .caseInsensitive) != nil else { return svg }
+        var output = ""
+        var cursor = svg.startIndex
+        while let open = svg.range(of: "<style", options: .caseInsensitive, range: cursor..<svg.endIndex),
+              let tagEnd = svg[open.upperBound...].firstIndex(of: ">"),
+              let close = svg.range(of: "</style>", options: .caseInsensitive, range: tagEnd..<svg.endIndex) {
+            let bodyStart = svg.index(after: tagEnd)
+            output.append(contentsOf: svg[cursor..<bodyStart])
+            let css = String(svg[bodyStart..<close.lowerBound])
+            let rewritten = css.replacingOccurrences(
+                of: #"(?i):root(?=\s*\{)"#,
+                with: "path, circle, rect, polygon, ellipse, polyline",
+                options: .regularExpression
+            )
+            output.append(contentsOf: rewritten)
+            output.append(contentsOf: svg[close])
+            cursor = close.upperBound
+        }
+        output.append(contentsOf: svg[cursor...])
+        return output
+    }
+
+    private static func rewrite(_ svg: String, darkMode: Bool) -> String? {
+        var output = ""
+        var cursor = svg.startIndex
+        var transformedDark = false
+
+        while let mediaRange = svg.range(of: "@media", options: .caseInsensitive, range: cursor..<svg.endIndex) {
+            output.append(contentsOf: svg[cursor..<mediaRange.lowerBound])
+            guard let openBrace = svg[mediaRange.upperBound...].firstIndex(of: "{") else {
+                output.append(contentsOf: svg[mediaRange.lowerBound...])
+                cursor = svg.endIndex
+                break
+            }
+            let condition = svg[mediaRange.upperBound..<openBrace]
+                .lowercased()
+                .filter { !$0.isWhitespace }
+
+            // Find the matching closing brace for this `@media { ... }` block.
+            var depth = 0
+            var scan = openBrace
+            var closeBrace: String.Index?
+            while scan < svg.endIndex {
+                let ch = svg[scan]
+                if ch == "{" { depth += 1 }
+                else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        closeBrace = scan
+                        break
+                    }
+                }
+                scan = svg.index(after: scan)
+            }
+            guard let closeBrace else {
+                output.append(contentsOf: svg[mediaRange.lowerBound...])
+                cursor = svg.endIndex
+                break
+            }
+
+            let inner = svg[svg.index(after: openBrace)..<closeBrace]
+            let isDarkRule = condition.contains("prefers-color-scheme:dark")
+            let isLightRule = condition.contains("prefers-color-scheme:light")
+
+            if isDarkRule {
+                transformedDark = true
+                if darkMode { output.append(contentsOf: inner) }
+            } else if isLightRule {
+                if !darkMode { output.append(contentsOf: inner) }
+            } else {
+                output.append(contentsOf: svg[mediaRange.lowerBound...closeBrace])
+            }
+            cursor = svg.index(after: closeBrace)
+        }
+
+        guard transformedDark else { return nil }
+        output.append(contentsOf: svg[cursor...])
+        return output
     }
 }

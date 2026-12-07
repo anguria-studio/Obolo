@@ -360,23 +360,49 @@ extension Subscription {
         result.status = .cancelled
         if result.endsOn == nil {
             result.endsOn = billingStoppedOn ?? Self.lastPayment(
-                anchor: anchorDate, cycle: cycle, today: today, calendar: calendar
+                anchors: scheduleAnchors(calendar: calendar), cycle: cycle, today: today, calendar: calendar
             )
         }
         return result.inferringBillingStop(today: today, calendar: calendar)
     }
 
+    /// Ordered schedule anchors for this subscription, oldest first: `anchorDate`, followed by
+    /// every off-cycle price-change start date after it (`priceChanges` and `currentPriceStart`).
+    ///
+    /// A price change on an existing renewal date (including clamped month-end days such as 28 Feb
+    /// on a 31st plan) keeps the current anchor intact; a mid-cycle change (e.g. from the 8th to
+    /// the 17th) starts a new billing cycle on that day.
+    public func scheduleAnchors(calendar: Calendar) -> [Date] {
+        guard let first = anchorDate?.startOfDay(in: calendar) else { return [] }
+        guard !priceChanges.isEmpty else { return [first] }
+        var starts: [Date] = priceChanges.map { $0.effectiveFrom.startOfDay(in: calendar) }
+        if let start = currentPriceStart?.startOfDay(in: calendar) {
+            starts.append(start)
+        }
+        return RenewalSchedule.anchors(initial: first, changes: starts, cycle: cycle, calendar: calendar)
+    }
+
+    /// The anchor governing the upcoming recurrence on or after `today` (used by EventKit
+    /// `CalendarSync` so recurring calendar events land on the current billing day).
+    public func activeScheduleAnchor(today: Date, calendar: Calendar) -> Date? {
+        let anchors = scheduleAnchors(calendar: calendar)
+        guard !anchors.isEmpty else { return nil }
+        guard let next = RenewalSchedule.nextPayment(anchors: anchors, cycle: cycle, today: today, calendar: calendar) else {
+            return anchors.last
+        }
+        return anchors.last { $0 <= next } ?? anchors.first
+    }
+
     /// The latest payment before `today`, or nil before the first one.
     private static func lastPayment(
-        anchor: BillingDay?,
+        anchors: [Date],
         cycle: BillingCycle,
         today: Date,
         calendar: Calendar
     ) -> BillingDay? {
-        guard let anchor = anchor?.startOfDay(in: calendar) else { return nil }
-        let made = RenewalSchedule.paymentsMade(anchor: anchor, cycle: cycle, today: today, calendar: calendar)
-        guard made > 0 else { return nil }
-        let date = RenewalSchedule.occurrence(index: made - 1, anchor: anchor, cycle: cycle, calendar: calendar)
+        guard let date = RenewalSchedule.lastPayment(anchors: anchors, cycle: cycle, today: today, calendar: calendar) else {
+            return nil
+        }
         return BillingDay(date, calendar: calendar)
     }
 }

@@ -1,0 +1,165 @@
+name: OboloMailPreview
+options:
+  deploymentTarget:
+    macOS: "26.0"
+configFiles:
+  Debug: Configuration/Signing.xcconfig
+  Release: Configuration/Signing.xcconfig
+packages:
+  OboloCore:
+    path: Core
+  swift-nio-imap:
+    url: https://github.com/apple/swift-nio-imap
+    exactVersion: 0.5.0
+targets:
+  OboloMailPreview:
+    type: application
+    platform: macOS
+    info:
+      path: build/MailPreviewInfo.plist
+      properties:
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: "$(PRODUCT_BUNDLE_IDENTIFIER).intent"
+            CFBundleURLSchemes: ["$(PRODUCT_BUNDLE_IDENTIFIER)"]
+    sources:
+      - path: App
+        excludes: [Info.plist]
+      - Shared
+      - path: MailPreview
+        excludes: ["*.entitlements", "*.applescript"]
+      - path: licenses/SwiftNIO-IMAP.txt
+        buildPhase: resources
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+      - package: swift-nio-imap
+        product: IMAPCommands
+      - package: swift-nio-imap
+        product: NIOIMAP
+      - sdk: CloudKit.framework
+    settings:
+      base:
+        OBOLO_PREVIEW_NAME: Obolo Mail Preview
+        OBOLO_PREVIEW_ID: studio.anguria.obolo.mailpreview
+        PRODUCT_NAME: "$(OBOLO_PREVIEW_NAME)"
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OBOLO_PREVIEW_ID)"
+        MARKETING_VERSION: 1.0.1
+        CURRENT_PROJECT_VERSION: 20
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_MAIL_PREVIEW"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.finance
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: "Obolo can add subscription payments to your calendar if you enable calendar sync."
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: MailPreview/Preview.entitlements
+        # Manual signing uses the development certificate alone (no provisioning profile needed
+        # for the preview bundle ID); identity and team come from Configuration/Signing.xcconfig.
+        CODE_SIGN_STYLE: Manual
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS: YES
+  MailPreviewTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - MailPreviewTests
+      # The logo fetcher and its offline blank-icon test; `MailPreviewTests/LogoJudgeForTests.swift`
+      # stands in for the app's platform judge.
+      - Shared/LogoFetcher.swift
+      - AppTests/LogoBlankIconTests.swift
+      - MailPreview/MailTriageSupport.swift
+      - MailPreview/MailReceiptFacts.swift
+      - MailPreview/PayPalReceipt.swift
+      - MailPreview/PlayReceipt.swift
+      - MailPreview/AppleReceipt.swift
+      - MailPreview/ProcessorReceipt.swift
+      - MailPreview/MailFinder.swift
+      - MailPreview/MailFinderPresentation.swift
+      - MailPreview/MailFinderResultsPresentation.swift
+      - MailPreview/MailFinderScanPresentation.swift
+      - MailPreview/MailFinderCardsPresentation.swift
+      - MailPreview/MailFinderSearch.swift
+      - MailPreview/ImportResultsStore.swift
+      - MailPreview/ImportFiles.swift
+      - MailPreview/DocumentOCR.swift
+      - MailPreview/StatementCSVParser.swift
+      - MailPreview/StatementPDFParser.swift
+      - MailPreview/StatementPDFBillingHistory.swift
+      - MailPreview/SubscriptionListParser.swift
+      - MailPreview/ImportDrop.swift
+      - MailPreview/StatementMerchantNormalizer.swift
+      - MailPreview/MailScanScope.swift
+      - MailPreview/MailReader.swift
+      - MailPreview/MailScan.swift
+      - MailPreview/MailScanCompletion.swift
+      - MailPreview/MailScanReport.swift
+      - MailPreview/EmailMIME.swift
+      - MailPreview/IMAPTypes.swift
+      - MailPreview/IMAPLink.swift
+      - MailPreview/IMAPMailReader.swift
+      - MailPreview/EmailScan.swift
+      - MailPreview/EmailProviders.swift
+      - MailPreview/EmailSetupPresentation.swift
+      - MailPreview/EmailAccountStore.swift
+      - MailPreview/EmailDiscovery.swift
+      - MailPreview/EmailSetup.swift
+      - MailPreview/MailImportHost.swift
+      - MailPreview/MailFinderLogos.swift
+      - MailPreview/AccountLogos.swift
+      - MailPreview/MailImport.swift
+      - MailPreview/PriceCardPresentation.swift
+      - MailPreview/ServiceCatalog.swift
+      - MailPreview/ServiceSuggest.swift
+      - MailPreview/ServiceLogos.swift
+      - path: MailPreview/MailEvidence.swift
+        optional: true
+      - path: MailPreview/MerchantResolver.swift
+        optional: true
+      - path: MailPreview/SubscriptionLedger.swift
+        optional: true
+      - path: MailPreview/SubscriptionLedgerCadence.swift
+        optional: true
+      - path: MailPreview/SubscriptionLedgerClassification.swift
+        optional: true
+      - path: MailPreview/MailExtraction.swift
+        optional: true
+      - path: MailPreview/MailExtractionModel.swift
+        optional: true
+      - path: MailPreview/MailExtractionRules.swift
+        optional: true
+      - path: MailPreview/MailExtractionOffers.swift
+        optional: true
+      - path: MailPreview/MailExtractionParsing.swift
+        optional: true
+      - path: MailPreview/MailTriage.swift
+        optional: true
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+      - package: swift-nio-imap
+        product: IMAPCommands
+      - package: swift-nio-imap
+        product: NIOIMAP
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.mailpreview.tests
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        # Compiles the scripted-server endpoint (a local socket, no TLS) into the tests only.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_IMAP_TESTING"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: ""
+schemes:
+  Obolo Mail Preview:
+    build:
+      targets:
+        OboloMailPreview: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - MailPreviewTests

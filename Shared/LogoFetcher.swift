@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import OboloCore
 
 /// The sizes a logo is judged and kept by, on every device.
@@ -16,6 +18,77 @@ struct LogoJudge: Sendable {
     let side: @Sendable (Data) -> Int?
     /// A mark with clear margins that reads on its own: on the dark surface, or on either.
     let isClearMark: @Sendable (_ data: Data, _ onDark: Bool) -> Bool
+    /// An image with nothing to see: every pixel fully transparent. Such a file is
+    /// skipped like one that is too small, whatever size it declares.
+    let isBlank: @Sendable (Data) -> Bool
+
+    init(
+        side: @escaping @Sendable (Data) -> Int?,
+        isClearMark: @escaping @Sendable (_ data: Data, _ onDark: Bool) -> Bool,
+        isBlank: @escaping @Sendable (Data) -> Bool = LogoTransparency.isFullyTransparent
+    ) {
+        self.side = side
+        self.isClearMark = isClearMark
+        self.isBlank = isBlank
+    }
+}
+
+/// Whether an image's bytes decode to nothing visible, read with ImageIO and CoreGraphics
+/// alone so every device answers the same way.
+enum LogoTransparency {
+    /// The largest side the pixels are inspected at. A larger image is scaled down to it
+    /// first; a mark that vanishes at this size would not show in a tile either.
+    private static let inspectedSide = 256
+
+    /// `true` when `data` is an image ImageIO can decode and no pixel of its largest frame
+    /// (for an `.ico` or any multi-frame file, the frame with the most pixels) has any
+    /// opacity. An image without an alpha channel is never blank, and neither are bytes
+    /// ImageIO cannot decode, such as an SVG: this answers "is this decodable image fully
+    /// transparent" and nothing more.
+    static func isFullyTransparent(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        let count = CGImageSourceGetCount(source)
+        guard count > 0 else { return false }
+
+        var largest = 0
+        var largestPixels = 0
+        for index in 0..<count {
+            guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                  let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+                  let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+            else { continue }
+            if width * height > largestPixels {
+                largest = index
+                largestPixels = width * height
+            }
+        }
+
+        guard let image = CGImageSourceCreateImageAtIndex(source, largest, nil) else { return false }
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return false
+        default: break
+        }
+
+        let scale = min(1, Double(inspectedSide) / Double(max(image.width, image.height, 1)))
+        let width = max(1, Int((Double(image.width) * scale).rounded()))
+        let height = max(1, Int((Double(image.height) * scale).rounded()))
+        guard let context = CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return false }
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        guard let pixels = context.data else { return false }
+        let bytes = pixels.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        for pixel in 0..<(width * height) where bytes[pixel * 4 + 3] > 0 {
+            return false
+        }
+        return true
+    }
 }
 
 /// What the app asks of `LogoFetcher`, so a test can answer without a network.
@@ -49,6 +122,12 @@ actor LogoFetcher: LogoFetching {
     /// listing thirty icons is a page that will not produce a better one at number
     /// thirty-one.
     private static let maximumLinkCandidates = 6
+
+    /// When none of those first candidates gave a usable icon (all missing, too small or
+    /// fully transparent), the page's plain `rel="icon"` links past them are still worth
+    /// this many more requests, largest first: a site can list a row of touch icons and
+    /// declare its one real favicon last.
+    private static let maximumFaviconFallbacks = 2
 
     private static let htmlAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     private static let imageAccept = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
@@ -97,9 +176,15 @@ actor LogoFetcher: LogoFetching {
         guard let host = Subscription.normalizedDomain(domain) else { return (nil, nil) }
 
         let page = await iconLinkCandidates(forHost: host)
-        let logo = await bestLogo(host: host, pageLinks: page.regular, allowGoogleFallback: allowGoogleFallback)
-        guard logo != nil else { return (nil, nil) }
-        return (logo, await bestDarkImage(page.dark))
+        guard var logo = await bestLogo(host: host, pageLinks: page.regular, allowGoogleFallback: allowGoogleFallback) else {
+            return (nil, nil)
+        }
+        var dark = await bestDarkImage(page.dark)
+        if let split = AdaptiveSVG.split(logo) {
+            logo = split.light
+            if dark == nil { dark = split.dark }
+        }
+        return (logo, dark)
     }
 
     /// Only the site's own dark-mode icon, for a logo already on disk: one home-page
@@ -114,7 +199,7 @@ actor LogoFetcher: LogoFetching {
         for url in links.prefix(Self.maximumLinkCandidates) {
             guard !Task.isCancelled else { return nil }
             guard let data = await iconData(from: url), let side = judge.side(data) else { continue }
-            guard side >= LogoRules.minimumDimension else { continue }
+            guard side >= LogoRules.minimumDimension, !judge.isBlank(data) else { continue }
 
             if side >= Self.fullSize, judge.isClearMark(data, true) { return data }
             if fallback == nil { fallback = data }
@@ -122,27 +207,53 @@ actor LogoFetcher: LogoFetching {
         return fallback
     }
 
-    private func bestLogo(host: String, pageLinks: [URL], allowGoogleFallback: Bool) async -> Data? {
-        var best: (data: Data, side: Int, isClearMark: Bool)?
+    /// The order: the page's first `maximumLinkCandidates` links, largest first; when none
+    /// of them was usable, up to `maximumFaviconFallbacks` of the page's later
+    /// `rel="icon"` links; then the well-known paths; then, in the direct edition and when
+    /// allowed, Google's copy. A candidate that is too small or fully transparent is
+    /// never kept. A well-known path is a guess: some servers answer it with a default
+    /// icon that is not the site's own, so below full size it never takes the place of an
+    /// icon the page itself declared.
+    private func bestLogo(host: String, pageLinks: [LogoCandidates.IconLink], allowGoogleFallback: Bool) async -> Data? {
+        var best: (data: Data, side: Int, isClearMark: Bool, isDeclared: Bool)?
         var tried = Set<URL>()
 
-        func consider(_ candidate: Data) -> Bool {
-            guard let side = judge.side(candidate), side >= LogoRules.minimumDimension else { return false }
+        /// `declared`: the page's own link named this file, rather than a guessed path.
+        func consider(_ candidate: Data, declared: Bool = false) -> Bool {
+            guard let side = judge.side(candidate), side >= LogoRules.minimumDimension,
+                  !judge.isBlank(candidate)
+            else { return false }
+            // A guess that is merely larger than the declared favicon is not better
+            // evidence of the site's logo; a full-size touch icon is.
+            if !declared, let current = best, current.isDeclared, side < Self.fullSize { return false }
 
             let isClearMark = side >= Self.fullSize && judge.isClearMark(candidate, false)
             let outranksCurrent = best.map { current in
                 isClearMark == current.isClearMark ? side > current.side : isClearMark
             } ?? true
             if outranksCurrent {
-                best = (candidate, side, isClearMark)
+                best = (candidate, side, isClearMark, declared)
             }
             return isClearMark && side >= Self.goodEnough
         }
 
-        for url in pageLinks.prefix(Self.maximumLinkCandidates) {
+        for url in pageLinks.prefix(Self.maximumLinkCandidates).map(\.url) {
             guard !Task.isCancelled else { return best?.data }
             guard tried.insert(url).inserted, let data = await iconData(from: url) else { continue }
-            if consider(data) { return best?.data }
+            if consider(data, declared: true) { return best?.data }
+        }
+
+        // Every larger icon was missing, tiny or blank: the site's declared favicon may
+        // sit past the limit, behind a row of touch icons.
+        if best == nil {
+            let fallbacks = LogoCandidates.faviconFallbacks(
+                pageLinks, after: Self.maximumLinkCandidates, atMost: Self.maximumFaviconFallbacks
+            )
+            for url in fallbacks {
+                guard !Task.isCancelled else { return best?.data }
+                guard tried.insert(url).inserted, let data = await iconData(from: url) else { continue }
+                if consider(data, declared: true) { return best?.data }
+            }
         }
 
         // Once we have a large site icon, only the conventional browser favicon is
@@ -163,19 +274,25 @@ actor LogoFetcher: LogoFetching {
            (best?.side ?? 0) < 64,
            let url = URL(string: "https://www.google.com/s2/favicons?domain=\(host)&sz=128"),
            let data = await iconData(from: url) {
-            _ = consider(data)
+            // Google's copy is asked for by the user's choice, not guessed: it ranks as before.
+            _ = consider(data, declared: true)
         }
         #endif
 
         return best?.data
     }
 
-    /// The icon URLs the site's own home page declares, largest first: the regular ones,
-    /// and those declared for dark mode only.
-    private func iconLinkCandidates(forHost host: String) async -> (regular: [URL], dark: [URL]) {
-        guard let root = URL(string: "https://\(host)/"),
-              let (data, response) = await get(root, byteCap: Self.htmlByteCap, accept: Self.htmlAccept)
-        else { return ([], []) }
+    /// The icons the site's own home page declares, largest first: the regular links (kept
+    /// whole, so the favicon fallback can tell a `rel="icon"` from a touch icon), and the
+    /// URLs of those declared for dark mode only.
+    private func iconLinkCandidates(forHost host: String) async -> (regular: [LogoCandidates.IconLink], dark: [URL]) {
+        guard let root = URL(string: "https://\(host)/") else { return ([], []) }
+        var fetched = await get(root, byteCap: Self.htmlByteCap, accept: Self.htmlAccept)
+        // Bare domains that redirect through `http://www.<host>/` are blocked by ATS; retry `https://www.<host>/`.
+        if fetched == nil, !host.hasPrefix("www."), let www = URL(string: "https://www.\(host)/") {
+            fetched = await get(www, byteCap: Self.htmlByteCap, accept: Self.htmlAccept)
+        }
+        guard let (data, response) = fetched else { return ([], []) }
 
         // Resolved against wherever the redirects landed, not against what was asked
         // for: a bare domain often ends up on `www.example.com/nl`, and a relative href
@@ -183,7 +300,7 @@ actor LogoFetcher: LogoFetching {
         let base = response.url ?? root
         let html = String(decoding: data, as: UTF8.self)
         return (
-            LogoCandidates.iconLinks(inHTML: html, baseURL: base).map(\.url),
+            LogoCandidates.iconLinks(inHTML: html, baseURL: base),
             LogoCandidates.darkIconLinks(inHTML: html, baseURL: base).map(\.url)
         )
     }

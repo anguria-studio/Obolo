@@ -2,8 +2,9 @@ import SwiftUI
 import OboloCore
 
 /// This month as 100 thin ticks: each payment owns a run of ticks in proportion to its
-/// amount, paid runs in orange, the rest still to come. The first tick of a run is
-/// taller, so payments read as separate marks. Hovering a run names that payment.
+/// amount, paid runs in orange, the rest still to come. Every tick is the same height at
+/// rest. Hovering a run names that payment and lights its ticks, and the ticks around the
+/// pointer rise (`TickMagnifier`), following it tick by tick.
 struct TickMeterPanel: View {
     let progress: MonthProgress
     let currency: String
@@ -17,6 +18,8 @@ struct TickMeterPanel: View {
     private static let fillStep: Duration = .milliseconds(14)
 
     @State private var hotPayment: Int?
+    /// The tick under the pointer, which the magnifier rises around.
+    @State private var hotTick: Int?
     /// How many paid ticks are orange so far while the fill runs; `nil` once it is done
     /// or when it does not run (shown before for this month, Reduce Motion).
     @State private var lit: Int? = 0
@@ -113,9 +116,8 @@ struct TickMeterPanel: View {
         return GeometryReader { proxy in
             HStack(alignment: .bottom, spacing: 0) {
                 ForEach(owners.indices, id: \.self) { index in
-                    let owner = owners[index]
-                    let isRunStart = index == 0 || owners[index - 1] != owner
-                    tick(owner: owner, isRunStart: isRunStart && owner != nil, isLit: isLit(paidOrdinal[index] ?? 0))
+                    tick(owner: owners[index], height: TickMagnifier.height(tick: index, hovered: hotTick),
+                         isLit: isLit(paidOrdinal[index] ?? 0))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
             }
@@ -123,20 +125,25 @@ struct TickMeterPanel: View {
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let location):
-                    let slot = Int(location.x / max(1, proxy.size.width) * CGFloat(owners.count))
-                    let owner = owners.indices.contains(slot) ? owners[slot] : nil
+                    let slot = TickMagnifier.tick(at: location.x, width: proxy.size.width, count: owners.count)
+                    let owner = slot.flatMap { owners[$0] }
+                    if slot != hotTick { hotTick = slot }
                     if owner != hotPayment {
-                        // A trackpad tick for each new run of ticks, not for the gaps.
+                        // One trackpad tap for each new payment's run, never per tick: the
+                        // ticks are a few points apart and would buzz.
                         if owner != nil { Haptics.tick() }
                         hotPayment = owner
                     }
                 case .ended:
+                    hotTick = nil
                     hotPayment = nil
                 }
             }
         }
-        .frame(height: 34)
+        .frame(height: TickMagnifier.fullHeight)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hotPayment)
+        // The heights ease as the pointer moves; with Reduce Motion they change at once.
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hotTick)
         // Fills the first time this window shows the meter, and again for each month the
         // picker moves to (see `HomeBuildLog`).
         .onAppear { startFill(paidTicks: paidOrdinal.count) }
@@ -163,7 +170,7 @@ struct TickMeterPanel: View {
         }
     }
 
-    private func tick(owner: Int?, isRunStart: Bool, isLit: Bool) -> some View {
+    private func tick(owner: Int?, height: Double, isLit: Bool) -> some View {
         let payment = owner.flatMap { progress.payments.indices.contains($0) ? progress.payments[$0] : nil }
         let isPaid = payment?.isPaid ?? false
         let isHot = owner != nil && owner == hotPayment
@@ -174,7 +181,7 @@ struct TickMeterPanel: View {
 
         return RoundedRectangle(cornerRadius: 1)
             .fill(color)
-            .frame(width: 2, height: isRunStart ? 34 : 28)
+            .frame(width: 2, height: height)
             .opacity(opacity)
     }
 }

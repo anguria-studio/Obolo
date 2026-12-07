@@ -11,7 +11,7 @@ enum SubscriptionEditorFocus: Equatable {
 struct WindowSheet: Identifiable {
     enum Content: Equatable {
         case add(SubscriptionFormPrefill)
-        case edit(Subscription.ID, focus: SubscriptionEditorFocus)
+        case edit(Subscription.ID, focus: SubscriptionEditorFocus, prefill: SubscriptionFormPrefill? = nil)
         case duplicate(Subscription)
         case reactivate(Subscription)
         case importPreview(ImportPreview)
@@ -23,7 +23,7 @@ struct WindowSheet: Identifiable {
     /// The stored row that must still exist for the sheet to stay open.
     var editedSubscriptionID: Subscription.ID? {
         switch content {
-        case .edit(let id, _): id
+        case .edit(let id, _, _): id
         case .reactivate(let subscription): subscription.id
         case .add, .duplicate, .importPreview: nil
         }

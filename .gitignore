@@ -3,6 +3,7 @@ Obolo.xcodeproj/
 OboloDirect.xcodeproj/
 OboloStore.xcodeproj/
 OboloPhoneValidation.xcodeproj/
+OboloMailPreview.xcodeproj/
 OboloiPhone.xcodeproj/
 
 .DS_Store
@@ -13,6 +14,9 @@ __pycache__/
 *.xcuserstate
 xcuserdata/
 dist/
+
+# Local signing overrides (copy Configuration/LocalSigning.xcconfig.example)
+Configuration/LocalSigning.xcconfig
 
 # Real personal data. Never commit.
 design/fixtures/private/

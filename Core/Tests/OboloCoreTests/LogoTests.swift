@@ -38,6 +38,54 @@ struct LogoTests {
         #expect(Subscription.normalizedDomain(address) == "service.example")
     }
 
+    // MARK: - Favicon fallbacks
+
+    @Test("Favicons past the link limit come back in order, capped; touch icons do not")
+    func faviconFallbacksPastTheLimit() {
+        let base = URL(string: "https://service.example/")!
+        let html = """
+            <link rel="apple-touch-icon" sizes="180x180" href="/t180.png">
+            <link rel="apple-touch-icon" sizes="167x167" href="/t167.png">
+            <link rel="apple-touch-icon" sizes="152x152" href="/t152.png">
+            <link rel="apple-touch-icon" sizes="144x144" href="/t144.png">
+            <link rel="apple-touch-icon" sizes="120x120" href="/t120.png">
+            <link rel="apple-touch-icon" sizes="114x114" href="/t114.png">
+            <link rel="apple-touch-icon" sizes="76x76" href="/t76.png">
+            <link rel="icon" sizes="48x48" href="/deep/a/favicon-48.png">
+            <link rel="shortcut icon" href="/deep/b/favicon.ico">
+            <link rel="icon" sizes="16x16" href="/deep/c/favicon-16.png">
+            <link rel="icon" media="(prefers-color-scheme: dark)" sizes="64x64" href="/dark.png">
+            """
+        let links = LogoCandidates.iconLinks(inHTML: html, baseURL: base)
+        #expect(links.count == 10)
+
+        #expect(LogoCandidates.faviconFallbacks(links, after: 6, atMost: 2).map(\.path) == [
+            "/deep/a/favicon-48.png", "/deep/b/favicon.ico"
+        ])
+        #expect(LogoCandidates.faviconFallbacks(links, after: 6, atMost: 5).map(\.path) == [
+            "/deep/a/favicon-48.png", "/deep/b/favicon.ico", "/deep/c/favicon-16.png"
+        ])
+        #expect(LogoCandidates.faviconFallbacks(links, after: 6, atMost: 0).isEmpty)
+
+        // Only touch icons past the limit: nothing to add.
+        let touchOnly = links.filter { $0.rel != .icon }
+        #expect(LogoCandidates.faviconFallbacks(touchOnly, after: 6, atMost: 2).isEmpty)
+    }
+
+    @Test("No favicon fallback when the page lists the limit or fewer; dark links never count")
+    func faviconFallbacksWithinTheLimit() {
+        let icon = { (path: String, rel: LogoCandidates.IconLink.Rel, dark: Bool) in
+            LogoCandidates.IconLink(url: URL(string: "https://service.example\(path)")!, pixelSize: nil, rel: rel, isDark: dark)
+        }
+        let six = (1...6).map { icon("/icon\($0).png", .icon, false) }
+        #expect(LogoCandidates.faviconFallbacks(six, after: 6, atMost: 2).isEmpty)
+        #expect(LogoCandidates.faviconFallbacks(Array(six.prefix(3)), after: 6, atMost: 2).isEmpty)
+        #expect(LogoCandidates.faviconFallbacks([], after: 6, atMost: 2).isEmpty)
+
+        let withDark = six + [icon("/dark.png", .icon, true), icon("/late.ico", .icon, false)]
+        #expect(LogoCandidates.faviconFallbacks(withDark, after: 6, atMost: 2).map(\.path) == ["/late.ico"])
+    }
+
     @Test("Malformed and hostless addresses do not suggest a logo destination", arguments: [
         "/path/alice@elsewhere.example",
         "?redirect=https://elsewhere.example",
@@ -344,5 +392,37 @@ struct LogoTests {
         off.useGoogleFaviconFallback = false
         let data = try DocumentStore.makeEncoder().encode(off)
         #expect(try DocumentStore.makeDecoder().decode(Settings.self, from: data).useGoogleFaviconFallback == false)
+    }
+
+    @Test("An adaptive SVG favicon splits into explicit light and dark variants")
+    func adaptiveSVGSplitsIntoLightAndDark() throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180" fill="none">
+          <style>
+            :root { fill: #000; }
+            @media (prefers-color-scheme: dark) {
+              :root { fill: #fff; }
+            }
+          </style>
+          <path d="M0 0h10v10z"/>
+        </svg>
+        """
+        let split = try #require(AdaptiveSVG.split(Data(svg.utf8)))
+        let light = try #require(String(data: split.light, encoding: .utf8))
+        let dark = try #require(String(data: split.dark, encoding: .utf8))
+
+        #expect(!light.contains("prefers-color-scheme"))
+        #expect(!light.contains(":root"))
+        #expect(light.contains("path, circle, rect, polygon, ellipse, polyline"))
+        #expect(light.contains("fill: #000"))
+        #expect(!light.contains("fill: #fff"))
+
+        #expect(!dark.contains("prefers-color-scheme"))
+        #expect(!dark.contains(":root"))
+        #expect(dark.contains("fill: #fff"))
+
+        // Plain SVGs and PNGs are left untouched.
+        #expect(AdaptiveSVG.split(Data("<svg><rect fill=\"#000\"/></svg>".utf8)) == nil)
+        #expect(AdaptiveSVG.split(Data([0x89, 0x50, 0x4E, 0x47])) == nil)
     }
 }

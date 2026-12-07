@@ -1181,7 +1181,8 @@ struct AppModelTests {
         let fixture = TestFixture()
         defer { fixture.remove() }
         try await fixture.setCloudSyncEnabled()
-        let newer = Data(#"{"version":3,"subscriptions":{"futureField":42}}"#.utf8)
+        let future = StoreDocument.currentVersion + 1
+        let newer = Data("{\"version\":\(future),\"subscriptions\":{\"futureField\":42}}".utf8)
         try newer.write(to: fixture.store.url)
         let backup = fixture.directory.appending(path: "backup.json")
         try DocumentStore.encode(fixture.document).write(to: backup)
@@ -1189,7 +1190,7 @@ struct AppModelTests {
         let model = fixture.makeModel(cloudSyncService: cloudSync)
 
         await model.load()
-        #expect(model.storeRecovery?.newerVersion?.version == 3)
+        #expect(model.storeRecovery?.newerVersion?.version == future)
         #expect(model.storeRecovery?.path == fixture.store.url)
         let shortcut = NextRenewalReader(
             store: fixture.store, today: fixture.now, calendar: fixture.calendar, locale: .current
