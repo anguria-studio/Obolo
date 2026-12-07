@@ -237,19 +237,22 @@ struct ImportFileReader: Sendable {
         }
 
         let ocrLines = ocrPages.flatMap { MailExtraction.readableLines($0) }
-        if ImportFileRules.looksLikeStatement(ocrLines) {
+        let isStatement = ImportFileRules.looksLikeStatement(ocrLines)
+        let isStructuredStatement = !isStatement && ImportFileRules.looksLikeStructuredStatement(ocrLines)
+        if isStatement || isStructuredStatement {
             var allRows = initialRows
             if initialOCR.count >= Self.maxPDFPages, DocumentOCR.maxOCRStatementPages > Self.maxPDFPages {
                 let extraOCR = await recognizePDF(data, Self.maxPDFPages..<DocumentOCR.maxOCRStatementPages)
                 guard !Task.isCancelled else { return done(.couldNotRead) }
                 allRows.append(contentsOf: extraOCR.flatMap(\.rows))
             }
-            return await readStatementRows(allRows, name: name, key: key, fileKind: .pdf, url: url)
-        }
-        if ImportFileRules.looksLikeStructuredStatement(ocrLines),
-           let statement = StatementPDFParser.parse(rows: initialRows, fallbackCurrency: defaultCurrency),
-           !statement.transactions.isEmpty {
-            return await normalizeStatement(statement, name: name, key: key, fileKind: .pdf, url: url)
+            if isStatement {
+                return await readStatementRows(allRows, name: name, key: key, fileKind: .pdf, url: url)
+            }
+            if let statement = StatementPDFParser.parse(rows: allRows, fallbackCurrency: defaultCurrency),
+               !statement.transactions.isEmpty {
+                return await normalizeStatement(statement, name: name, key: key, fileKind: .pdf, url: url)
+            }
         }
 
         return await readBillPages(
@@ -445,9 +448,14 @@ enum ImportFileRules {
     private static let amountPattern = #"(?<![\d])\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}(?![\d])"#
     /// Statement wording: a balance carried from line to line.
     private static let statementWording = #"\b(?:balance|statement|saldo|solde|relev[eé]|kontostand|kontoauszug|estratto conto|extracto|afschrift|rekeningoverzicht|extrato)\b"#
+    /// Bank/card statement headings (excludes bare "balance due" that appears on single invoices).
+    private static let shortStatementHeading = #"\b(?:statement|(?:opening|closing|starting|ending|beginning|previous|new)\s+balance|relev[eé]|kontostand|kontoauszug|estratto conto|extracto|afschrift|rekeningoverzicht|extrato)\b"#
     /// Recognizable table column headers on a bank or card statement.
     private static let tableDateHeader = #"\b(?:date|data|datum|fecha|booked|posted|trans)\b"#
-    private static let tableMoneyHeader = #"\b(?:amount|amounts|debit|debits|credit|credits|balance|saldo|solde|importo|dare|avere|uscite|entrate|addebiti|accrediti|betrag|soll|haben|montant|bedrag|importe|money\s+(?:out|in)|paid\s+(?:out|in)|withdrawal|withdrawals|deposit|deposits|outflow|inflow|charges|payments)\b"#
+    /// Bank-specific transaction table columns that single invoices do not carry.
+    private static let bankTableMoneyHeader = #"\b(?:debit|debits|credit|credits|balance|saldo|solde|dare|avere|uscite|entrate|addebiti|accrediti|soll|haben|money\s+(?:out|in)|paid\s+(?:out|in)|withdrawal|withdrawals|deposit|deposits|outflow|inflow)\b"#
+    /// Generic amount headers that only indicate a short statement when paired with a statement heading.
+    private static let genericTableMoneyHeader = #"\b(?:amount|amounts|importo|betrag|montant|bedrag|importe|charges|payments)\b"#
     /// Explicit signed or DR/CR amount on a dated line.
     private static let signedAmountPattern = #"(?:[-−]\s*[€$£¥]?\s*\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}|\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}\s*(?:DR|CR)\b)"#
 
@@ -475,19 +483,28 @@ enum ImportFileRules {
         return lines.contains { $0.matchesRegex(statementWording, options: .caseInsensitive) }
     }
 
-    /// Whether a short document (fewer than 8 rows) still carries recognizable statement
-    /// table headers or statement wording with signed/DR/CR amounts, so it should be tried
-    /// through `StatementPDFParser` before falling back to single-bill extraction.
+    /// Whether a short document (fewer than 8 rows) carries bank-specific evidence — either
+    /// bank-specific table columns (Debit/Credit, Money out/in, Balance) or a statement heading
+    /// paired with table headers or signed/DR/CR rows — so it should be tried through
+    /// `StatementPDFParser` without hijacking single invoices that have a discount line.
     static func looksLikeStructuredStatement(_ lines: [String]) -> Bool {
         let movements = movementLines(lines)
         guard movements.count >= 2 else { return false }
-        let hasTableHeader = lines.contains { line in
+        let hasBankColumnHeader = lines.contains { line in
             line.matchesRegex(tableDateHeader, options: .caseInsensitive)
-                && line.matchesRegex(tableMoneyHeader, options: .caseInsensitive)
+                && line.matchesRegex(bankTableMoneyHeader, options: .caseInsensitive)
         }
-        if hasTableHeader { return true }
-        let hasWording = lines.contains { $0.matchesRegex(statementWording, options: .caseInsensitive) }
-        guard hasWording else { return false }
+        if hasBankColumnHeader { return true }
+
+        let hasStatementHeading = lines.contains { $0.matchesRegex(shortStatementHeading, options: .caseInsensitive) }
+        guard hasStatementHeading else { return false }
+
+        let hasGenericTableHeader = lines.contains { line in
+            line.matchesRegex(tableDateHeader, options: .caseInsensitive)
+                && line.matchesRegex(genericTableMoneyHeader, options: .caseInsensitive)
+        }
+        if hasGenericTableHeader { return true }
+
         let signedCount = lines.filter { line in
             line.matchesRegex(datePattern, options: .caseInsensitive)
                 && line.matchesRegex(signedAmountPattern, options: .caseInsensitive)

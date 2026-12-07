@@ -458,4 +458,39 @@ import Testing
         #expect(monthsAndDays[1].0 == 2 && monthsAndDays[1].1 == 5)
         #expect(monthsAndDays[2].0 == 3 && monthsAndDays[2].1 == 5)
     }
+
+    @Test func creditCardPurchaseTypeIsDebitAndCreditCardAloneFollowsSign() throws {
+        let csv = """
+        Date,Description,Type,Amount
+        2026-07-05,SPOTIFY,Credit Card Purchase,-12.99
+        2026-07-10,NETFLIX,Credit Card,-15.99
+        2026-07-12,NETFLIX,Credit Card,15.99
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv, fallbackCurrency: "EUR"))
+        #expect(parsed.transactions.count == 3)
+        #expect(parsed.transactions[0].direction == .debit)
+        #expect(parsed.transactions[0].amount == Decimal(string: "12.99"))
+        #expect(parsed.transactions[1].direction == .debit)
+        #expect(parsed.transactions[2].direction == .credit)
+    }
+
+    @Test func explicitCurrencyCodeAndHeaderTakePrecedenceOverAmbiguousSymbols() throws {
+        let cadCSV = """
+        Date,Description,Amount (CAD)
+        2026-07-05,Maple Cloud,-$12.99
+        2026-08-05,Maple Cloud,-$12.99
+        """
+        let cadParsed = try #require(StatementCSVParser.parse(cadCSV, fallbackCurrency: "EUR"))
+        #expect(cadParsed.transactions.count == 2)
+        #expect(cadParsed.transactions.allSatisfy { $0.currency == "CAD" })
+
+        let cnyCSV = """
+        Date,Description,Amount
+        2026-07-05,Cloud Storage,-¥12.99 CNY
+        2026-08-05,Cloud Storage,-¥12.99 CNY
+        """
+        let cnyParsed = try #require(StatementCSVParser.parse(cnyCSV, fallbackCurrency: "EUR"))
+        #expect(cnyParsed.transactions.count == 2)
+        #expect(cnyParsed.transactions.allSatisfy { $0.currency == "CNY" })
+    }
 }

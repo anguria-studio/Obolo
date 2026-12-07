@@ -384,4 +384,102 @@ import Testing
         #expect(calls.documents.isEmpty)
         #expect(result.evidence.count == 3)
     }
+
+    @Test func singleInvoiceWithNegativeDiscountLineDoesNotRouteToStatementParser() async throws {
+        let page: [(CGFloat, CGFloat, String)] = [
+            (40, 740, "CloudHost Invoice #2026-07"),
+            (40, 690, "Date"), (120, 690, "Description"), (380, 690, "Amount"),
+            (40, 665, "05 Jul 2026"), (120, 665, "Hosting charge"), (380, 665, "20.00"),
+            (40, 645, "05 Jul 2026"), (120, 645, "Loyalty discount"), (380, 645, "-5.00"),
+            (40, 615, "Total"), (380, 615, "15.00"),
+        ]
+        let expected = MailEvidence(
+            messageID: "inv-1",
+            date: Self.date(2026, 7, 5),
+            channel: .direct,
+            merchant: MerchantResolver.identity(named: "CloudHost", sender: ""),
+            kind: .charge,
+            amount: Decimal(string: "15.00"),
+            currency: "EUR",
+            excerpt: "Total 15.00"
+        )
+        let calls = ImportFilesTests.Calls()
+        let reader = ImportFilesTests.reader(calls, document: [expected])
+        let result = await reader.read(Self.columnarPDF([page]), name: "cloudhost-invoice.pdf", fileDate: nil, url: nil)
+        #expect(result.outcome == .found)
+        // Must go through the single-invoice extractor rather than importing "-5.00 Loyalty discount" as a charge.
+        #expect(calls.documents.count == 1)
+        #expect(result.evidence.count == 1)
+        #expect(result.evidence[0].amount == Decimal(string: "15.00"))
+        #expect(result.evidence[0].merchant.name == "CloudHost")
+    }
+
+    @Test func shortScannedStatementStillOCRsPagesBeyondInitialCap() async throws {
+        // Minimal blank 11-page PDF (no text layer → forces Vision OCR path).
+        let blankPDF = Self.columnarPDF(Array(repeating: [], count: 11))
+        let requestedRanges = LockedBox<[Range<Int>]>([])
+
+        func makeRow(page: Int, y: Double, tokens: [(Double, String)]) -> StatementPDFParser.PositionedRow {
+            var text = ""
+            var positioned: [StatementPDFParser.PositionedToken] = []
+            for (idx, item) in tokens.enumerated() {
+                if idx > 0 { text += " " }
+                let start = (text as NSString).length
+                text += item.1
+                let len = (item.1 as NSString).length
+                let maxX = item.0 + Double(item.1.count) * 6.0
+                positioned.append(StatementPDFParser.PositionedToken(
+                    text: item.1,
+                    minX: item.0,
+                    maxX: maxX,
+                    range: NSRange(location: start, length: len)
+                ))
+            }
+            let minX = positioned.first?.minX ?? 0
+            let maxX = positioned.last?.maxX ?? 0
+            return StatementPDFParser.PositionedRow(page: page, y: y, minX: minX, maxX: maxX, text: text, tokens: positioned)
+        }
+
+        let page1Rows = [
+            makeRow(page: 1, y: 740, tokens: [(40, "Account"), (95, "Statement")]),
+            makeRow(page: 1, y: 720, tokens: [(40, "Currency:"), (105, "EUR")]),
+            makeRow(page: 1, y: 690, tokens: [(40, "Date"), (120, "Description"), (380, "Amount")]),
+            makeRow(page: 1, y: 665, tokens: [(40, "05"), (58, "Jan"), (82, "2026"), (120, "SPOTIFY"), (380, "-10.99")]),
+            makeRow(page: 1, y: 645, tokens: [(40, "05"), (58, "Feb"), (82, "2026"), (120, "SPOTIFY"), (380, "-10.99")]),
+            makeRow(page: 1, y: 625, tokens: [(40, "05"), (58, "Mar"), (82, "2026"), (120, "SPOTIFY"), (380, "-10.99")]),
+        ]
+        let page11Rows = [
+            makeRow(page: 11, y: 665, tokens: [(40, "05"), (58, "Apr"), (82, "2026"), (120, "SPOTIFY"), (380, "-10.99")]),
+        ]
+
+        let reader = ImportFileReader(
+            extractDocument: { _ in [] },
+            defaultCurrency: "EUR",
+            recognizePDF: { _, range in
+                requestedRanges.withLock { $0.append(range) }
+                if range.lowerBound == 0 {
+                    var pages = [DocumentOCR.PageResult(page: 1, text: page1Rows.map(\.text).joined(separator: "\n"), rows: page1Rows)]
+                    for p in 2...10 {
+                        pages.append(DocumentOCR.PageResult(page: p, text: "Page \(p)", rows: []))
+                    }
+                    return pages
+                }
+                return [DocumentOCR.PageResult(page: 11, text: page11Rows.map(\.text).joined(separator: "\n"), rows: page11Rows)]
+            }
+        )
+
+        let result = await reader.read(blankPDF, name: "scanned-11-pages.pdf", fileDate: nil, url: nil)
+        #expect(result.outcome == .found)
+        #expect(requestedRanges.value.count == 2)
+        #expect(requestedRanges.value.last?.lowerBound == ImportFileReader.maxPDFPages)
+        #expect(result.evidence.count == 4)
+    }
+}
+
+private final class LockedBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: T
+    init(_ value: T) { storage = value }
+    var value: T { lock.withLock { storage } }
+    func withLock(_ body: (inout T) -> Void) { lock.withLock { body(&storage) } }
 }

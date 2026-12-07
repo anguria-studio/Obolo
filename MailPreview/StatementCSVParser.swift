@@ -202,38 +202,39 @@ enum StatementCSVParser {
                 continue
             }
 
-            var rowCurrency = normalizeCurrency(cell(columns.currency))
+            let colCurrency = normalizeCurrency(cell(columns.currency))
+            var rowCurrency: String? = colCurrency
             var signedAmount: Decimal?
             var debitAmount: Decimal?
             var creditAmount: Decimal?
 
             if let debitIdx = columns.debit, let creditIdx = columns.credit {
-                if let parsed = parseMoney(cell(debitIdx), delimiter: layout.delimiter), parsed.value != 0 {
+                if let parsed = parseMoneyDetailed(cell(debitIdx), delimiter: layout.delimiter), parsed.value != 0 {
                     debitAmount = abs(parsed.value)
-                    rowCurrency = rowCurrency ?? parsed.currency
+                    rowCurrency = rowCurrency ?? resolveCellCurrency(parsed.currency, columnCurrency: colCurrency, headerCurrency: layout.inferredCurrency)
                 }
-                if let parsed = parseMoney(cell(creditIdx), delimiter: layout.delimiter), parsed.value != 0 {
+                if let parsed = parseMoneyDetailed(cell(creditIdx), delimiter: layout.delimiter), parsed.value != 0 {
                     creditAmount = abs(parsed.value)
-                    rowCurrency = rowCurrency ?? parsed.currency
+                    rowCurrency = rowCurrency ?? resolveCellCurrency(parsed.currency, columnCurrency: colCurrency, headerCurrency: layout.inferredCurrency)
                 }
                 if debitAmount == nil && creditAmount == nil {
                     skipped += 1
                     continue
                 }
             } else if let amountIdx = columns.amount {
-                guard let parsed = parseMoney(cell(amountIdx), delimiter: layout.delimiter), parsed.value != 0 else {
+                guard let parsed = parseMoneyDetailed(cell(amountIdx), delimiter: layout.delimiter), parsed.value != 0 else {
                     skipped += 1
                     continue
                 }
                 signedAmount = parsed.value
-                rowCurrency = rowCurrency ?? parsed.currency
+                rowCurrency = resolveCellCurrency(parsed.currency, columnCurrency: colCurrency, headerCurrency: layout.inferredCurrency)
             } else if let debitIdx = columns.debit {
-                guard let parsed = parseMoney(cell(debitIdx), delimiter: layout.delimiter), parsed.value != 0 else {
+                guard let parsed = parseMoneyDetailed(cell(debitIdx), delimiter: layout.delimiter), parsed.value != 0 else {
                     skipped += 1
                     continue
                 }
                 debitAmount = abs(parsed.value)
-                rowCurrency = rowCurrency ?? parsed.currency
+                rowCurrency = resolveCellCurrency(parsed.currency, columnCurrency: colCurrency, headerCurrency: layout.inferredCurrency)
             } else {
                 skipped += 1
                 continue
@@ -803,10 +804,15 @@ enum StatementCSVParser {
     // MARK: - Money & Currency Parsing
 
     static func parseMoney(_ raw: String, delimiter: Character = ",") -> (value: Decimal, currency: String?)? {
+        guard let detailed = parseMoneyDetailed(raw, delimiter: delimiter) else { return nil }
+        return (detailed.value, detailed.currency?.defaultCode)
+    }
+
+    private static func parseMoneyDetailed(_ raw: String, delimiter: Character = ",") -> (value: Decimal, currency: ExtractedCurrency?)? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
-        let currency = extractCurrencyFromText(text, allowLowercaseCode: true)
+        let currency = extractCurrencyDetail(text, allowLowercaseCode: true)
         var negative = false
 
         // Accounting parentheses: "(12.99)" or "(€12,99)"
@@ -886,12 +892,61 @@ enum StatementCSVParser {
         return (negative ? -value : value, currency)
     }
 
+    private enum ExtractedCurrency {
+        case explicit(String)
+        case ambiguousDollar
+        case ambiguousYen
+
+        var defaultCode: String {
+            switch self {
+            case .explicit(let code): code
+            case .ambiguousDollar: "USD"
+            case .ambiguousYen: "JPY"
+            }
+        }
+    }
+
+    private static let dollarCurrencies: Set<String> = [
+        "USD", "CAD", "AUD", "NZD", "HKD", "SGD", "TWD", "MXN", "ARS", "CLP", "COP",
+        "DOP", "JMD", "TTD", "BND", "BBD", "BMD", "BSD", "BZD", "FJD", "GYD", "KYD",
+        "LRD", "NAD", "SBD", "SRD", "XCD", "BRL", "UYU",
+    ]
+    private static let yenCurrencies: Set<String> = ["JPY", "CNY"]
+
+    private static func resolveCellCurrency(
+        _ extracted: ExtractedCurrency?,
+        columnCurrency: String?,
+        headerCurrency: String?
+    ) -> String? {
+        if let columnCurrency { return columnCurrency }
+        guard let extracted else { return headerCurrency }
+        switch extracted {
+        case .explicit(let code):
+            return code
+        case .ambiguousDollar:
+            if let headerCurrency, dollarCurrencies.contains(headerCurrency) {
+                return headerCurrency
+            }
+            return "USD"
+        case .ambiguousYen:
+            if let headerCurrency, yenCurrencies.contains(headerCurrency) {
+                return headerCurrency
+            }
+            return "JPY"
+        }
+    }
+
     private static let knownCurrencies: Set<String> = Set(
         Locale.Currency.isoCurrencies.map { $0.identifier.uppercased() }
     )
 
     private static let qualifiedDollarRegex = try! NSRegularExpression(
         pattern: #"(?<![A-Za-z])(USD|US|CAD|CA|C|AUD|AU|A|NZD|NZ|HKD|HK|SGD|SG|S|TWD|NT|TW|MXN|MX|R|AR|CL|CO)\$"#,
+        options: .caseInsensitive
+    )
+
+    private static let qualifiedYenRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z])(CNY|CN|RMB|JPY|JP)¥"#,
         options: .caseInsensitive
     )
 
@@ -917,7 +972,8 @@ enum StatementCSVParser {
         case "€", "EUR": return "EUR"
         case "$", "US$", "USD$", "USD": return "USD"
         case "£", "GBP": return "GBP"
-        case "¥", "JPY": return "JPY"
+        case "¥", "JP¥", "JPY¥", "JPY": return "JPY"
+        case "CN¥", "CNY¥", "RMB¥", "CNY": return "CNY"
         case "₹", "INR": return "INR"
         case "₩", "KRW": return "KRW"
         case "₪", "ILS": return "ILS"
@@ -945,52 +1001,74 @@ enum StatementCSVParser {
     }
 
     private static func extractCurrencyFromText(_ text: String, allowLowercaseCode: Bool = false) -> String? {
-        if text.contains("€") { return "EUR" }
-        if text.contains("£") { return "GBP" }
-        if text.contains("¥") { return "JPY" }
-        if text.contains("₹") { return "INR" }
-        if text.contains("₩") { return "KRW" }
-        if text.contains("₪") { return "ILS" }
-        if text.contains("฿") { return "THB" }
-        if text.contains("₺") { return "TRY" }
-        if text.contains("zł") || text.contains("ZŁ") { return "PLN" }
-        // Resolve qualified dollar symbols (CA$, A$, NZ$, HK$, S$, NT$, R$, US$, etc.) before bare "$".
+        extractCurrencyDetail(text, allowLowercaseCode: allowLowercaseCode)?.defaultCode
+    }
+
+    private static func extractCurrencyDetail(_ text: String, allowLowercaseCode: Bool = false) -> ExtractedCurrency? {
+        // 1. Explicit 3-letter ISO 4217 codes always take precedence over ambiguous symbols
+        //    (e.g. "-¥12.99 CNY" -> CNY, "-$12.99 CAD" -> CAD, "99 TWD" -> TWD).
+        //    Require uppercase tokens in free-text headers/preambles to avoid English words like "All" or "Top".
+        let rawTokens = text.split { !$0.isLetter }.map(String.init)
+        for token in rawTokens where token.count == 3 {
+            let upper = token.uppercased()
+            guard allowLowercaseCode || token == upper else { continue }
+            if knownCurrencies.contains(upper) {
+                return .explicit(upper)
+            }
+        }
+        // 2. Unambiguous single-currency symbols.
+        if text.contains("€") { return .explicit("EUR") }
+        if text.contains("£") { return .explicit("GBP") }
+        if text.contains("₹") { return .explicit("INR") }
+        if text.contains("₩") { return .explicit("KRW") }
+        if text.contains("₪") { return .explicit("ILS") }
+        if text.contains("฿") { return .explicit("THB") }
+        if text.contains("₺") { return .explicit("TRY") }
+        if text.contains("zł") || text.contains("ZŁ") { return .explicit("PLN") }
+        // 3. Qualified dollar/yen symbols (CA$, A$, NZ$, HK$, S$, NT$, R$, US$, CN¥, JP¥) before bare "$" / "¥".
         if text.contains("$") {
             let ns = text as NSString
             let range = NSRange(location: 0, length: ns.length)
             if let match = qualifiedDollarRegex.firstMatch(in: text, range: range),
                match.range(at: 1).location != NSNotFound {
                 let prefix = ns.substring(with: match.range(at: 1)).uppercased()
-                if let mapped = qualifiedDollarMap[prefix] { return mapped }
+                if let mapped = qualifiedDollarMap[prefix] { return .explicit(mapped) }
             }
+            return .ambiguousDollar
         }
-        // Check explicit 3-letter ISO 4217 codes before bare "$", so "$9.99 CAD" / "99 TWD" resolves accurately.
-        // Require uppercase tokens in free-text headers/preambles to avoid English words like "All" or "Top".
-        let rawTokens = text.split { !$0.isLetter }.map(String.init)
-        for token in rawTokens where token.count == 3 {
-            let upper = token.uppercased()
-            guard allowLowercaseCode || token == upper else { continue }
-            if knownCurrencies.contains(upper) {
-                return upper
+        if text.contains("¥") {
+            let ns = text as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            if let match = qualifiedYenRegex.firstMatch(in: text, range: range),
+               match.range(at: 1).location != NSNotFound {
+                let prefix = ns.substring(with: match.range(at: 1)).uppercased()
+                return .explicit(prefix.hasPrefix("JP") ? "JPY" : "CNY")
             }
+            return .ambiguousYen
         }
-        if text.contains("$") { return "USD" }
         return nil
     }
 
     // MARK: - Direction, Status & Noise Filtering
 
+    private static let debitTypeLabels: Set<String> = [
+        "purchase", "sale", "charge", "debit", "direct debit", "pos",
+        "card purchase", "credit card purchase", "debit card purchase", "pos purchase", "online purchase",
+        "recurring purchase", "recurring charge", "recurring debit", "auto debit",
+        "acquisto", "addebito", "addebito diretto", "compra", "achat", "lastschrift", "einkauf", "cargo",
+    ]
+
+    private static let creditTypeLabels: Set<String> = [
+        "refund", "return", "credit", "reversal", "rebate",
+        "card refund", "credit card refund", "debit card refund", "purchase return", "merchant credit",
+        "rimborso", "storno", "remboursement", "gutschrift", "abono", "devolucion", "accredito",
+    ]
+
     private static func parseTypeDirection(_ raw: String) -> Direction? {
         let norm = normalizedHeader(raw)
         guard !norm.isEmpty else { return nil }
-        if norm.range(of: #"\b(?:refund|return|credit|reversal|rebate|rimborso|storno|remboursement|gutschrift|abono|devolucion|accredito)\b"#,
-                      options: .regularExpression) != nil {
-            return .credit
-        }
-        if norm.range(of: #"\b(?:purchase|sale|charge|debit|direct debit|pos|acquisto|addebito|compra|achat|lastschrift|einkauf|cargo)\b"#,
-                      options: .regularExpression) != nil {
-            return .debit
-        }
+        if creditTypeLabels.contains(norm) { return .credit }
+        if debitTypeLabels.contains(norm) { return .debit }
         return nil
     }
 

@@ -5,31 +5,6 @@ import PDFKit
 import Testing
 
 struct MailPreviewTests {
-    @Test func mailReaderRunsUnderCallingAppIdentity() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".scpt")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let source = """
-        use framework "Foundation"
-        property calls : 0
-        on readmail(argv)
-            set my calls to (my calls) + 1
-            set pid to current application's NSProcessInfo's processInfo()'s processIdentifier()
-            return (item 1 of argv) & "/" & (pid as text) & "/" & (my calls as text)
-        end readmail
-        """
-        let compiler = Process()
-        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/osacompile")
-        compiler.arguments = ["-o", url.path, "-e", source]
-        try compiler.run()
-        compiler.waitUntilExit()
-        try #require(compiler.terminationStatus == 0)
-        let reader = MailReader(scriptURL: url)
-        for expected in [1, 2] {
-            let reply = try await reader.execute(["synthetic"])
-            #expect(String(decoding: reply, as: UTF8.self) == "synthetic/\(ProcessInfo.processInfo.processIdentifier)/\(expected)")
-        }
-    }
-
     @Test @MainActor func completedScanDistinguishesSubjectsFromAnalyzedMessages() {
         let finder = MailFinder()
         finder.subjectCount = 31

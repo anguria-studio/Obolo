@@ -527,11 +527,16 @@ import Testing
         let added = P.addingNewPrice(to: draft, earlierUnpicked: false, today: Self.today, calendar: Self.calendar)
         #expect(P.currency(added.focus, in: added.draft) == "USD")
 
-        // Switching currency on a mixed-currency timeline updates only the displayed row.
+        // Switching current currency from USD -> EUR -> GBP must never bulk-rewrite historical €10.
         var edited = draft
+        P.setCurrency("EUR", for: currentRow.source, in: &edited)
         P.setCurrency("GBP", for: currentRow.source, in: &edited)
         #expect(P.currency(currentRow.source, in: edited) == "GBP")
         #expect(P.currency(.first, in: edited) == "EUR")
+        let savedEdited = try #require(edited.subscription())
+        #expect(savedEdited.currency == "GBP")
+        #expect(savedEdited.priceChanges.first?.currency == "EUR")
+        #expect(savedEdited.priceChanges.first?.price == Decimal(string: "10.00"))
 
         // Removing the older €10 row promotes US$20 with both its amount and USD currency intact.
         let (afterRemove, _, _) = P.removing(.first, from: draft, earlierUnpicked: false)

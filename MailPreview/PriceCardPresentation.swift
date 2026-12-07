@@ -85,15 +85,8 @@ enum PriceCardPresentation {
         }
     }
 
-    /// Sets the currency from the current-row pill. When every row shares one currency,
-    /// switching updates the whole timeline (older rows have no picker of their own);
-    /// when history already spans currencies, only the displayed row changes.
+    /// Sets the currency of the displayed row (`source`) without rewriting older price history.
     static func setCurrency(_ code: String, for source: Source, in draft: inout SubscriptionDraft) {
-        let allCurrencies = Set([draft.currency] + draft.priceChanges.map(\.currency))
-        if allCurrencies.count <= 1 {
-            draft.setCurrency(code)
-            return
-        }
         switch source {
         case .first:
             if let price = draft.startingPrice {

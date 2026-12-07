@@ -1,5 +1,4 @@
 import Foundation
-import OSAKit
 import PDFKit
 import Synchronization
 
@@ -230,65 +229,7 @@ enum MailSourceLink {
     }
 }
 
-actor MailReader {
-    private struct Failure: Decodable { let failure: Int }
-    private let scriptURL: URL?
-    private var loaded: OSAScript?
-
-    init(scriptURL: URL? = Bundle.main.url(forResource: "MailAccess", withExtension: "scpt")) {
-        self.scriptURL = scriptURL
-    }
-
-    func fetch<T: Decodable & Sendable>(_ args: [String], as: T.Type) throws -> T {
-        try Task.checkCancellation()
-        let data = try execute(args)
-        try Task.checkCancellation()
-        if let failure = try? JSONDecoder().decode(Failure.self, from: data) {
-            throw Self.mailError(failure.failure, operation: args.first)
-        }
-        return try JSONDecoder().decode(T.self, from: data)
-    }
-
-    // One serialized script instance retains folder references from discovery through
-    // analysis and sends events under the signed application's Automation permission.
-    func execute(_ arguments: [String]) throws -> Data {
-        guard let scriptURL else { throw FinderError("The Mail reader is missing from this build.") }
-        if loaded == nil {
-            guard let language = OSALanguage(forName: "AppleScript") else {
-                throw FinderError("The AppleScript language is unavailable on this Mac.")
-            }
-            loaded = try OSAScript(contentsOf: scriptURL, languageInstance: OSALanguageInstance(language: language), using: [])
-        }
-        var failure: NSDictionary?
-        guard let reply = loaded?.executeHandler(withName: "readmail", arguments: [arguments], error: &failure),
-              let text = reply.stringValue else {
-            let code = (failure?[OSAScriptErrorNumberKey] as? NSNumber)?.intValue
-            throw Self.mailError(code, operation: arguments.first)
-        }
-        return Data(text.utf8)
-    }
-
-    private static func mailError(_ code: Int?, operation: String?) -> FinderError {
-        switch code {
-        case -1743:
-            FinderError("macOS denied Mail access. In System Settings → Privacy & Security → Automation, allow this preview to access Mail, then try again.")
-        case -10004:
-            FinderError("Mail rejected the preview’s account request (−10004). The app’s Mail integration needs attention. Changing your Automation setting won’t fix this error.")
-        case -27010:
-            FinderError("Apple Mail’s message list changed while it was syncing. Let Mail finish syncing, then start a new scan.")
-        case -1712:
-            FinderError("Mail took too long to respond. Finish any setup in Apple Mail, then try again.")
-        case -1728 where operation == "mailboxes" || operation == "checkFolders":
-            FinderError("Apple Mail couldn’t open the folder list for this account (−1728). Refresh the folder list to try again.")
-        case -1728, -27011:
-            FinderError("Apple Mail could no longer locate this folder or message. Refresh the folder list and try again.")
-        case let code?:
-            FinderError("Apple Mail returned error \(code). Open Mail and try again.")
-        case nil:
-            FinderError("The preview could not read Apple Mail’s response. Open Mail and try again.")
-        }
-    }
-
+enum MailReader {
     /// Billing PDFs usually arrive as base64 MIME parts of a message's source. Read text from the first
     /// three pages of matching documents entirely in memory. Scanned PDFs have no text layer.
     static func invoiceText(in raw: String) -> [String] {

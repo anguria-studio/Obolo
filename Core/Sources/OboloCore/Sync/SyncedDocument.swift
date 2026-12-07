@@ -49,7 +49,10 @@ public struct SyncedDocument: Codable, Hashable, Sendable {
     /// 2: a typed rate says which currency it is in (`SyncedManualRate.base`). Obolo 1.0
     /// ignores that, and would read a rate in the wrong currency, so it must not merge this
     /// data: it refuses a newer version and asks to be updated.
-    public static let currentSchemaVersion = 2
+    /// 3: a subscription may use `.everyFourWeeks` (`every4Weeks`), which schema-2 decoders
+    /// reject. Advertising schema 3 lets older clients show their update-required prompt
+    /// instead of treating a four-week subscription record as unreadable and dropping it.
+    public static let currentSchemaVersion = 3
 
     /// Replaces synced data and keeps settings that belong to this Mac.
     public func applying(to localDocument: StoreDocument) -> StoreDocument {
