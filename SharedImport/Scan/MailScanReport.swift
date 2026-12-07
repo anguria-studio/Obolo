@@ -525,8 +525,16 @@ struct ReportFolderBookmark {
         case stale
     }
 
+    #if os(macOS)
+    private static let creationOptions: URL.BookmarkCreationOptions = .withSecurityScope
+    private static let resolutionOptions: URL.BookmarkResolutionOptions = .withSecurityScope
+    #else
+    private static let creationOptions: URL.BookmarkCreationOptions = []
+    private static let resolutionOptions: URL.BookmarkResolutionOptions = []
+    #endif
+
     func save(_ folder: URL) throws {
-        let data = try folder.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let data = try folder.bookmarkData(options: Self.creationOptions, includingResourceValuesForKeys: nil, relativeTo: nil)
         defaults.set(data, forKey: Self.defaultsKey)
     }
 
@@ -535,7 +543,7 @@ struct ReportFolderBookmark {
     func resolve() -> Resolution {
         guard let data = defaults.data(forKey: Self.defaultsKey) else { return .none }
         var stale = false
-        guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil,
+        guard let url = try? URL(resolvingBookmarkData: data, options: Self.resolutionOptions, relativeTo: nil,
                                  bookmarkDataIsStale: &stale), !stale else {
             clear()
             return .stale

@@ -743,7 +743,7 @@ extension MailScan {
     // MARK: Reporting
 
     static func skipReason(_ error: Error) -> String {
-        if #available(macOS 27.0, *), let failure = error as? LanguageModelError {
+        if #available(macOS 27.0, iOS 27.0, *), let failure = error as? LanguageModelError {
             switch failure {
             case .guardrailViolation, .refusal: return "Declined by the model"
             case .contextSizeExceeded: return "Too long for the model"

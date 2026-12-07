@@ -87,9 +87,12 @@ struct ServiceCatalog: Sendable {
         self.init(services: decoded)
     }
 
-    /// The list bundled with the app, read once.
+    private final class BundleToken {}
+
+    /// The list bundled with the app (or test bundle in hostless unit tests), read once.
     static let bundled: ServiceCatalog = {
         let url = Bundle.main.url(forResource: "Services", withExtension: "json")
+            ?? Bundle(for: BundleToken.self).url(forResource: "Services", withExtension: "json")
         return ServiceCatalog(data: url.flatMap { try? Data(contentsOf: $0) })
     }()
 

@@ -59,13 +59,15 @@ final class InMemoryEmailAccountStore: EmailAccountStore {
     func remove(id: String) throws { items[id] = nil }
 }
 
-/// The real store: generic-password items in the login keychain (the file-based keychain).
+/// The real store: generic-password Keychain items scoped to this app and device.
 ///
-/// Not the data-protection keychain: it needs a keychain access group, which macOS grants only
-/// to apps with a provisioning profile, and this preview is signed with a development
-/// certificate alone (SecItem calls there fail with errSecMissingEntitlement). File-based
-/// keychain items stay on this Mac: iCloud Keychain syncs only data-protection items. The
-/// item's access list trusts only the app that created it, by its code signature.
+/// On macOS, items live in the file-based login keychain (the data-protection keychain requires a
+/// keychain access group entitlement granted only with a provisioning profile, and preview builds
+/// sign with a development certificate alone). File-based items stay on this Mac.
+///
+/// On iOS, items use the app's default Data Protection keychain with
+/// `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` so credentials never leave this device in
+/// backups or iCloud Keychain.
 @MainActor
 final class KeychainEmailAccountStore: EmailAccountStore {
     /// One service per app bundle, so the store finds exactly its own.
@@ -128,6 +130,9 @@ final class KeychainEmailAccountStore: EmailAccountStore {
         var update = attributes
         update[kSecValueData as String] = Data(password.utf8)
         update[kSecAttrLabel as String] = "\(Self.appLabel) · \(account.address)"
+        #if os(iOS)
+        update[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        #endif
         let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
             let add = query.merging(update) { $1 }

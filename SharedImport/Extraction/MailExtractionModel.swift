@@ -81,7 +81,7 @@ extension MailExtraction {
             if error is CancellationError || Task.isCancelled { cancelled = true }
             throw error
         }
-        if #available(macOS 27.0, *) {
+        if #available(macOS 27.0, iOS 27.0, *) {
             let usage = response.usage
             statsStore.withLock {
                 $0.inputTokens += usage.input.totalTokenCount
@@ -99,7 +99,7 @@ extension MailExtraction {
 
     static func isContextOverflow(_ error: Error) -> Bool {
         if case LanguageModelSession.GenerationError.exceededContextWindowSize = error { return true }
-        if #available(macOS 27.0, *), let failure = error as? LanguageModelError, case .contextSizeExceeded = failure { return true }
+        if #available(macOS 27.0, iOS 27.0, *), let failure = error as? LanguageModelError, case .contextSizeExceeded = failure { return true }
         return false
     }
 

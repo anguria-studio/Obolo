@@ -2,6 +2,7 @@ name: OboloMailPreview
 options:
   deploymentTarget:
     macOS: "26.0"
+  createIntermediateGroups: true
 configFiles:
   Debug: Configuration/Signing.xcconfig
   Release: Configuration/Signing.xcconfig
@@ -26,6 +27,7 @@ targets:
       - path: App
         excludes: [Info.plist]
       - Shared
+      - path: SharedImport
       - path: MailPreview
         excludes: ["*.entitlements", "*.applescript"]
       - path: licenses/SwiftNIO-IMAP.txt
@@ -70,72 +72,13 @@ targets:
       # stands in for the app's platform judge.
       - Shared/LogoFetcher.swift
       - AppTests/LogoBlankIconTests.swift
-      - MailPreview/MailTriageSupport.swift
-      - MailPreview/MailReceiptFacts.swift
-      - MailPreview/PayPalReceipt.swift
-      - MailPreview/PlayReceipt.swift
-      - MailPreview/AppleReceipt.swift
-      - MailPreview/ProcessorReceipt.swift
-      - MailPreview/MailFinder.swift
-      - MailPreview/MailFinderPresentation.swift
-      - MailPreview/MailFinderResultsPresentation.swift
-      - MailPreview/MailFinderScanPresentation.swift
-      - MailPreview/MailFinderCardsPresentation.swift
-      - MailPreview/MailFinderSearch.swift
-      - MailPreview/ImportResultsStore.swift
-      - MailPreview/ImportFiles.swift
-      - MailPreview/DocumentOCR.swift
-      - MailPreview/StatementCSVParser.swift
-      - MailPreview/StatementPDFParser.swift
-      - MailPreview/StatementPDFBillingHistory.swift
-      - MailPreview/SubscriptionListParser.swift
-      - MailPreview/ImportDrop.swift
-      - MailPreview/StatementMerchantNormalizer.swift
-      - MailPreview/MailScanScope.swift
-      - MailPreview/MailReader.swift
-      - MailPreview/MailScan.swift
-      - MailPreview/MailScanCompletion.swift
-      - MailPreview/MailScanReport.swift
-      - MailPreview/EmailMIME.swift
-      - MailPreview/IMAPTypes.swift
-      - MailPreview/IMAPLink.swift
-      - MailPreview/IMAPMailReader.swift
-      - MailPreview/EmailScan.swift
-      - MailPreview/EmailProviders.swift
-      - MailPreview/EmailSetupPresentation.swift
-      - MailPreview/EmailAccountStore.swift
-      - MailPreview/EmailDiscovery.swift
-      - MailPreview/EmailSetup.swift
-      - MailPreview/MailImportHost.swift
+      - path: SharedImport
+        excludes:
+          - Catalog/Services.json
       - MailPreview/MailFinderLogos.swift
       - MailPreview/AccountLogos.swift
       - MailPreview/MailImport.swift
-      - MailPreview/PriceCardPresentation.swift
-      - MailPreview/ServiceCatalog.swift
-      - MailPreview/ServiceSuggest.swift
       - MailPreview/ServiceLogos.swift
-      - path: MailPreview/MailEvidence.swift
-        optional: true
-      - path: MailPreview/MerchantResolver.swift
-        optional: true
-      - path: MailPreview/SubscriptionLedger.swift
-        optional: true
-      - path: MailPreview/SubscriptionLedgerCadence.swift
-        optional: true
-      - path: MailPreview/SubscriptionLedgerClassification.swift
-        optional: true
-      - path: MailPreview/MailExtraction.swift
-        optional: true
-      - path: MailPreview/MailExtractionModel.swift
-        optional: true
-      - path: MailPreview/MailExtractionRules.swift
-        optional: true
-      - path: MailPreview/MailExtractionOffers.swift
-        optional: true
-      - path: MailPreview/MailExtractionParsing.swift
-        optional: true
-      - path: MailPreview/MailTriage.swift
-        optional: true
     dependencies:
       - package: OboloCore
         product: OboloCore

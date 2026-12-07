@@ -33,7 +33,7 @@ import Testing
         URL(fileURLWithPath: #filePath)          // …/MailPreviewTests/ServiceCatalogTests.swift
             .deletingLastPathComponent()          // …/MailPreviewTests
             .deletingLastPathComponent()          // the worktree
-            .appendingPathComponent("MailPreview/Services.json")
+            .appendingPathComponent("SharedImport/Catalog/Services.json")
     }
 
     @Test func theBundledListDecodesAndEveryCategoryIsSeeded() throws {
