@@ -14,14 +14,18 @@ import Testing
 
     // MARK: Readable types
 
-    @Test func pdfAndCSVAreReadAndNothingElse() {
+    @Test func pdfCSVAndImagesAreReadAndNothingElse() {
         #expect(D.kind(file("invoice.pdf")) == .pdf)
         #expect(D.kind(file("INVOICE.PDF")) == .pdf)
         #expect(D.kind(file("statement.csv")) == .csv)
         #expect(D.kind(file("Statement.CSV")) == .csv)
+        #expect(D.kind(file("receipt.png")) == .image)
+        #expect(D.kind(file("RECEIPT.JPG")) == .image)
+        #expect(D.kind(file("photo.heic")) == .image)
+        #expect(D.kind(file("scan.tiff")) == .image)
         #expect(D.kind(file("notes.txt")) == nil)
         #expect(D.kind(file("export.tsv")) == nil)
-        #expect(D.kind(file("photo.png")) == nil)
+        #expect(D.kind(file("vector.svg")) == nil)
         #expect(D.kind(file("sheet.xlsx")) == nil)
         #expect(D.kind(file("README")) == nil)
         // A folder is never read, whatever its name.
@@ -34,8 +38,8 @@ import Testing
     @Test func nothingReadableIsRefused() {
         for screen in [D.Screen.importResults, .importStart, .elsewhere] {
             #expect(D.action([file("notes.txt"), file("Folder", folder: true)], canRead: true, screen: screen) == .refuse)
-            #expect(!D.accepts([file("photo.png")], canRead: true, screen: screen))
-            #expect(P.dropOverlay([file("photo.png")], canRead: true, screen: screen) == nil)
+            #expect(!D.accepts([file("sheet.xlsx")], canRead: true, screen: screen))
+            #expect(P.dropOverlay([file("sheet.xlsx")], canRead: true, screen: screen) == nil)
         }
         #expect(D.action([], canRead: true, screen: .elsewhere) == .refuse)
     }

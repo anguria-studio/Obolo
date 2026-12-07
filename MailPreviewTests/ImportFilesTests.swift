@@ -620,7 +620,7 @@ import Testing
         ]
         let lines = P.fileNotices(files, leftOut: 3)
         #expect(lines == ["a.pdf · nothing to add", "scan.pdf · no text to read", "huge.pdf · too large",
-                          "notes.txt · not a PDF or CSV", "broken.pdf · couldn’t be opened", "3 more files not read · up to 200 at a time"])
+                          "notes.txt · not a PDF, image or CSV", "broken.pdf · couldn’t be opened", "3 more files not read · up to 200 at a time"])
         #expect(P.showMore(total: lines.count, shown: P.fileNoticesShown) == "Show 3 more")
         #expect(P.fileNotices([files[0]]).isEmpty)
     }
@@ -649,9 +649,9 @@ import Testing
     @Test func startAndSettingsWords() {
         #expect(P.privacyNote == "To read your email, Obolo connects only to your mail server, read-only, and Apple Intelligence reads everything on this Mac. It keeps the subscriptions you add and the last scan’s results, never whole emails or files.")
         #expect(P.filesTitle == "Drop statements, invoices or exports")
-        #expect(P.filesTypes == "PDF · CSV")
-        #expect(P.filesDescription == "Bank statements, invoices and CSV exports: PDF · CSV.")
-        #expect(P.filesHelp == "PDF invoices and receipts, or CSV bank statements, read on this Mac")
+        #expect(P.filesTypes == "PDF · CSV · Images")
+        #expect(P.filesDescription == "Bank statements, invoices, screenshots and CSV exports: PDF · CSV · Images.")
+        #expect(P.filesHelp == "PDF invoices, statements, images, or CSV bank statements, read on this Mac")
         #expect(P.emptyList(finished: true, mail: false) == "No subscriptions in these files.")
         #expect(P.emptyList(finished: true, mail: true) == "No new subscriptions in the emails checked.")
         #expect(P.screen(.connect, files: true) == .results)

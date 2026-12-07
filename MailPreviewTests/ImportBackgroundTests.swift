@@ -306,7 +306,7 @@ import Testing
         #expect(rows.allSatisfy { $0.isEnabled })
         #expect(rows.allSatisfy { $0.help == nil })
         #expect(rows[2].detail == P.filesTypes)
-        #expect(rows.map(\.accessibilityLabel) == ["New subscription, ⌘N", "Import from email", "Import files, PDF, CSV"])
+        #expect(rows.map(\.accessibilityLabel) == ["New subscription, ⌘N", "Import from email", "Import files, PDF, CSV, Images"])
     }
 
     @Test func importFromMailSaysWhenItLastReadOnlyWithKeptResults() throws {
@@ -330,7 +330,7 @@ import Testing
         let rows = P.addMenu(keptEnd: T.date(2026, 12, 2), canChooseFiles: false, now: T.now, locale: T.locale, timeZone: gmt)
         #expect(!rows[2].isEnabled)
         #expect(rows[2].help == "Available once the current reading ends.")
-        #expect(rows[2].detail == "PDF · CSV")
+        #expect(rows[2].detail == "PDF · CSV · Images")
         #expect(rows[0].isEnabled && rows[1].isEnabled)
     }
 

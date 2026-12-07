@@ -179,4 +179,32 @@ struct MerchantCarrierTagTests {
         #expect(id("Calorix", appleSender).domain == nil)
         #expect(MerchantResolver.isUnknown(id(nil, appleSender)))
     }
+
+    @Test func brandAliasesUnifyBillingCompanyAndConsumerProductNames() {
+        let openAIMail = id(nil, "OpenAI <invoice+statements@openai.com>")
+        let chatGPTCSV = MerchantIdentity(name: "ChatGPT", key: "chatgpt", domain: "chatgpt.com")
+        let codexCSV = MerchantIdentity(name: "Codex", key: "codex", domain: nil)
+        #expect(MerchantResolver.isSame(openAIMail, chatGPTCSV))
+        #expect(MerchantResolver.isSame(openAIMail, codexCSV))
+        #expect(MerchantResolver.isSame(chatGPTCSV, codexCSV))
+
+        let anthropicMail = id(nil, "Anthropic, PBC <invoice+statements@mail.anthropic.com>")
+        let claudeCSV = MerchantIdentity(name: "Claude", key: "claude", domain: "claude.ai")
+        let claudeProCSV = MerchantIdentity(name: "Claude Pro", key: "claudepro", domain: nil)
+        #expect(MerchantResolver.isSame(anthropicMail, claudeCSV))
+        #expect(MerchantResolver.isSame(anthropicMail, claudeProCSV))
+
+        let anysphere = MerchantIdentity(name: "Anysphere", key: "anysphere", domain: nil)
+        let cursor = MerchantIdentity(name: "Cursor", key: "cursor", domain: "cursor.com")
+        #expect(MerchantResolver.isSame(anysphere, cursor))
+
+        let agilebits = MerchantIdentity(name: "AgileBits", key: "agilebits", domain: nil)
+        let onePass = MerchantIdentity(name: "1Password", key: "1password", domain: "1password.com")
+        #expect(MerchantResolver.isSame(agilebits, onePass))
+
+        // Unrelated names containing "Max" must not falsely alias to HBO Max.
+        let maxStore = MerchantIdentity(name: "Max Store", key: "maxstore", domain: nil)
+        let hboMax = MerchantIdentity(name: "HBO Max", key: "hbomax", domain: "hbomax.com")
+        #expect(!MerchantResolver.isSame(maxStore, hboMax))
+    }
 }

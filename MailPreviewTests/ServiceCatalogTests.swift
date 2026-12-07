@@ -38,7 +38,7 @@ import Testing
 
     @Test func theBundledListDecodesAndEveryCategoryIsSeeded() throws {
         let catalog = ServiceCatalog(data: try Data(contentsOf: Self.servicesFile))
-        #expect(catalog.services.count == 238)
+        #expect(catalog.services.count == 288)
         for service in catalog.services {
             let id = ServiceCatalog.categoryID(for: service.category, in: Category.seeded)
             let seeded = try #require(Category.seeded.first { $0.id == id })

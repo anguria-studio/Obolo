@@ -17,6 +17,7 @@ import Testing
         var hasImportStoreRecovery = false
         var presentedAddPrefills: [SubscriptionFormPrefill] = []
         var presentedEdits: [Subscription.ID] = []
+        var presentedEditOverrides: [(id: Subscription.ID, prefill: SubscriptionFormPrefill?)] = []
         var appliedLogos: [Subscription.ID] = []
 
         func presentImportAdd(prefill: SubscriptionFormPrefill) {
@@ -28,6 +29,10 @@ import Testing
 
         func presentImportEdit(_ id: Subscription.ID) {
             presentedEdits.append(id)
+        }
+
+        func presentImportEdit(_ id: Subscription.ID, prefill: SubscriptionFormPrefill?) {
+            presentedEditOverrides.append((id, prefill))
         }
 
         func importSubscription(_ id: Subscription.ID) -> Subscription? {
@@ -281,5 +286,50 @@ import Testing
         mailImport.add(candidate, model: host)
         let prefill = try #require(host.presentedAddPrefills.last)
         #expect(prefill.logoData == png && prefill.darkLogoData == png)
+    }
+
+    @Test func overrideExistingPrefillsScanBillingWhilePreservingUserIdentity() throws {
+        let host = FakeHost()
+        let mailImport = MailImport()
+        mailImport.finder.reportDirectory = nil
+        mailImport.begin(model: host, store: nil, reportsDirectory: nil,
+                         accounts: InMemoryEmailAccountStore(), resolver: OfflineDNSResolver())
+
+        let customCategory = Category.ID()
+        let existing = Subscription(
+            name: "Loomwise (Work)",
+            categoryID: customCategory,
+            price: Decimal(string: "5.00")!,
+            currency: "EUR",
+            cycle: .yearly,
+            reminderLeadDays: 3,
+            website: "custom.loomwise.example",
+            notes: "Keep my personal note"
+        )
+        host.importLibrary = [existing]
+
+        let candidate = Self.makeCandidate()
+        mailImport.overrideExisting(existing, with: candidate, model: host)
+
+        let overrideCall = try #require(host.presentedEditOverrides.last)
+        #expect(overrideCall.id == existing.id)
+        let prefill = try #require(overrideCall.prefill)
+        #expect(prefill.name == nil)
+        #expect(prefill.categoryID == nil)
+        #expect(prefill.website == nil)
+        #expect(prefill.price == Decimal(string: "9.99"))
+        #expect(prefill.currency == "EUR")
+        #expect(prefill.cycle == .monthly)
+
+        let draft = SubscriptionDraft(existing, isNew: false, prefill: prefill, calendar: .current)
+        let saved = try #require(draft.subscription())
+        #expect(saved.id == existing.id)
+        #expect(saved.name == "Loomwise (Work)")
+        #expect(saved.categoryID == customCategory)
+        #expect(saved.website == "custom.loomwise.example")
+        #expect(saved.notes == "Keep my personal note")
+        #expect(saved.reminderLeadDays == 3)
+        #expect(saved.price == Decimal(string: "9.99"))
+        #expect(saved.cycle == .monthly)
     }
 }

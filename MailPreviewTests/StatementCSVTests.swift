@@ -352,4 +352,57 @@ import Testing
         #expect(applePrefill.website == "apple.com")
         #expect(applePrefill.categoryID == nil)
     }
+
+    @Test func parsesCustomStatementWithLongPreambleAndMoneyInOutHeader() throws {
+        // Synthetic bank export with a 38-row account summary preamble before the transaction header
+        // and a combined "Money in/out" signed amount column.
+        var lines: [String] = [
+            "\"Current Accounts Summaries\",,,,,,,",
+            "\"Personal Account (EUR)\",,,,,,,",
+        ]
+        for i in 1...36 {
+            lines.append("\"Summary row \(i)\",value\(i),,,,,,")
+        }
+        lines += [
+            "Date,Description,Category,\"Money in/out\",Balance,\"Tax withheld\",\"Other taxes\",Fees",
+            "\"Jan 3, 2026\",LastPass,Merchant,-€57.10,\"€1,317.88\",€0.00,€0.00,€0.00",
+            "\"Jan 4, 2026\",Anthropic,Merchant,-€21.96,\"€1,295.92\",€0.00,€0.00,€0.00",
+            "\"Jan 6, 2026\",\"Payment from Friend\",\"Top up\",€196.00,\"€1,491.92\",€0.00,€0.00,€0.00",
+            "\"Jan 15, 2026\",\"Google One\",Refund,€12.43,\"€1,504.35\",€0.00,€0.00,€0.00",
+            "Total,,,\"-€66.63\",,€0.00,€0.00,€0.00",
+        ]
+        let csv = lines.joined(separator: "\n")
+
+        #expect(StatementCSVParser.recognizesLayout(csv))
+        #expect(ImportDrop.csvKind(text: csv) == .statement)
+
+        let parsed = try #require(StatementCSVParser.parse(csv))
+        #expect(parsed.inferredCurrency == "EUR")
+        #expect(parsed.transactions.count == 3)
+
+        let lastPass = try #require(parsed.transactions.first { $0.rawDescription == "LastPass" })
+        #expect(lastPass.amount == Decimal(string: "57.10"))
+        #expect(lastPass.direction == .debit)
+        #expect(lastPass.currency == "EUR")
+
+        let refund = try #require(parsed.transactions.first { $0.rawDescription == "Google One" })
+        #expect(refund.amount == Decimal(string: "12.43"))
+        #expect(refund.direction == .credit)
+    }
+
+    @Test @MainActor func corporateSubsidiaryDescriptorsReconcileToCatalogServiceAndLogo() throws {
+        let catalog = ServiceCatalog(services: [
+            .init(name: "Basic-Fit", category: "Fitness & health", website: "basic-fit.com", manageURL: "https://my.basic-fit.com/"),
+            .init(name: "Netflix", category: "Streaming", website: "netflix.com"),
+        ])
+
+        let basicFit = StatementMerchantNormalizer.clean("Basic Fit Ii Sa", catalog: catalog)
+        #expect(basicFit.merchant.name == "Basic-Fit")
+        #expect(basicFit.merchant.domain == "basic-fit.com")
+        #expect(MerchantResolver.isSame(basicFit.merchant, MerchantResolver.identity(named: "Basic-Fit", sender: "")))
+
+        let netflix = StatementMerchantNormalizer.clean("Netflix International B.V.", catalog: catalog)
+        #expect(netflix.merchant.name == "Netflix")
+        #expect(netflix.merchant.domain == "netflix.com")
+    }
 }
