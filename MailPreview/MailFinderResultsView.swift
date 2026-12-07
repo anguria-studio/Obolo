@@ -127,9 +127,7 @@ struct MailFinderResultsView: View {
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -6)))
             }
             ScrollView(.vertical) {
-                // LazyVStack all the way down so expanding hundreds/thousands of bank-statement
-                // rows in "Not subscriptions" materializes only the rows visible in the viewport.
-                LazyVStack(spacing: 8) {
+                VStack(spacing: 8) {
                     if let interruption = MailFinderPresentation.interruption(progress) { interruptionCard(interruption) }
                     // An error kept with results that are back on their Start phase.
                     if finder.phase == .connect, let error = finder.error { notice(error) }
@@ -457,7 +455,7 @@ struct MailFinderResultsView: View {
                           libraryByID: [Subscription.ID: Subscription], now: Date,
                           query: String? = nil, firstKey: String? = nil) -> some View {
         let firstID = main.first?.id
-        return LazyVStack(spacing: 0) {
+        return VStack(spacing: 0) {
             // While searching the found list wears its label and count inside the card, as the others do.
             if query != nil {
                 cardLabel(MailFinderSearch.label(.found, count: main.count))
@@ -622,7 +620,7 @@ struct MailFinderResultsView: View {
         let firstID = shown.first?.id
         let label = searching ? MailFinderSearch.label(card, count: items.count)
             : MailFinderPresentation.cardLabel(card, count: items.count) ?? ""
-        return LazyVStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             cardLabel(label)
             LazyVStack(spacing: 0) {
                 ForEach(shown) { item in

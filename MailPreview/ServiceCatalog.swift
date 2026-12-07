@@ -301,13 +301,17 @@ struct ServiceCatalog: Sendable {
         "sa", "sas", "sarl", "spa", "srl", "srls", "bv", "nv", "ab", "as", "oy", "plc", "sl",
     ]
 
-    /// Corporate entity numerals and regional/subsidiary qualifiers commonly appended on bank
-    /// statement descriptors (e.g. "Basic Fit II S.A.", "Netflix International B.V.").
+    /// Corporate entity numerals, regional/subsidiary qualifiers, and subscription plan-tier words
+    /// commonly appended on bank statements or billing portals (e.g. "Basic Fit II S.A.",
+    /// "Netflix International B.V.", "ChatGPT Pro 100", "ChatGPT Plus", "Claude Pro").
     private static let subsidiarySuffixes: Set<String> = [
         "ii", "iii", "iv", "international", "intl", "europe", "eu",
         "france", "fr", "italia", "italy", "it", "deutschland", "germany", "de",
         "espana", "spain", "es", "nederland", "nl", "belgium", "be", "uk", "us", "usa",
         "group", "holding", "holdings", "services", "payments", "billing", "distribution",
+        "pro", "plus", "max", "ultra", "premium", "starter", "basic", "standard",
+        "team", "teams", "business", "enterprise", "individual", "family", "student",
+        "plan", "monthly", "annual", "yearly",
     ]
 
     static func brandKey(_ raw: String) -> String {

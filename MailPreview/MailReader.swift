@@ -331,8 +331,17 @@ actor MailReader {
 
     static func pdfText(_ bytes: Data) -> String? {
         guard let pdf = PDFDocument(data: bytes), !pdf.isLocked else { return nil }
-        let text = (0..<min(3, pdf.pageCount)).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
-        return text.isEmpty ? nil : String(text.prefix(12_000))
+        let pageLimit = min(3, pdf.pageCount)
+        let pages = (0..<pageLimit).map { pdf.page(at: $0)?.string ?? "" }
+        if DocumentOCR.hasUsableText(pages) {
+            let text = pages.joined(separator: "\n")
+            return text.isEmpty ? nil : String(text.prefix(12_000))
+        }
+        // Fallback to Vision OCR only when PDFKit extracts no usable text (scanned PDF attachment).
+        let ocrPages = DocumentOCR.recognizePDF(bytes, pages: 0..<pageLimit, maxCharacters: 12_000).map(\.text)
+        guard DocumentOCR.hasUsableText(ocrPages) else { return nil }
+        let ocrText = ocrPages.joined(separator: "\n")
+        return ocrText.isEmpty ? nil : String(ocrText.prefix(12_000))
     }
 }
 

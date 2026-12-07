@@ -205,13 +205,13 @@ final class MailImport {
     func chooseFiles(beforeRead: () -> Void = {}) -> Bool {
         guard canChooseFiles else { return false }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf, .commaSeparatedText]
+        panel.allowedContentTypes = [.pdf, .commaSeparatedText] + ImportDrop.imageContentTypes
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.resolvesAliases = true
         panel.prompt = "Read"
-        panel.message = "Choose PDF invoices and receipts, or CSV bank statements. Obolo reads them on this Mac."
+        panel.message = "Choose PDF invoices, statements, images, or CSV bank statements. Obolo reads them on this Mac."
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return false }
         // The read's clock starts at the picker's OK, before any file is opened.
         let chosen = Date()

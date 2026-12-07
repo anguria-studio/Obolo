@@ -135,14 +135,15 @@ enum StatementMerchantNormalizer {
         let catalogHit = catalog.reconcile(name: text, existingDomain: extractedDomain)
         let catalogDomain = catalogHit.domain
         let senderHint = catalogDomain.map { "billing@\($0)" } ?? ""
-        // When a bank descriptor carried corporate/subsidiary suffixes beyond the uniquely matched
-        // catalog brand (e.g. "Basic Fit Ii Sa" → "Basic-Fit", "Netflix International B.V." → "Netflix"),
-        // promote to the catalog name so logos, Manage URL, and existing library matching all align.
+        // When a descriptor matches a catalog service's full brand key (e.g. lowercase domain label
+        // "claude" → "Claude") or carries corporate/plan suffixes beyond it ("Basic Fit Ii Sa" →
+        // "Basic-Fit", "ChatGPT Pro 100" → "ChatGPT"), promote to the catalog name so casing,
+        // logos, Manage URL, and existing library matching all align.
         let canonicalInput: String
         if let service = catalogHit.service {
             let rawKey = ServiceCatalog.brandKey(text)
             let serviceKey = ServiceCatalog.brandKey(service.name)
-            canonicalInput = (rawKey != serviceKey && rawKey.hasPrefix(serviceKey)) ? service.name : text
+            canonicalInput = rawKey.hasPrefix(serviceKey) ? service.name : text
         } else {
             canonicalInput = text
         }

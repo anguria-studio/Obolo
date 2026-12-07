@@ -213,9 +213,10 @@ private struct FinderPulse: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(reduceMotion ? 0.7 : dim ? 0.35 : 1)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: dim)
             .onAppear {
                 guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true }
+                dim = true
             }
     }
 }

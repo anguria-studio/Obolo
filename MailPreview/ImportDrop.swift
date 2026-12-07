@@ -17,16 +17,20 @@ enum ImportDrop {
         var isBackup: Bool? = nil
     }
 
-    enum Kind: Equatable, Sendable { case pdf, csv }
+    enum Kind: Equatable, Sendable { case pdf, csv, image }
 
-    /// What Import reads: PDF and CSV, told by the name's type. A `.csv` counts whatever type
-    /// a mail client gave it; `.txt`, `.tsv`, folders and everything else do not.
+    /// Raster image UTTypes accepted for on-device OCR (excludes vector SVGs and raw camera files).
+    static let imageContentTypes: [UTType] = [.png, .jpeg, .heic, .heif, .tiff, .webP, .bmp, .gif]
+
+    /// What Import reads: PDF, CSV, and raster images (PNG, JPEG, HEIC, TIFF, WebP, etc.), told
+    /// by the name's type. `.txt`, `.tsv`, folders and everything else are refused.
     static func kind(_ file: File) -> Kind? {
         guard !file.isDirectory else { return nil }
         let ext = (file.name as NSString).pathExtension.lowercased()
         guard !ext.isEmpty, let type = UTType(filenameExtension: ext) else { return nil }
         if type.conforms(to: .pdf) { return .pdf }
         if type.conforms(to: .commaSeparatedText) { return .csv }
+        if imageContentTypes.contains(where: { type.conforms(to: $0) }) { return .image }
         return nil
     }
 

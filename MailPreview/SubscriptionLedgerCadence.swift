@@ -141,6 +141,7 @@ extension SubscriptionLedger {
     /// distinct sources in different currencies: merchant/processor email > invoice PDF > PayPal > bank statement (CSV or PDF).
     static func priceSourcePriority(_ item: MailEvidence) -> Int {
         if let file = item.file {
+            if file.kind == .image { return 1 }
             return (file.kind == .csv || file.row != nil) ? 3 : 1
         }
         return item.channel == .payPal ? 2 : 0

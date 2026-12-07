@@ -187,6 +187,7 @@ extension MailFinderPresentation {
         let detail = switch readingKind(name) {
         case .csv: "· Bank statement · CSV"
         case .pdf: "· PDF"
+        case .image: "· Image"
         case nil: ""
         }
         return (name, detail)
@@ -591,11 +592,11 @@ extension MailFinderPresentation {
     /// The Files card, a drop area for PDF invoices/receipts and CSV bank statements.
     static let filesTitle = "Drop statements, invoices or exports"
     /// The types Import reads: the Files card, Add ▾ › Import files… and Settings › Data.
-    static let filesTypes = "PDF · CSV"
+    static let filesTypes = "PDF · CSV · Images"
     /// Settings › Data's Files row.
-    static let filesDescription = "Bank statements, invoices and CSV exports: \(filesTypes)."
+    static let filesDescription = "Bank statements, invoices, screenshots and CSV exports: \(filesTypes)."
     /// Choose files… and Add files… while they work.
-    static let filesHelp = "PDF invoices and receipts, or CSV bank statements, read on this Mac"
+    static let filesHelp = "PDF invoices, statements, images, or CSV bank statements, read on this Mac"
     /// Why choosing files is off: email or files are being read.
     static let filesUnavailable = "Available once the current reading ends."
 
@@ -661,7 +662,7 @@ extension MailFinderPresentation {
         case .statement: "looks like a bank statement, not read yet"
         case .noText: "no text to read"
         case .tooLarge: "too large"
-        case .notPDF: "not a PDF or CSV"
+        case .notPDF: "not a PDF, image or CSV"
         case .couldNotOpen: "couldn’t be opened"
         case .couldNotRead: "couldn’t be read"
         }
@@ -687,15 +688,27 @@ extension MailFinderPresentation {
             return name + " · PDF"
         case .csv:
             return eventName(item.kind) + " · CSV"
+        case .image:
+            if source.row != nil {
+                return eventName(item.kind) + " · Image"
+            }
+            let name = switch item.kind {
+            case .charge: "Receipt"
+            case .upcomingCharge: "Invoice"
+            default: eventName(item.kind)
+            }
+            return name + " · Image"
         }
     }
 
-    /// The file's name where an email has its subject, with ", page 2" for a PDF or ", row 14" for a CSV.
+    /// The file's name where an email has its subject, with ", page 2" for a PDF or ", row 14" for a CSV/statement.
     static func fileTitle(_ source: FileSource) -> String {
         switch source.kind {
         case .pdf:
             source.page.map { "\(source.name), page \($0)" } ?? source.name
         case .csv:
+            source.row.map { "\(source.name), row \($0)" } ?? source.name
+        case .image:
             source.row.map { "\(source.name), row \($0)" } ?? source.name
         }
     }

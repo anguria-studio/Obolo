@@ -12,7 +12,7 @@ import PDFKit
 /// format, page/row and whether its date is a guess, and nothing else of it: never its path,
 /// bytes or text.
 struct FileSource: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Equatable, Sendable { case pdf, csv }
+    enum Kind: String, Codable, Equatable, Sendable { case pdf, csv, image }
 
     var name: String
     /// The file format that produced this evidence (`.pdf` when absent in earlier stored results).
@@ -100,12 +100,19 @@ struct ImportFileReader: Sendable {
     var defaultCurrency: String? = nil
     /// Curated service catalog used to enrich CSV merchants with websites and logos.
     var catalog: ServiceCatalog = .bundled
+    /// Optional Vision OCR fallback for image-only (`.noText`) PDFs. Nil in unit tests unless
+    /// injected so tests never invoke Vision unless explicitly testing OCR.
+    var recognizePDF: (@Sendable (_ data: Data, _ pages: Range<Int>) async -> [DocumentOCR.PageResult])? = nil
+    /// Optional Vision OCR reader for standalone image files (PNG, JPEG, HEIC, TIFF, WebP).
+    var recognizeImage: (@Sendable (_ data: Data) async -> DocumentOCR.PageResult?)? = nil
 
-    /// The reader the app uses: on-device extraction for PDFs and on-device merchant
-    /// normalization fallback for cryptic bank CSV descriptors.
+    /// The reader the app uses: on-device extraction for PDFs/images, Vision OCR fallback for
+    /// scanned PDFs and screenshots, and on-device merchant normalization for cryptic statement lines.
     static let onDevice = ImportFileReader(
         extractDocument: { document in try await MailExtraction.extract(document).evidence },
-        normalizeMerchants: StatementMerchantNormalizer.onDeviceNormalizer
+        normalizeMerchants: StatementMerchantNormalizer.onDeviceNormalizer,
+        recognizePDF: { data, pages in DocumentOCR.recognizePDF(data, pages: pages) },
+        recognizeImage: { data in DocumentOCR.recognizeImage(data) }
     )
 
     struct Read: Sendable {
@@ -150,6 +157,9 @@ struct ImportFileReader: Sendable {
         if MailReader.looksLikePDF(data) {
             return await readPDF(data, name: name, key: key, fileDate: fileDate, url: url)
         }
+        if DocumentOCR.looksLikeImage(data) {
+            return await readImage(data, name: name, key: key, fileDate: fileDate, url: url)
+        }
         if StatementCSVParser.looksLikeCSV(data, name: name) {
             return await readCSV(data, name: name, key: key, url: url)
         }
@@ -192,17 +202,97 @@ struct ImportFileReader: Sendable {
             return done(.couldNotOpen)
         }
         guard !Task.isCancelled else { return done(.couldNotRead) }
-        guard pdf.hasText else { return done(.noText) }
-        let lines = pdf.pages.flatMap { MailExtraction.readableLines($0) }
-        if ImportFileRules.looksLikeStatement(lines) {
-            return await readPDFStatement(data, name: name, key: key, url: url)
+
+        // Fast path: digital PDF with extractable text layer (0 ms OCR cost).
+        if DocumentOCR.hasUsableText(pdf.pages) {
+            let lines = pdf.pages.flatMap { MailExtraction.readableLines($0) }
+            if ImportFileRules.looksLikeStatement(lines) {
+                return await readPDFStatement(data, name: name, key: key, url: url)
+            }
+            return await readBillPages(
+                pdf.pages, created: pdf.created, fileDate: fileDate,
+                name: name, key: key, kind: .pdf, url: url
+            )
         }
-        let body = String(pdf.pages.joined(separator: "\n").prefix(Self.maxPDFCharacters))
+
+        // Fallback path: image-only / scanned PDF → run Vision OCR only when needed.
+        guard let recognizePDF else { return done(.noText) }
+        let initialOCR = await recognizePDF(data, 0..<Self.maxPDFPages)
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        let ocrPages = initialOCR.map(\.text)
+        guard DocumentOCR.hasUsableText(ocrPages) else { return done(.noText) }
+
+        let initialRows = initialOCR.flatMap(\.rows)
+        if let list = SubscriptionListParser.parse(rows: initialRows, fallbackCurrency: defaultCurrency) {
+            let evidence = SubscriptionListParser.evidence(
+                from: list, fileKey: key, fileName: name, fileKind: .pdf, sourceURL: url, catalog: catalog
+            )
+            if !evidence.isEmpty { return done(.found, evidence) }
+        }
+
+        let ocrLines = ocrPages.flatMap { MailExtraction.readableLines($0) }
+        if ImportFileRules.looksLikeStatement(ocrLines) {
+            var allRows = initialRows
+            if initialOCR.count >= Self.maxPDFPages, DocumentOCR.maxOCRStatementPages > Self.maxPDFPages {
+                let extraOCR = await recognizePDF(data, Self.maxPDFPages..<DocumentOCR.maxOCRStatementPages)
+                guard !Task.isCancelled else { return done(.couldNotRead) }
+                allRows.append(contentsOf: extraOCR.flatMap(\.rows))
+            }
+            return await readStatementRows(allRows, name: name, key: key, fileKind: .pdf, url: url)
+        }
+
+        return await readBillPages(
+            ocrPages, created: pdf.created, fileDate: fileDate,
+            name: name, key: key, kind: .pdf, url: url
+        )
+    }
+
+    private func readImage(_ data: Data, name: String, key: String, fileDate: Date?, url: URL?) async -> Read {
+        func done(_ outcome: ImportedFile.Outcome, _ evidence: [MailEvidence] = []) -> Read {
+            Read(name: name, key: key, outcome: outcome, evidence: evidence)
+        }
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        guard let recognizeImage else { return done(.noText) }
+        guard let ocr = await recognizeImage(data) else { return done(.couldNotOpen) }
+        guard !Task.isCancelled else { return done(.couldNotRead) }
+        guard DocumentOCR.hasUsableText([ocr.text]) else { return done(.noText) }
+
+        if let list = SubscriptionListParser.parse(rows: ocr.rows, fallbackCurrency: defaultCurrency) {
+            let evidence = SubscriptionListParser.evidence(
+                from: list, fileKey: key, fileName: name, fileKind: .image, sourceURL: url, catalog: catalog
+            )
+            if !evidence.isEmpty { return done(.found, evidence) }
+        }
+
+        if let statement = StatementPDFParser.parse(rows: ocr.rows, fallbackCurrency: defaultCurrency),
+           !statement.transactions.isEmpty {
+            return await normalizeStatement(statement, name: name, key: key, fileKind: .image, url: url)
+        }
+
+        return await readBillPages(
+            [ocr.text], created: nil, fileDate: fileDate,
+            name: name, key: key, kind: .image, url: url
+        )
+    }
+
+    private func readBillPages(
+        _ pages: [String],
+        created: Date?,
+        fileDate: Date?,
+        name: String,
+        key: String,
+        kind: FileSource.Kind,
+        url: URL?
+    ) async -> Read {
+        func done(_ outcome: ImportedFile.Outcome, _ evidence: [MailEvidence] = []) -> Read {
+            Read(name: name, key: key, outcome: outcome, evidence: evidence)
+        }
+        let body = String(pages.joined(separator: "\n").prefix(Self.maxPDFCharacters))
         let message = BillingMessage(subject: "", sender: "", body: body, source: "")
         // A PDF's own creation date is its date when plausible; otherwise the file's date on disk,
         // or failing that today, is only a guess.
         let now = Date()
-        let plausibleCreated = pdf.created.flatMap { PDFText.isPlausibleDate($0, now: now) ? $0 : nil }
+        let plausibleCreated = created.flatMap { PDFText.isPlausibleDate($0, now: now) ? $0 : nil }
         let fallback = fileDate.flatMap { PDFText.isPlausibleDate($0, now: now) ? $0 : nil } ?? now
         let document = MailExtraction.Document(message, date: plausibleCreated ?? fallback, messageID: key, channel: .direct)
         let found: [MailEvidence]
@@ -215,8 +305,8 @@ struct ImportFileReader: Sendable {
         guard !grounded.isEmpty else { return done(.nothingToAdd) }
         let evidence = grounded.map { item in
             var item = item
-            let page = ImportFileRules.page(of: item.amount, in: pdf.pages)
-            item.file = FileSource(name: name, page: page, dateIsGuess: plausibleCreated == nil && item.date == fallback)
+            let page = kind == .pdf ? ImportFileRules.page(of: item.amount, in: pages) : nil
+            item.file = FileSource(name: name, kind: kind, page: page, dateIsGuess: plausibleCreated == nil && item.date == fallback)
             item.sourceURL = url
             return item
         }
@@ -224,13 +314,38 @@ struct ImportFileReader: Sendable {
     }
 
     private func readPDFStatement(_ data: Data, name: String, key: String, url: URL?) async -> Read {
-        func done(_ outcome: ImportedFile.Outcome, _ evidence: [MailEvidence] = []) -> Read {
-            Read(name: name, key: key, outcome: outcome, evidence: evidence)
-        }
-        guard !Task.isCancelled else { return done(.couldNotRead) }
+        guard !Task.isCancelled else { return Read(name: name, key: key, outcome: .couldNotRead, evidence: []) }
         guard let statement = StatementPDFParser.parse(data, fallbackCurrency: defaultCurrency),
               !statement.transactions.isEmpty else {
-            return done(.statement)
+            return Read(name: name, key: key, outcome: .statement, evidence: [])
+        }
+        return await normalizeStatement(statement, name: name, key: key, fileKind: .pdf, url: url)
+    }
+
+    private func readStatementRows(
+        _ rows: [StatementPDFParser.PositionedRow],
+        name: String,
+        key: String,
+        fileKind: FileSource.Kind,
+        url: URL?
+    ) async -> Read {
+        guard !Task.isCancelled else { return Read(name: name, key: key, outcome: .couldNotRead, evidence: []) }
+        guard let statement = StatementPDFParser.parse(rows: rows, fallbackCurrency: defaultCurrency),
+              !statement.transactions.isEmpty else {
+            return Read(name: name, key: key, outcome: .statement, evidence: [])
+        }
+        return await normalizeStatement(statement, name: name, key: key, fileKind: fileKind, url: url)
+    }
+
+    private func normalizeStatement(
+        _ statement: StatementCSVParser.ParsedStatement,
+        name: String,
+        key: String,
+        fileKind: FileSource.Kind,
+        url: URL?
+    ) async -> Read {
+        func done(_ outcome: ImportedFile.Outcome, _ evidence: [MailEvidence] = []) -> Read {
+            Read(name: name, key: key, outcome: outcome, evidence: evidence)
         }
         guard !Task.isCancelled else { return done(.couldNotRead) }
         let evidence: [MailEvidence]
@@ -239,7 +354,7 @@ struct ImportFileReader: Sendable {
                 from: statement,
                 fileKey: key,
                 fileName: name,
-                fileKind: .pdf,
+                fileKind: fileKind,
                 sourceURL: url,
                 catalog: catalog,
                 batchNormalizer: normalizeMerchants
