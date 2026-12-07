@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Drives `MailScan` with an in-memory mailbox: no network, no Apple Mail, no model.
 @MainActor

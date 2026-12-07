@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 struct PlayReceiptTests {
     private let eventDate = Date(timeIntervalSince1970: 1_798_000_000)

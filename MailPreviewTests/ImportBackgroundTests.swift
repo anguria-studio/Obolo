@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Import reading in the background: the bottom bar's chip, the footer button, the
 /// notification as a scan ends, and the results kept on disk, from synthetic data. The store

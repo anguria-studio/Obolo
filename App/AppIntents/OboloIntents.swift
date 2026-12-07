@@ -1,6 +1,9 @@
 import AppIntents
 import Foundation
 import OboloCore
+#if OBOLO_MAIL_PREVIEW
+import OboloImport
+#endif
 
 enum NextRenewalResult: Equatable, Sendable {
     case renewal(name: String, amount: String, datePhrase: String)

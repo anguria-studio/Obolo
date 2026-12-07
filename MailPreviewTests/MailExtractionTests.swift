@@ -3,6 +3,7 @@ import CoreText
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 struct MailExtractionTests {
     private let messageDate = ISO8601DateFormatter().date(from: "2026-03-04T10:00:00Z")!

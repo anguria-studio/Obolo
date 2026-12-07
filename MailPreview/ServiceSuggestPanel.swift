@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import OboloCore
+import OboloImport
 
 /// Where the New subscription sheet's Name field is, so the suggestion panel can be drawn
 /// under it, above the scrolling cards and not clipped by them.

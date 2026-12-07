@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import OboloImport
 
 /// The email setup: provider recognition, the DNS lookup's reading, the Start and account
 /// screens' words and decisions, the saved accounts, and the scan's wiring through

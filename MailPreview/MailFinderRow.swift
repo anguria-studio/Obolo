@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import OboloCore
+import OboloImport
 
 /// One row of a results card: a 60pt accordion row (chevron, 32pt icon, name, a mono meta
 /// line, the price and a 64pt action column) that opens on its evidence. The found rows,

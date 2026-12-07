@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Hostless unit tests for `MailImport`'s state machine (sign-in flows, Keychain failures,
 /// synchronous `onReadEnded` persistence & chip/notice labeling, add/sheet saving, account

@@ -3,6 +3,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
 import OboloCore
+#if OBOLO_MAIL_PREVIEW
+import OboloImport
+#endif
 
 @main
 struct OboloApp: App {

@@ -1,5 +1,6 @@
 import Foundation
 import OboloCore
+import OboloImport
 
 /// Synthetic states for looking at Import without mail. Launch with
 /// `-finderDemo connect|scanning|results|stopped|empty`: the main window opens on Import in

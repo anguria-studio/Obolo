@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import OboloCore
+import OboloImport
 
 /// The bottom bar's status line gives way to Import's chip while a scan reads, or after one
 /// ended out of sight until Import is opened. Only off a subscription's detail, whose line

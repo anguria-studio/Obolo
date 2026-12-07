@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Bank and card statement CSV parsing, merchant normalization (deterministic + mocked LLM
 /// fallback), and end-to-end integration into `ImportFileReader` and `SubscriptionLedger`.

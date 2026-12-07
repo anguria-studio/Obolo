@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// The results screen's cards ("Already added", "Not subscriptions"), the footer and the
 /// reading screen's source row, from synthetic data.

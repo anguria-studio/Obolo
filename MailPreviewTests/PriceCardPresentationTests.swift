@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// The preview form's price card: rows newest first, their labels, removal, the buttons
 /// and what "+ Earlier price" and "+ New price" do to the draft. Invented plans only.

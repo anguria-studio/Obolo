@@ -2,13 +2,13 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
-import NIOIMAP
 import OboloCore
+@testable import OboloImport
 import Testing
 import UniformTypeIdentifiers
 
-/// Verifies that the shared Import engine (`SharedImport/`) compiles, bundles `Services.json`,
-/// and runs cleanly end-to-end inside `OboloiPhoneTests`.
+/// Verifies that the standalone `OboloImport` Swift package compiles, bundles `Services.json`
+/// via `Bundle.module`, and runs cleanly end-to-end inside `OboloiPhoneTests`.
 @Suite("Shared Import engine in OboloiPhone")
 struct PhoneImportEngineTests {
     @Test func bundledServiceCatalogLoadsInPhoneTarget() throws {
@@ -93,13 +93,7 @@ struct PhoneImportEngineTests {
         #expect(ImportDrop.kind(.init(name: "notes.txt")) == nil)
     }
 
-    @Test func imapReadOnlyPolicyAndFolderSelectionWork() throws {
-        try IMAPCommandPolicy.check(.capability)
-        try IMAPCommandPolicy.check(.examine(.inbox))
-        #expect(throws: EmailError.self) {
-            try IMAPCommandPolicy.check(.expunge)
-        }
-
+    @Test func imapFolderSelectionWorks() {
         let allMail = IMAPFolder(name: Array("[Gmail]/All Mail".utf8), components: ["[Gmail]", "All Mail"], attributes: ["\\all"])
         let inbox = IMAPFolder(name: Array("INBOX".utf8), components: ["INBOX"], attributes: [])
         let trash = IMAPFolder(name: Array("Trash".utf8), components: ["Trash"], attributes: ["\\trash"])
@@ -146,12 +140,12 @@ struct PhoneImportEngineTests {
         }
     }
 
-    @Test @MainActor func deviceWordingSaysIPhoneInPhoneTarget() {
-        #expect(ImportDevice.thisDevice == "this iPhone")
-        #expect(EmailSetupPresentation.privacyNote.contains("on this iPhone"))
-        #expect(!EmailSetupPresentation.privacyNote.contains("this Mac"))
-        #expect(EmailSetupPresentation.lockNote(EmailProvider.gmail).contains("from this iPhone"))
-        #expect(MailFinderPresentation.filesHelp.contains("on this iPhone"))
+    @Test @MainActor func deviceWordingResolvesPerPlatform() {
+        #expect(ImportDevice.thisDevice(for: .iPhone) == "this iPhone")
+        #expect(ImportDevice.thisDevice(for: .mac) == "this Mac")
+        #expect(EmailSetupPresentation.privacyNote.contains(ImportDevice.thisDevice))
+        #expect(EmailSetupPresentation.lockNote(EmailProvider.gmail).contains(ImportDevice.thisDevice))
+        #expect(MailFinderPresentation.filesHelp.contains(ImportDevice.thisDevice))
 
         let account = SavedEmailAccount(
             address: "me@gmail.com",
@@ -162,21 +156,20 @@ struct PhoneImportEngineTests {
             added: Date(timeIntervalSince1970: 1_790_000_000),
             lastRead: nil
         )
-        #expect(EmailSetupPresentation.settingsAccountDescription(account).contains("from this iPhone"))
+        #expect(EmailSetupPresentation.settingsAccountDescription(account).contains(ImportDevice.thisDevice))
 
         let kept = MailFinderPresentation.keptRow(
             keptEnd: Date(timeIntervalSince1970: 1_790_000_000),
             scanning: false,
             now: Date(timeIntervalSince1970: 1_790_000_000)
         )
-        #expect(kept.description.contains("Kept on this iPhone"))
+        #expect(kept.description.contains("Kept on \(ImportDevice.thisDevice)"))
 
         let finder = MailFinder()
         finder.subjectCount = 10
         finder.total = 3
         finder.checked = 2
-        #expect(finder.scanSummary.contains("on this iPhone"))
-        #expect(!finder.scanSummary.contains("this Mac"))
+        #expect(finder.scanSummary.contains("on \(ImportDevice.thisDevice)"))
     }
 
     @Test @MainActor func mailImportCoordinatorAndLogoCachesWorkInPhoneTarget() async throws {

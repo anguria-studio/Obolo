@@ -1,5 +1,8 @@
 import AppKit
 import UserNotifications
+#if OBOLO_MAIL_PREVIEW
+import OboloImport
+#endif
 
 /// What happens when a reminder is shown, and when it is clicked.
 ///

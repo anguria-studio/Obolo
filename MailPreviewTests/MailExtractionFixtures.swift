@@ -1,5 +1,6 @@
 import Foundation
 import OboloCore
+@testable import OboloImport
 
 /// Synthetic billing mail for the on-device evaluation. People and addresses are invented;
 /// brands are public names used only as realistic senders. Labels are what a careful

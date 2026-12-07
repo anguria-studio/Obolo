@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import OboloCore
+import OboloImport
 
 // Small pieces the Import screens share, where the design system has none.
 

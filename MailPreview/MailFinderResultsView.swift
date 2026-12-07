@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import OboloCore
+import OboloImport
 
 extension FocusedValues {
     /// Opens the search on the Import results in the focused window (Edit › Find, ⌘F); set

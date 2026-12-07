@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// The Import screen's texts and decisions, from synthetic candidates.
 @Suite struct MailFinderPresentationTests {

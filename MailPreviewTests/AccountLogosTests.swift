@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// The email accounts' provider logos: kept on disk with the saved accounts, fetched once,
 /// never for a custom domain or in a demo. Synthetic accounts and invented image bytes only.

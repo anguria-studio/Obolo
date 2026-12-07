@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
 import OboloCore
+#if OBOLO_MAIL_PREVIEW
+import OboloImport
+#endif
 
 /// The All screen's search, opened from the lens in the bottom bar or with ⌘F.
 ///

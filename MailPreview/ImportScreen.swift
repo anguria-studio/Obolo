@@ -1,5 +1,6 @@
 import SwiftUI
 import OboloCore
+import OboloImport
 
 /// The Import screen inside the main window, in place of the panel and the bottom bar while
 /// `AppModel.isShowingImport`: the Start screen until a scan has begun, then the scan and its

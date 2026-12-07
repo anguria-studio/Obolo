@@ -13,19 +13,16 @@ configFiles:
 packages:
   OboloCore:
     path: Core
-  swift-nio-imap:
-    url: https://github.com/apple/swift-nio-imap
-    exactVersion: 0.5.0
+  OboloImport:
+    path: Import
 
 targetTemplates:
   Phone:
     dependencies:
       - package: OboloCore
         product: OboloCore
-      - package: swift-nio-imap
-        product: IMAPCommands
-      - package: swift-nio-imap
-        product: NIOIMAP
+      - package: OboloImport
+        product: OboloImport
       - sdk: CloudKit.framework
     settings:
       base:
@@ -63,7 +60,6 @@ targets:
       - path: Shared/CloudKitRecordCodec.swift
       - path: Shared/CloudSyncStateStore.swift
       - path: Shared/CloudSyncTrace.swift
-      - path: SharedImport
       - path: licenses/SwiftNIO-IMAP.txt
         buildPhase: resources
       - path: App/Resources/AppIcon.icon
@@ -154,7 +150,6 @@ targets:
       - path: iPhone/PhoneTheme.swift
       - path: iPhone/PhoneTextScale.swift
       - path: Shared/HomeBuildLog.swift
-      - path: SharedImport
       - path: iPhoneTests
     settings:
       base:

@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Series shaped like a real consumer mailbox: intermediaries next to direct mail,
 /// sampled series with inferred siblings, lifecycle notices that name things differently.

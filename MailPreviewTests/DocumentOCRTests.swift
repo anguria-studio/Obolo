@@ -6,6 +6,7 @@ import OboloCore
 import PDFKit
 import Testing
 import UniformTypeIdentifiers
+@testable import OboloImport
 
 /// End-to-end tests for on-device Vision OCR fallback on scanned (image-only) PDFs,
 /// standalone receipt/statement images (PNG/JPEG), and scanned email PDF attachments.

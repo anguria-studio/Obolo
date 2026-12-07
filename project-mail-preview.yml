@@ -9,6 +9,8 @@ configFiles:
 packages:
   OboloCore:
     path: Core
+  OboloImport:
+    path: Import
   swift-nio-imap:
     url: https://github.com/apple/swift-nio-imap
     exactVersion: 0.5.0
@@ -27,7 +29,6 @@ targets:
       - path: App
         excludes: [Info.plist]
       - Shared
-      - path: SharedImport
       - path: MailPreview
         excludes: ["*.entitlements", "*.applescript"]
       - path: licenses/SwiftNIO-IMAP.txt
@@ -35,10 +36,8 @@ targets:
     dependencies:
       - package: OboloCore
         product: OboloCore
-      - package: swift-nio-imap
-        product: IMAPCommands
-      - package: swift-nio-imap
-        product: NIOIMAP
+      - package: OboloImport
+        product: OboloImport
       - sdk: CloudKit.framework
     settings:
       base:
@@ -72,12 +71,11 @@ targets:
       # stands in for the app's platform judge.
       - Shared/LogoFetcher.swift
       - AppTests/LogoBlankIconTests.swift
-      - path: SharedImport
-        excludes:
-          - Catalog/Services.json
     dependencies:
       - package: OboloCore
         product: OboloCore
+      - package: OboloImport
+        product: OboloImport
       - package: swift-nio-imap
         product: IMAPCommands
       - package: swift-nio-imap
@@ -87,8 +85,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.mailpreview.tests
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
-        # Compiles the scripted-server endpoint (a local socket, no TLS) into the tests only.
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_IMAP_TESTING"
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: ""
 schemes:

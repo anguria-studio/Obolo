@@ -7,6 +7,7 @@ import NIOIMAP
 import NIOPosix
 import NIOSSL
 import Testing
+@testable import OboloImport
 
 /// Decoding of IMAP parts, part planning, the read-only allow-list and error mapping: no network.
 struct EmailMIMETests {

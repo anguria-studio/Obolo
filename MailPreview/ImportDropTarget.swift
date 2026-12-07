@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import OboloImport
 
 /// The main window's one drop destination in the preview: files for Import to read, and an
 /// Obolo backup for the Import CSV sheet as before. While files Import would read hover, the

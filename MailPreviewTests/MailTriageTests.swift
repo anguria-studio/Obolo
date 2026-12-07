@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import OboloImport
 
 struct MailTriageTests {
     typealias Header = MailMessageHeader

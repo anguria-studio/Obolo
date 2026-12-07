@@ -1,5 +1,6 @@
 import AppKit
 import UniformTypeIdentifiers
+import OboloImport
 
 extension MailImport {
     /// The macOS file picker: PDF invoices/receipts, raster images, and CSV bank statements,
