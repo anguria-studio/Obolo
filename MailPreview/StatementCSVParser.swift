@@ -121,18 +121,19 @@ enum StatementCSVParser {
         }
 
         let effectiveCurrency = layout.inferredCurrency ?? fallbackCurrency
-        let rowCurrencyHint: String? = layout.inferredCurrency ?? {
+        let rowCurrencyHint: String? = {
             for entry in dataRows.prefix(20) {
-                if let col = columns.currency, entry.fields.indices.contains(col),
-                   let code = normalizeCurrency(entry.fields[col]) {
-                    return code
+                let colDetail = columns.currency.flatMap {
+                    entry.fields.indices.contains($0) ? normalizeCurrencyDetail(entry.fields[$0]) : nil
                 }
-                if let col = columns.amount ?? columns.debit, entry.fields.indices.contains(col),
-                   let code = extractCurrencyFromText(entry.fields[col], allowLowercaseCode: true) {
-                    return code
+                let cellDetail = (columns.amount ?? columns.debit).flatMap {
+                    entry.fields.indices.contains($0) ? extractCurrencyDetail(entry.fields[$0], allowLowercaseCode: true) : nil
+                }
+                if let resolved = resolveCurrency([colDetail, cellDetail, layout.headerCurrency, layout.preambleCurrency]) {
+                    return resolved
                 }
             }
-            return nil
+            return layout.inferredCurrency
         }()
         let dateOrder = inferDateOrder(
             rows: dataRows,
@@ -202,8 +203,8 @@ enum StatementCSVParser {
                 continue
             }
 
-            let colCurrency = normalizeCurrency(cell(columns.currency))
-            var rowCurrency: String? = colCurrency
+            let colCurrency = normalizeCurrencyDetail(cell(columns.currency))
+            var cellCurrency: ExtractedCurrency?
             var signedAmount: Decimal?
             var debitAmount: Decimal?
             var creditAmount: Decimal?
@@ -211,11 +212,11 @@ enum StatementCSVParser {
             if let debitIdx = columns.debit, let creditIdx = columns.credit {
                 if let parsed = parseMoneyDetailed(cell(debitIdx), delimiter: layout.delimiter), parsed.value != 0 {
                     debitAmount = abs(parsed.value)
-                    rowCurrency = rowCurrency ?? resolveCellCurrency(parsed.currency, columnCurrency: colCurrency, headerCurrency: layout.inferredCurrency)
+                    cellCurrency = cellCurrency ?? parsed.currency
                 }
                 if let parsed = parseMoneyDetailed(cell(creditIdx), delimiter: layout.delimiter), parsed.value != 0 {
                     creditAmount = abs(parsed.value)
-                    rowCurrency = rowCurrency ?? resolveCellCurrency(parsed.currency, columnCurrency: colCurrency, headerCurrency: layout.inferredCurrency)
+                    cellCurrency = cellCurrency ?? parsed.currency
                 }
                 if debitAmount == nil && creditAmount == nil {
                     skipped += 1
@@ -227,19 +228,23 @@ enum StatementCSVParser {
                     continue
                 }
                 signedAmount = parsed.value
-                rowCurrency = resolveCellCurrency(parsed.currency, columnCurrency: colCurrency, headerCurrency: layout.inferredCurrency)
+                cellCurrency = parsed.currency
             } else if let debitIdx = columns.debit {
                 guard let parsed = parseMoneyDetailed(cell(debitIdx), delimiter: layout.delimiter), parsed.value != 0 else {
                     skipped += 1
                     continue
                 }
                 debitAmount = abs(parsed.value)
-                rowCurrency = resolveCellCurrency(parsed.currency, columnCurrency: colCurrency, headerCurrency: layout.inferredCurrency)
+                cellCurrency = parsed.currency
             } else {
                 skipped += 1
                 continue
             }
 
+            let rowCurrency = resolveCurrency(
+                [colCurrency, cellCurrency, layout.headerCurrency, layout.preambleCurrency],
+                fallback: fallbackCurrency
+            )
             let directionHint = columns.direction.flatMap { parseDirection(cell($0)) }
             let ref = cell(columns.reference)
 
@@ -252,7 +257,7 @@ enum StatementCSVParser {
                 debit: debitAmount,
                 credit: creditAmount,
                 directionHint: directionHint,
-                currency: rowCurrency ?? effectiveCurrency,
+                currency: rowCurrency,
                 typeLabel: typeText.isEmpty ? nil : typeText,
                 reference: ref.isEmpty ? nil : ref
             ))
@@ -361,7 +366,12 @@ enum StatementCSVParser {
         let rows: [(rowNumber: Int, fields: [String])]
         let headerIndex: Int
         let columns: Columns
-        let inferredCurrency: String?
+        let headerCurrency: ExtractedCurrency?
+        let preambleCurrency: ExtractedCurrency?
+
+        var inferredCurrency: String? {
+            StatementCSVParser.resolveCurrency([headerCurrency, preambleCurrency])
+        }
     }
 
     private static let candidateDelimiters: [Character] = [",", ";", "\t"]
@@ -387,7 +397,8 @@ enum StatementCSVParser {
                         rows: rows,
                         headerIndex: idx,
                         columns: columns,
-                        inferredCurrency: headerCurrency ?? preambleCurrency
+                        headerCurrency: headerCurrency,
+                        preambleCurrency: preambleCurrency
                     )
                     best = (totalScore, layout)
                 }
@@ -396,7 +407,7 @@ enum StatementCSVParser {
         return best?.layout
     }
 
-    private static func matchColumns(_ rawHeaders: [String]) -> (Columns, Int, String?)? {
+    private static func matchColumns(_ rawHeaders: [String]) -> (Columns, Int, ExtractedCurrency?)? {
         let headers = rawHeaders.map(normalizedHeader)
 
         // Never treat an Obolo / third-party subscription-list CSV as a bank statement.
@@ -519,7 +530,7 @@ enum StatementCSVParser {
         if let d = debitCol, d == date || d == desc { return nil }
 
         let amountHeaderRaw = (amountCol ?? debitCol).map { rawHeaders[$0] } ?? ""
-        let headerCurrency = extractCurrencyFromText(amountHeaderRaw)
+        let headerCurrency = extractCurrencyDetail(amountHeaderRaw)
         let amountHeaderNorm = normalizedHeader(amountHeaderRaw)
         let amountIsDebitHeader = debitCol != nil && amountCol == nil
             || ["debit", "outflow", "spent", "charge", "addebit", "uscit"].contains(where: amountHeaderNorm.contains)
@@ -548,13 +559,13 @@ enum StatementCSVParser {
         return (columns, score, headerCurrency)
     }
 
-    private static func inferPreambleCurrency(_ preambleRows: [(rowNumber: Int, fields: [String])]) -> String? {
+    private static func inferPreambleCurrency(_ preambleRows: [(rowNumber: Int, fields: [String])]) -> ExtractedCurrency? {
         for row in preambleRows {
             let line = row.fields.joined(separator: " ")
             if line.range(of: #"\b(?:currency|divisa|valuta|devise|w[aä]hrung|moneda|moeda|eur|usd|gbp|chf)\b"#,
                           options: [.regularExpression, .caseInsensitive]) != nil,
-               let code = extractCurrencyFromText(line) {
-                return code
+               let detail = extractCurrencyDetail(line) {
+                return detail
             }
         }
         return nil
@@ -913,24 +924,33 @@ enum StatementCSVParser {
     ]
     private static let yenCurrencies: Set<String> = ["JPY", "CNY"]
 
-    private static func resolveCellCurrency(
-        _ extracted: ExtractedCurrency?,
-        columnCurrency: String?,
-        headerCurrency: String?
+    /// Resolves currency from ordered candidate sources (most specific first:
+    /// Currency column, amount cell, column header, preamble).
+    /// Ambiguous bare `$` / `¥` defers to any explicit ISO code in a compatible currency family
+    /// before falling back to USD / JPY.
+    private static func resolveCurrency(
+        _ candidates: [ExtractedCurrency?],
+        fallback: String? = nil
     ) -> String? {
-        if let columnCurrency { return columnCurrency }
-        guard let extracted else { return headerCurrency }
-        switch extracted {
+        let present = candidates.compactMap { $0 }
+        guard !present.isEmpty else { return fallback }
+
+        let firstExplicit: String? = present.compactMap {
+            if case .explicit(let code) = $0 { return code }
+            return nil
+        }.first
+
+        switch present[0] {
         case .explicit(let code):
             return code
         case .ambiguousDollar:
-            if let headerCurrency, dollarCurrencies.contains(headerCurrency) {
-                return headerCurrency
+            if let explicit = firstExplicit, dollarCurrencies.contains(explicit) {
+                return explicit
             }
             return "USD"
         case .ambiguousYen:
-            if let headerCurrency, yenCurrencies.contains(headerCurrency) {
-                return headerCurrency
+            if let explicit = firstExplicit, yenCurrencies.contains(explicit) {
+                return explicit
             }
             return "JPY"
         }
@@ -993,11 +1013,15 @@ enum StatementCSVParser {
     }
 
     static func normalizeCurrency(_ raw: String) -> String? {
+        normalizeCurrencyDetail(raw)?.defaultCode
+    }
+
+    private static func normalizeCurrencyDetail(_ raw: String) -> ExtractedCurrency? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let upper = trimmed.uppercased()
-        if knownCurrencies.contains(upper) { return upper }
-        return extractCurrencyFromText(trimmed, allowLowercaseCode: true)
+        if knownCurrencies.contains(upper) { return .explicit(upper) }
+        return extractCurrencyDetail(trimmed, allowLowercaseCode: true)
     }
 
     private static func extractCurrencyFromText(_ text: String, allowLowercaseCode: Bool = false) -> String? {
@@ -1051,24 +1075,44 @@ enum StatementCSVParser {
 
     // MARK: - Direction, Status & Noise Filtering
 
-    private static let debitTypeLabels: Set<String> = [
-        "purchase", "sale", "charge", "debit", "direct debit", "pos",
-        "card purchase", "credit card purchase", "debit card purchase", "pos purchase", "online purchase",
-        "recurring purchase", "recurring charge", "recurring debit", "auto debit",
-        "acquisto", "addebito", "addebito diretto", "compra", "achat", "lastschrift", "einkauf", "cargo",
-    ]
+    private static let instrumentPrefixRegex = try! NSRegularExpression(
+        pattern: #"\b(?:credit|debit|charge|prepaid|bank)\s+card\b"#,
+        options: .caseInsensitive
+    )
 
-    private static let creditTypeLabels: Set<String> = [
-        "refund", "return", "credit", "reversal", "rebate",
-        "card refund", "credit card refund", "debit card refund", "purchase return", "merchant credit",
-        "rimborso", "storno", "remboursement", "gutschrift", "abono", "devolucion", "accredito",
-    ]
+    private static let explicitCreditTypeRegex = try! NSRegularExpression(
+        pattern: #"(?:\b(?:refund|return|reversal|rebate|chargeback|rimborso|storno|remboursement|gutschrift|abono|devolucion|accredito)\b|^(?:(?:merchant|card|statement|account)\s+)?credit$)"#,
+        options: .caseInsensitive
+    )
+
+    private static let explicitDebitTypeRegex = try! NSRegularExpression(
+        pattern: #"(?:\b(?:purchase|sale|charge|debit|acquisto|addebito|compra|achat|lastschrift|einkauf|cargo)\b|^pos$)"#,
+        options: .caseInsensitive
+    )
 
     private static func parseTypeDirection(_ raw: String) -> Direction? {
         let norm = normalizedHeader(raw)
         guard !norm.isEmpty else { return nil }
-        if creditTypeLabels.contains(norm) { return .credit }
-        if debitTypeLabels.contains(norm) { return .debit }
+        // Strip payment-instrument nouns ("Credit Card", "Debit Card") so they stay neutral on their own
+        // and never override compound labels like "Credit Card Purchase" or "Debit Card Refund".
+        let nsNorm = norm as NSString
+        let stripped = instrumentPrefixRegex.stringByReplacingMatches(
+            in: norm,
+            range: NSRange(location: 0, length: nsNorm.length),
+            withTemplate: " "
+        )
+        .split(whereSeparator: \.isWhitespace)
+        .joined(separator: " ")
+        guard !stripped.isEmpty else { return nil }
+
+        let nsStripped = stripped as NSString
+        let range = NSRange(location: 0, length: nsStripped.length)
+        if explicitCreditTypeRegex.firstMatch(in: stripped, range: range) != nil {
+            return .credit
+        }
+        if explicitDebitTypeRegex.firstMatch(in: stripped, range: range) != nil {
+            return .debit
+        }
         return nil
     }
 

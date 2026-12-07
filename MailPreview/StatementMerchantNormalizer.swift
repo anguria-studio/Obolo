@@ -356,7 +356,7 @@ enum StatementMerchantNormalizer {
         let response = try await session.respond(
             to: prompt,
             generating: GeneratedMerchantList.self,
-            options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 700)
+            options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 700)
         )
 
         var output: [String: ModelMerchant] = [:]

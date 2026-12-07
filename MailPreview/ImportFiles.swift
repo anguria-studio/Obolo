@@ -448,8 +448,12 @@ enum ImportFileRules {
     private static let amountPattern = #"(?<![\d])\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}(?![\d])"#
     /// Statement wording: a balance carried from line to line.
     private static let statementWording = #"\b(?:balance|statement|saldo|solde|relev[eé]|kontostand|kontoauszug|estratto conto|extracto|afschrift|rekeningoverzicht|extrato)\b"#
-    /// Bank/card statement headings (excludes bare "balance due" that appears on single invoices).
-    private static let shortStatementHeading = #"\b(?:statement|(?:opening|closing|starting|ending|beginning|previous|new)\s+balance|relev[eé]|kontostand|kontoauszug|estratto conto|extracto|afschrift|rekeningoverzicht|extrato)\b"#
+    /// Anchored bank/card statement heading lines (never prose footers mentioning "statement").
+    private static let statementTitleLine = #"^\s*(?:(?:[A-Za-z0-9&+.'-]+\s+){0,3}statement(?:\s+(?:of\s+account|period|date|summary|details|from|for|[:–-].*|\d.*))?|(?:relev[eé](?:\s+de\s+compte)?|kontoauszug|estratto\s+conto|extracto(?:\s+de\s+cuenta)?|rekeningafschrift|afschrift|rekeningoverzicht|extrato(?:\s+de\s+conta)?)(?:\s*[:–-].*|\s+\d.*)?)\s*$"#
+    /// Explicit opening/closing running-balance lines found on bank statements.
+    private static let runningBalanceLine = #"\b(?:(?:opening|closing|starting|ending|beginning|previous|new)\s+balance|saldo\s+(?:iniziale|finale)|anfangssaldo|endsaldo|solde\s+(?:initial|final))\b"#
+    /// Common invoice/receipt footer phrasing that mentions a card statement without being one.
+    private static let statementFooterProse = #"\b(?:appears?\s+on|shown\s+on|listed\s+on|on\s+your(?:\s+\w+){0,2}\s+statement)\b"#
     /// Recognizable table column headers on a bank or card statement.
     private static let tableDateHeader = #"\b(?:date|data|datum|fecha|booked|posted|trans)\b"#
     /// Bank-specific transaction table columns that single invoices do not carry.
@@ -496,7 +500,7 @@ enum ImportFileRules {
         }
         if hasBankColumnHeader { return true }
 
-        let hasStatementHeading = lines.contains { $0.matchesRegex(shortStatementHeading, options: .caseInsensitive) }
+        let hasStatementHeading = lines.contains { isStatementHeadingLine($0) }
         guard hasStatementHeading else { return false }
 
         let hasGenericTableHeader = lines.contains { line in
@@ -510,6 +514,14 @@ enum ImportFileRules {
                 && line.matchesRegex(signedAmountPattern, options: .caseInsensitive)
         }.count
         return signedCount >= 2
+    }
+
+    private static func isStatementHeadingLine(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 90 else { return false }
+        if trimmed.matchesRegex(statementFooterProse, options: .caseInsensitive) { return false }
+        return trimmed.matchesRegex(statementTitleLine, options: .caseInsensitive)
+            || trimmed.matchesRegex(runningBalanceLine, options: .caseInsensitive)
     }
 
     /// What a PDF gives when it grounds one payment: its billing evidence, all of one named

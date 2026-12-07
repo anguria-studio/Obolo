@@ -492,5 +492,39 @@ import Testing
         let cnyParsed = try #require(StatementCSVParser.parse(cnyCSV, fallbackCurrency: "EUR"))
         #expect(cnyParsed.transactions.count == 2)
         #expect(cnyParsed.transactions.allSatisfy { $0.currency == "CNY" })
+
+        // Bare "$" in Currency column must not override explicit "Amount (CAD)" header.
+        let dollarColCSV = """
+        Date,Description,Currency,Amount (CAD)
+        2026-07-05,Maple Cloud,$,-12.99
+        2026-08-05,Maple Cloud,$,-12.99
+        """
+        let dollarColParsed = try #require(StatementCSVParser.parse(dollarColCSV, fallbackCurrency: "EUR"))
+        #expect(dollarColParsed.transactions.count == 2)
+        #expect(dollarColParsed.transactions.allSatisfy { $0.currency == "CAD" })
+
+        // Bare "$" in "Amount ($)" header must not override explicit "Account currency,CAD" preamble.
+        let preambleCADCSV = """
+        Account currency,CAD
+        Date,Description,Amount ($)
+        2026-07-05,Maple Cloud,-$12.99
+        2026-08-05,Maple Cloud,-$12.99
+        """
+        let preambleCADParsed = try #require(StatementCSVParser.parse(preambleCADCSV, fallbackCurrency: "EUR"))
+        #expect(preambleCADParsed.inferredCurrency == "CAD")
+        #expect(preambleCADParsed.transactions.count == 2)
+        #expect(preambleCADParsed.transactions.allSatisfy { $0.currency == "CAD" })
+    }
+
+    @Test func compoundPOSPurchaseAndPOSRefundKeepDistinctDirections() throws {
+        let csv = """
+        Date,Description,Type,Amount (USD)
+        2026-07-05,NORTHWIND,POS Purchase,12.99
+        2026-07-07,NORTHWIND,POS Refund,12.99
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv))
+        #expect(parsed.transactions.count == 2)
+        #expect(parsed.transactions[0].direction == .debit)
+        #expect(parsed.transactions[1].direction == .credit)
     }
 }

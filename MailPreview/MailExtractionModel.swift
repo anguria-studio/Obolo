@@ -76,7 +76,7 @@ extension MailExtraction {
         let response: LanguageModelSession.Response<GeneratedExtraction>
         do {
             response = try await session.respond(to: prompt, generating: GeneratedExtraction.self,
-                                                 options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 700))
+                                                 options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 700))
         } catch {
             if error is CancellationError || Task.isCancelled { cancelled = true }
             throw error

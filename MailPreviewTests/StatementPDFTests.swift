@@ -392,6 +392,7 @@ import Testing
             (40, 665, "05 Jul 2026"), (120, 665, "Hosting charge"), (380, 665, "20.00"),
             (40, 645, "05 Jul 2026"), (120, 645, "Loyalty discount"), (380, 645, "-5.00"),
             (40, 615, "Total"), (380, 615, "15.00"),
+            (40, 560, "This charge appears on your card statement as NORTHWIND"),
         ]
         let expected = MailEvidence(
             messageID: "inv-1",
