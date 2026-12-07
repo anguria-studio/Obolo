@@ -29,7 +29,7 @@ targets:
       - path: App
         excludes: [Info.plist]
       - Shared
-      - path: MailPreview
+      - path: MacImport
         excludes: ["*.entitlements", "*.applescript"]
       - path: licenses/SwiftNIO-IMAP.txt
         buildPhase: resources
@@ -55,7 +55,7 @@ targets:
         INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: "Obolo can add subscription payments to your calendar if you enable calendar sync."
         ENABLE_APP_SANDBOX: YES
         ENABLE_HARDENED_RUNTIME: YES
-        CODE_SIGN_ENTITLEMENTS: MailPreview/Preview.entitlements
+        CODE_SIGN_ENTITLEMENTS: MacImport/Preview.entitlements
         # Manual signing uses the development certificate alone (no provisioning profile needed
         # for the preview bundle ID); identity and team come from Configuration/Signing.xcconfig.
         CODE_SIGN_STYLE: Manual
