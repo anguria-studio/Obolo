@@ -85,6 +85,31 @@ enum PriceCardPresentation {
         }
     }
 
+    /// Sets the currency from the current-row pill. When every row shares one currency,
+    /// switching updates the whole timeline (older rows have no picker of their own);
+    /// when history already spans currencies, only the displayed row changes.
+    static func setCurrency(_ code: String, for source: Source, in draft: inout SubscriptionDraft) {
+        let allCurrencies = Set([draft.currency] + draft.priceChanges.map(\.currency))
+        if allCurrencies.count <= 1 {
+            draft.setCurrency(code)
+            return
+        }
+        switch source {
+        case .first:
+            if let price = draft.startingPrice {
+                draft.priceText = SubscriptionDraft.format(price, currency: code)
+            }
+            draft.currency = code
+        case .change(let id):
+            if let index = draft.priceChanges.firstIndex(where: { $0.id == id }) {
+                if let price = draft.priceChanges[index].price {
+                    draft.priceChanges[index].priceText = SubscriptionDraft.format(price, currency: code)
+                }
+                draft.priceChanges[index].currency = code
+            }
+        }
+    }
+
     /// Whether a row's date is filled in. A change always has one; the first price has the
     /// first payment, unless it is unknown or still to pick for an earlier price.
     static func isDatePicked(_ source: Source, in draft: SubscriptionDraft, earlierUnpicked: Bool) -> Bool {
@@ -179,7 +204,8 @@ enum PriceCardPresentation {
         let latest = draft.priceChanges.map(\.date).max() ?? (draft.hasAnchor ? draft.anchorDate : nil)
         let date = newPriceDate(anchors: draft.scheduleAnchors(calendar: calendar), cycle: draft.cycle,
                                 latest: latest, today: today, calendar: calendar)
-        let row = SubscriptionDraft.PriceChangeRow(date: date, priceText: "", currency: draft.currency)
+        let currentCurrency = rows(draft).first.map { currency($0.source, in: draft) } ?? draft.currency
+        let row = SubscriptionDraft.PriceChangeRow(date: date, priceText: "", currency: currentCurrency)
         draft.priceChanges = ordered(draft.priceChanges + [row])
         return Change(draft: draft, earlierUnpicked: earlierUnpicked, earlierAdded: earlierAdded, focus: .change(row.id))
     }
@@ -217,6 +243,7 @@ enum PriceCardPresentation {
             guard let next = ordered(draft.priceChanges).first else { return (draft, earlierUnpicked, added) }
             draft.priceChanges.removeAll { $0.id == next.id }
             draft.priceText = next.priceText
+            draft.currency = next.currency
             if let undone = added.popLast() {
                 // The price it was added below keeps its date; if that one is gone, the
                 // next takes the start date there was before.

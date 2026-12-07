@@ -6,7 +6,7 @@ import OSLog
 /// Import from email: signs in to the chosen accounts over IMAP and reads them all, over the
 /// same two-year window, in one scan whose evidence feeds one ledger. Owned by the app for as
 /// long as it runs, so a scan keeps going, and its results stay, while the window shows
-/// another screen. (The Apple Mail reader that came before is kept below, switched off.)
+/// another screen.
 @MainActor @Observable
 final class MailFinder {
     /// `connect`: nothing read yet (the Start screen). `connecting`: signing in to the email
@@ -20,8 +20,6 @@ final class MailFinder {
     /// Accounts whose folder list Mail could not give. The scan reads the others.
     private(set) var skippedAccounts: [MailAccount] = []
     var unavailableFolders = 0
-    /// One reader per account: a reader's script keeps the folder references of one account.
-    @ObservationIgnored private var readers: [String: MailReader] = [:]
     var detail = ""
     var error: String?
     /// Apple Mail: messages whose subject was checked.
@@ -211,7 +209,6 @@ final class MailFinder {
             clearResults()
             skippedAccounts = []
             unavailableFolders = 0
-            readers = [:]
             error = nil
             emailAddresses = accounts.map(\.address)
             let read = accounts.map { MailAccount(id: $0.address, name: $0.address, address: $0.address) }
@@ -266,114 +263,6 @@ final class MailFinder {
     private func notifyReadEnded(ending: StoredImportResults.Ending, files: Bool, readCount: Int) {
         lastReadEnding = ending
         onReadEnded?(ReadEnded(ending: ending, files: files, readCount: readCount))
-    }
-
-    // MARK: Apple Mail (switched off)
-
-    /// The Apple Mail reader: asks Mail for its accounts and their folders, then reads them
-    /// all. Switched off in this preview: nothing calls it, and the app no longer has the
-    /// Automation entitlement it needs. Kept until email has worked on a real account.
-    private func startAppleMail() {
-        if isDemo {
-            onDemoScan?()
-            return
-        }
-        cancel()
-        work = nil
-        keepFilesForNewScan()
-        lastReadWasFiles = false
-        clearResults()
-        accounts = []
-        scanAccounts = []
-        skippedAccounts = []
-        unavailableFolders = 0
-        readers = [:]
-        error = nil
-        detail = "Waiting for Mail…"
-        phase = .connecting
-        work = Task {
-            do {
-                try await prepareAccounts()
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
-                Self.log.error("Mail access or folder check failed before the scan.")
-                phase = .connect
-                // What the files gave stays on screen (`MailFinderPresentation.screen`).
-                applyResults()
-                return
-            }
-            await runScan()
-        }
-    }
-
-    /// The accounts, then each account's folder catalog, checked by name with the same
-    /// references the scan reads with. This asks only for names and never reads a message.
-    private func prepareAccounts() async throws {
-        let found = try await MailReader().fetch(["accounts"], as: [MailAccount].self)
-        try Task.checkCancellation()
-        guard !found.isEmpty else {
-            throw FinderError("Mail has no accounts yet. Add one in Mail, let it finish syncing, then try again.")
-        }
-        accounts = found
-        var ready = [MailScanAccount]()
-        var skipped = [MailAccount]()
-        var unavailable = 0
-        var firstFailure: Error?
-        for (index, account) in found.enumerated() {
-            detail = found.count == 1 ? "Checking folders…" : "Checking folders · \(index + 1) of \(found.count) accounts"
-            let reader = MailReader()
-            do {
-                let catalog = try await reader.fetch(["mailboxes", account.id], as: MailboxCatalog.self)
-                let selected = ScanMailbox.select(from: catalog.folders)
-                guard !selected.isEmpty else { throw FinderError("Apple Mail hasn’t exposed a searchable folder for this account yet.") }
-                let names = try await reader.fetch(["checkFolders", account.id] + selected.map { String($0.handle) }, as: [String].self)
-                guard names == selected.map(\.label) else { throw FinderError("The folders changed in Apple Mail. Try again.") }
-                try Task.checkCancellation()
-                readers[account.id] = reader
-                unavailable += catalog.unavailable
-                ready.append(MailScanAccount(account: account, mailboxes: selected))
-            } catch {
-                if Task.isCancelled || error is CancellationError { throw error }
-                skipped.append(account)
-                firstFailure = firstFailure ?? error
-                Self.log.error("Folder check failed for one account; it is skipped.")
-            }
-        }
-        guard !ready.isEmpty else {
-            throw firstFailure ?? FinderError("Apple Mail hasn’t exposed a searchable folder yet. Let Mail finish syncing, then try again.")
-        }
-        scanAccounts = ready
-        skippedAccounts = skipped
-        unavailableFolders = unavailable
-        let folders = ready.reduce(0) { $0 + $1.mailboxes.count }
-        Self.log.notice("Folder check complete. Accounts: \(ready.count). Skipped: \(skipped.count). Folders: \(folders). Unavailable branches: \(unavailable).")
-    }
-
-    private func runScan() async {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        let window = MailScanWindow(now: Date(), calendar: calendar)
-        clearResults()
-        dateRange = window.label
-        detail = "Listing…"
-        phase = .scanning
-        runStartedAt = Date()
-        beginScanActivity()
-        Task.detached(priority: .utility) { MailExtraction.prewarmSession() }
-        Self.log.notice("Scan started. Range: \(Int(window.start.timeIntervalSince1970)) through \(Int(window.end.timeIntervalSince1970)).")
-        do {
-            try await scanMail(window: window)
-            try Task.checkCancellation()
-            endRun()
-            phase = .finished
-        } catch {
-            guard !Task.isCancelled else { return }
-            Self.log.error("Scan incomplete. Messages read: \(self.checked).")
-            self.error = error.localizedDescription
-            endRun()
-            phase = .incomplete
-        }
     }
 
     /// The same for a read of chosen files.
@@ -491,98 +380,6 @@ final class MailFinder {
             if let index = record.account(item.messageID) { recorded[item.messageID] = index }
         }
         if recorded != messageAccounts { messageAccounts = recorded }
-    }
-
-    // MARK: Apple Mail
-
-    private func scanMail(window: MailScanWindow) async throws {
-        let accounts = scanAccounts
-        let readers = readers
-        let searches = AppleMailSearch.plan(months: window.months, accounts: accounts)
-        let names = Dictionary(accounts.map { ($0.account.id, $0.account.name) }, uniquingKeysWith: { first, _ in first })
-        let scopes = searches.map { search in
-            let place = accounts.count > 1 ? "\(names[search.accountID] ?? "") · \(search.mailbox.label)" : search.mailbox.label
-            return MailScan.Scope(label: "\(search.period.start.formatted(.dateTime.month(.wide).year())) in \(place)", logName: "appleMail")
-        }
-        let reader: @MainActor @Sendable (String) throws -> MailReader = { accountID in
-            guard let reader = readers[accountID] else { throw FinderError("Apple Mail could no longer locate this account. Start a new scan.") }
-            return reader
-        }
-        let located = AppleMailIndex()
-        let folders = AppleMailSearch.diveFolders(accounts)
-        var listOlder: (@MainActor (String, DateInterval, String?) async throws -> MailScan.Page)?
-        if !folders.isEmpty {
-            listOlder = { sender, period, token in
-                let index = token.flatMap(Int.init) ?? 0
-                guard folders.indices.contains(index) else { return MailScan.Page(ids: [], nextToken: nil) }
-                let (accountID, box) = folders[index]
-                let bounds = [period.start, period.end].map { String(Int($0.timeIntervalSince1970)) }
-                let rows = try await reader(accountID).fetch(["senderHeaders", accountID] + bounds + [String(box.handle), sender],
-                                                             as: [MailHeader].self)
-                let entries = AppleMailListing.diveEntries(rows, mailbox: box, account: accountID, fetched: Date())
-                for entry in entries where located.entries[entry.header.id] == nil { located.entries[entry.header.id] = entry }
-                let next = index + 1 < folders.count ? String(index + 1) : nil
-                return MailScan.Page(ids: entries.map(\.header.id), headers: entries.map(\.header), nextToken: next, examined: rows.count)
-            }
-        }
-        let owners = accounts.map { MailScan.Source.Owner(address: $0.account.address, name: $0.account.fullName) }
-        let source = MailScan.Source(
-            list: { index, _ in
-                let search = searches[index]
-                let bounds = [search.period.start, search.period.end].map { String(Int($0.timeIntervalSince1970)) }
-                let rows = try await reader(search.accountID).fetch(["headers", search.accountID] + bounds + [String(search.mailbox.handle)],
-                                                                    as: [MailHeader].self)
-                let entries = AppleMailListing.entries(rows, mailbox: search.mailbox, account: search.accountID, fetched: Date())
-                for entry in entries where located.entries[entry.header.id] == nil { located.entries[entry.header.id] = entry }
-                return MailScan.Page(ids: entries.map(\.header.id), headers: entries.map(\.header), examined: rows.count)
-            },
-            header: { messageID in
-                guard let entry = located.entries[messageID] else { throw FinderError("Apple Mail could no longer locate this message.") }
-                return entry.header
-            },
-            message: { messageID, _ in
-                guard let entry = located.entries[messageID], let accountID = entry.accountID else {
-                    throw FinderError("Apple Mail could no longer locate this message.")
-                }
-                var message = try await reader(accountID).fetch(["message", accountID, entry.localID, String(entry.mailbox.handle)],
-                                                                as: BillingMessage.self)
-                // Extraction reads the PDFs from the source itself; this only counts them for the report.
-                if !message.source.isEmpty {
-                    let pdfs = MailReader.invoiceText(in: message.source)
-                    message.pdfCount = pdfs.count
-                    message.pdfCharacters = pdfs.reduce(0) { $0 + $1.count }
-                } else {
-                    message.pdfCount = 0
-                    message.pdfCharacters = 0
-                }
-                return (message, entry.header.date)
-            },
-            extract: { message, date, messageID in
-                try await MailExtraction.evidence(in: message, date: date, messageID: messageID)
-            },
-            extractCompletion: { message, date, messageID, template in
-                try await MailExtraction.evidenceForSeriesSibling(in: message, date: date, messageID: messageID, template: template)
-            },
-            sourceURL: { messageID in MailSourceLink.appleMail(messageID: messageID, discoveredID: messageID) },
-            // A message Mail cannot return is skipped, and a failed older-mail dive ends only
-            // that dive (`MailScan.dive`). A failed listing of a month still stops the scan.
-            isMessageLevel: { _ in true },
-            ownerAddress: owners.first?.address,
-            ownerName: owners.first?.name,
-            otherOwners: Array(owners.dropFirst()),
-            extractionStats: { MailExtraction.stats },
-            listOlder: listOlder
-        )
-        let scan = MailScan(scopes: scopes, asOf: window.end)
-        attach(scan)
-        do {
-            try await scan.run(using: source)
-        } catch {
-            if currentScan === scan { scan.publishNow() }
-            finish(scan, source: "appleMail", outcome: Task.isCancelled ? "stopped" : "incomplete", quotaUnits: nil)
-            throw error
-        }
-        finish(scan, source: "appleMail", outcome: "complete", quotaUnits: nil)
     }
 
     // MARK: Reports
@@ -955,9 +752,4 @@ extension MailFinder {
         elapsedBeforeRun = snapshot.clockRuns || readsFiles ? 0 : snapshot.elapsed
         runStartedAt = snapshot.clockRuns && !readsFiles ? Date().addingTimeInterval(-snapshot.elapsed) : nil
     }
-}
-
-/// Where each Apple Mail message of a scan lives, by scan id. The first folder that listed it wins.
-@MainActor private final class AppleMailIndex {
-    var entries: [String: AppleMailListing.Entry] = [:]
 }

@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreML
 import Foundation
 import ImageIO
 import PDFKit
@@ -185,17 +186,44 @@ enum DocumentOCR {
         pageSize: CGSize? = nil
     ) -> PageResult {
         let logicalSize = pageSize ?? CGSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.automaticallyDetectsLanguage = true
-        request.minimumTextHeight = 0.008
+        func makeRequest(cpuOnly: Bool) -> VNRecognizeTextRequest {
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = true
+            req.automaticallyDetectsLanguage = true
+            req.minimumTextHeight = 0.008
+            if cpuOnly, let stages = try? req.supportedComputeStageDevices {
+                for (stage, devices) in stages {
+                    if let cpu = devices.first(where: {
+                        if case .cpu = $0 { return true }
+                        return false
+                    }) {
+                        req.setComputeDevice(cpu, for: stage)
+                    }
+                }
+            }
+            return req
+        }
 
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
+        var request = makeRequest(cpuOnly: false)
+        var succeeded = false
         do {
             try handler.perform([request])
+            succeeded = request.results != nil
         } catch {
-            return PageResult(page: pageNumber, text: "", rows: [])
+            succeeded = false
+        }
+        if !succeeded {
+            // Retry on CPU if ANE/GPU compilation or execution fails (e.g. headless CI VMs
+            // without an Apple Neural Engine or a transient E5RT compiler failure).
+            let cpuRequest = makeRequest(cpuOnly: true)
+            do {
+                try handler.perform([cpuRequest])
+                request = cpuRequest
+            } catch {
+                return PageResult(page: pageNumber, text: "", rows: [])
+            }
         }
 
         let observations = (request.results ?? []).compactMap { obs -> (candidate: VNRecognizedText, box: CGRect)? in

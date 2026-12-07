@@ -219,8 +219,17 @@ struct DocumentStoreTests {
         // A typed rate in the base again: format 1.
         document.rates.setRate(Decimal(string: "1.25")!, for: "CHF", updatedAt: day)
         #expect(try written() == 1)
-        let newer = Data(#"{"version":3,"subscriptions":[]}"#.utf8)
-        #expect(throws: StoreDocument.NewerVersion(version: 3)) { try DocumentStore.decodeBackup(newer) }
+        // A four-week subscription requires format 3 so older builds ask the user to update.
+        document.subscriptions.append(Subscription(
+            name: "Gym", categoryID: document.fallbackCategoryID, price: Decimal(string: "14.99")!,
+            currency: "EUR", cycle: .everyFourWeeks, createdAt: day
+        ))
+        let fourWeekVersion = try written()
+        #expect(document.version == 3 && fourWeekVersion == 3)
+        #expect(try DocumentStore.decode(DocumentStore.encode(document)) == document)
+        let future = StoreDocument.currentVersion + 1
+        let newer = Data("{\"version\":\(future),\"subscriptions\":[]}".utf8)
+        #expect(throws: StoreDocument.NewerVersion(version: future)) { try DocumentStore.decodeBackup(newer) }
     }
 
     @Test("Only an Obolo library restores; other JSON changes nothing")
@@ -274,7 +283,7 @@ struct DocumentStoreTests {
         try await store.save(SampleData.handoff())
         let liveBytes = try Data(contentsOf: store.url)
         let backup = sandbox.url("newer.json")
-        let newer = Data(#"{"version":3,"subscriptions":{"futureField":42}}"#.utf8)
+        let newer = Data("{\"version\":\(StoreDocument.currentVersion + 1),\"subscriptions\":{\"futureField\":42}}".utf8)
         try newer.write(to: backup)
 
         await #expect(throws: StoreDocument.NewerVersion.self) { try await store.restore(from: backup) }
@@ -291,7 +300,7 @@ struct DocumentStoreTests {
             try await store.save(.initial())
             _ = try await store.load()
         }
-        let newer = Data(#"{"version":3,"futureField":42}"#.utf8)
+        let newer = Data("{\"version\":\(StoreDocument.currentVersion + 1),\"futureField\":42}".utf8)
         try newer.write(to: store.url)
 
         await #expect(throws: StoreDocument.NewerVersion.self) { try await store.save(.initial()) }
@@ -306,7 +315,7 @@ struct DocumentStoreTests {
         let original = SampleData.handoff()
         try DocumentStore.encode(original).write(to: backup)
 
-        let newer = Data(#"{"version":3,"futureField":42}"#.utf8)
+        let newer = Data("{\"version\":\(StoreDocument.currentVersion + 1),\"futureField\":42}".utf8)
         try newer.write(to: store.url)
         await #expect(throws: StoreDocument.NewerVersion.self) { try await store.restore(from: backup) }
         #expect(try Data(contentsOf: store.url) == newer)

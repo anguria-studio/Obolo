@@ -24,6 +24,23 @@ struct LogoBlankIconTests {
         "https://service.example/assets/touch-\(size).png"
     }
 
+    private static let firstSixTouchURLs: [String] = touchSizes.prefix(6).map(touchURL)
+
+    private static let fallbackProbeRequests: [String] = {
+        var requests: [String] = [home]
+        requests.append(contentsOf: firstSixTouchURLs)
+        requests.append(deepFavicon)
+        requests.append(contentsOf: wellKnown)
+        return requests
+    }()
+
+    private static let visibleTouchRequests: [String] = {
+        var requests: [String] = [home]
+        requests.append(contentsOf: firstSixTouchURLs)
+        requests.append("https://service.example/favicon.ico")
+        return requests
+    }()
+
     /// Seven apple-touch-icons, largest first, then the one plain favicon at a deep path.
     private static let rowOfTouchIconsHTML: String = {
         let touch = touchSizes
@@ -52,8 +69,7 @@ struct LogoBlankIconTests {
         #expect(result.dark == nil)
         // The six largest touch icons, then the favicon; because 24 pixels is still small,
         // the well-known paths are probed after it (they 404 here).
-        #expect(BlankIconSiteFixture.takeRequests() ==
-            [Self.home] + Self.touchSizes.prefix(6).map(Self.touchURL) + [Self.deepFavicon] + Self.wellKnown)
+        #expect(BlankIconSiteFixture.takeRequests() == Self.fallbackProbeRequests)
     }
 
     @Test("A guessed path's larger icon does not replace the declared favicon unless it is full size")
@@ -101,8 +117,7 @@ struct LogoBlankIconTests {
         #expect(result.logo == visible)
         // As before the change: the first six links, then only the conventional favicon,
         // because a large site icon is already in hand.
-        #expect(BlankIconSiteFixture.takeRequests() ==
-            [Self.home] + Self.touchSizes.prefix(6).map(Self.touchURL) + ["https://service.example/favicon.ico"])
+        #expect(BlankIconSiteFixture.takeRequests() == Self.visibleTouchRequests)
     }
 
     @Test("A blank dark-mode icon is skipped")
@@ -152,8 +167,7 @@ struct LogoBlankIconTests {
 
         #expect(result.logo == nil)
         #expect(result.dark == nil)
-        #expect(BlankIconSiteFixture.takeRequests() ==
-            [Self.home] + Self.touchSizes.prefix(6).map(Self.touchURL) + [Self.deepFavicon] + Self.wellKnown)
+        #expect(BlankIconSiteFixture.takeRequests() == Self.fallbackProbeRequests)
     }
 
     @Test("The shared check calls only a decodable, fully transparent image blank")

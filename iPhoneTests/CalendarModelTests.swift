@@ -286,7 +286,7 @@ struct CalendarModelTests {
             $0.priceChanges = [PriceChange(effectiveFrom: Self.billing(Self.day(2026, 2, 25)), price: 10, currency: "USD")]
             $0.currentPriceSince = Self.billing(Self.day(2026, 8, 1))
         }
-        let before = card(plan, Self.day(2026, 7, 25)), after = card(plan, Self.day(2026, 8, 25))
+        let before = card(plan, Self.day(2026, 7, 25)), after = card(plan, Self.day(2026, 8, 1))
         #expect(before.amount == PhoneMoney.amount(10, currency: "USD", locale: Self.locale) && plain(before.note) == "5.00 €")
         #expect(plain(after.amount) == "20.00 €" && after.note == nil)
     }

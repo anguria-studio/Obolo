@@ -405,4 +405,57 @@ import Testing
         #expect(netflix.merchant.name == "Netflix")
         #expect(netflix.merchant.domain == "netflix.com")
     }
+
+    @Test func explicitPurchaseAndRefundTypesKeepDirectionEvenOneToOne() throws {
+        let csv = """
+        Transaction Date,Description,Type,Amount (USD)
+        07/20/2026,SPOTIFY USA,Purchase,11.99
+        07/22/2026,SPOTIFY USA,Refund,-11.99
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv))
+        #expect(parsed.transactions.count == 2)
+        #expect(parsed.transactions[0].direction == .debit)
+        #expect(parsed.transactions[0].amount == Decimal(string: "11.99"))
+        #expect(parsed.transactions[1].direction == .credit)
+        #expect(parsed.transactions[1].amount == Decimal(string: "11.99"))
+    }
+
+    @Test func fullISOCurrenciesAndQualifiedDollarSymbolsAreNotSubstituted() throws {
+        let csv = """
+        Date,Description,Amount
+        2026-07-01,Taiwan News,-99 TWD
+        2026-07-05,Maple Cloud,-CA$9.99
+        2026-07-10,Harbour Audio,-A$14.50
+        2026-07-15,Island Press,-NT$120
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv, fallbackCurrency: "EUR"))
+        #expect(parsed.transactions.count == 4)
+        #expect(parsed.transactions[0].currency == "TWD")
+        #expect(parsed.transactions[0].amount == Decimal(99))
+        #expect(parsed.transactions[1].currency == "CAD")
+        #expect(parsed.transactions[1].amount == Decimal(string: "9.99"))
+        #expect(parsed.transactions[2].currency == "AUD")
+        #expect(parsed.transactions[2].amount == Decimal(string: "14.50"))
+        #expect(parsed.transactions[3].currency == "TWD")
+        #expect(parsed.transactions[3].amount == Decimal(120))
+    }
+
+    @Test func ambiguousMonthlySlashDatesRespectUSCurrencyHint() throws {
+        let csv = """
+        Date,Description,Amount
+        01/05/2026,SPOTIFY USA,-$11.99
+        02/05/2026,SPOTIFY USA,-$11.99
+        03/05/2026,SPOTIFY USA,-$11.99
+        """
+        let parsed = try #require(StatementCSVParser.parse(csv, fallbackCurrency: "EUR"))
+        #expect(parsed.transactions.count == 3)
+        let cal = StatementCSVParser.gmtCalendar
+        let monthsAndDays = parsed.transactions.map {
+            let comps = cal.dateComponents([.month, .day], from: $0.date)
+            return (comps.month, comps.day)
+        }
+        #expect(monthsAndDays[0].0 == 1 && monthsAndDays[0].1 == 5)
+        #expect(monthsAndDays[1].0 == 2 && monthsAndDays[1].1 == 5)
+        #expect(monthsAndDays[2].0 == 3 && monthsAndDays[2].1 == 5)
+    }
 }

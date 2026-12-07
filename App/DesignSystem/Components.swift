@@ -127,7 +127,12 @@ struct DSMenuPill<Items: View>: View {
             .fixedSize()
             .dsFocusRing(Capsule())
             .accessibilityLabel(accessibilityLabel ?? title)
-            .accessibilityValue(accessibilityValue ?? "")
+            .accessibilityValue(resolvedAccessibilityValue)
+    }
+
+    private var resolvedAccessibilityValue: String {
+        if let accessibilityValue { return accessibilityValue }
+        return accessibilityLabel != nil ? title : ""
     }
 
     @ViewBuilder

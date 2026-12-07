@@ -353,4 +353,35 @@ import Testing
         #expect(openAI.currency == "USD")
         #expect(openAI.price == Decimal(string: "20.00"))
     }
+
+    @Test func explicitDRDebitMarkersAreAccepted() throws {
+        let page: [(CGFloat, CGFloat, String)] = [
+            (40, 740, "Account Statement"),
+            (40, 720, "Statement period: 1 Jan 2026 - 31 Mar 2026"),
+            (40, 690, "Date"), (120, 690, "Description"), (380, 690, "Amount"),
+            (40, 665, "05 Jan 2026"), (120, 665, "SPOTIFY"), (380, 665, "9.99 DR"),
+            (40, 645, "05 Feb 2026"), (120, 645, "SPOTIFY"), (380, 645, "9.99 DR"),
+            (40, 625, "05 Mar 2026"), (120, 625, "SPOTIFY"), (380, 625, "9.99 DR"),
+        ]
+        let parsed = try #require(StatementPDFParser.parse(Self.columnarPDF([page]), fallbackCurrency: "EUR"))
+        #expect(parsed.transactions.count == 3)
+        #expect(parsed.transactions.allSatisfy { $0.direction == .debit && $0.amount == Decimal(string: "9.99") })
+    }
+
+    @Test func shortThreeRowStatementRoutesToStatementParserThroughImportReader() async throws {
+        let page: [(CGFloat, CGFloat, String)] = [
+            (40, 740, "Account Statement"),
+            (40, 720, "Currency: EUR"),
+            (40, 690, "Date"), (120, 690, "Description"), (380, 690, "Amount"),
+            (40, 665, "05 Jan 2026"), (120, 665, "SPOTIFY"), (380, 665, "-10.99"),
+            (40, 645, "05 Feb 2026"), (120, 645, "SPOTIFY"), (380, 645, "-10.99"),
+            (40, 625, "05 Mar 2026"), (120, 625, "SPOTIFY"), (380, 625, "-10.99"),
+        ]
+        let calls = ImportFilesTests.Calls()
+        let reader = ImportFilesTests.reader(calls)
+        let result = await reader.read(Self.columnarPDF([page]), name: "short-statement.pdf", fileDate: nil, url: nil)
+        #expect(result.outcome == .found)
+        #expect(calls.documents.isEmpty)
+        #expect(result.evidence.count == 3)
+    }
 }

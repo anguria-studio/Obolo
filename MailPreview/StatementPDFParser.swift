@@ -159,7 +159,8 @@ enum StatementPDFParser {
         let hasExplicitSign = candidates.contains { $0.explicitSign != nil }
         let hasNegative = candidates.contains { $0.explicitSign == .negative }
         let hasCreditMarker = candidates.contains { $0.explicitSign == .creditMarker }
-        guard hasSplitColumns || hasNegative || hasCreditMarker || (isCreditCard && seenHeader && hasExplicitSign == false) else {
+        let hasDebitMarker = candidates.contains { $0.explicitSign == .debitMarker }
+        guard hasSplitColumns || hasNegative || hasCreditMarker || hasDebitMarker || (isCreditCard && seenHeader && hasExplicitSign == false) else {
             return parseBillingHistory(rows: rows, fallbackCurrency: fallbackCurrency)
         }
 

@@ -820,7 +820,7 @@ struct SubscriptionForm: View {
 
     private var currencyMenu: some View {
         DSMenuPill("\(currency) \(currencySymbol(for: currency))", size: .large,
-                   accessibilityLabel: "Currency, \(currency)") {
+                   accessibilityLabel: "Currency", accessibilityValue: currency) {
             ForEach(model.currencyChoices, id: \.self) { code in
                 Button(code) { draft.setCurrency(code) }
             }
@@ -1753,7 +1753,7 @@ extension SubscriptionForm {
                 height: 40
             )
             .focused($focus, equals: field(for: row.source))
-            currencyPill
+            currencyPill(for: row.source)
                 .padding(.leading, 12)
         }
         .frame(height: 56)
@@ -1855,10 +1855,16 @@ extension SubscriptionForm {
     }
 
     /// The currency as a 48pt pill, "€ ▾", in the slot the older rows' symbols use.
-    private var currencyPill: some View {
-        DSMenuPill(currencySymbol(for: currency), size: .symbol, accessibilityLabel: "Currency, \(currency)") {
+    private func currencyPill(for source: Prices.Source) -> some View {
+        let rowCurrency = Prices.currency(source, in: draft)
+        return DSMenuPill(
+            currencySymbol(for: rowCurrency),
+            size: .symbol,
+            accessibilityLabel: "Currency",
+            accessibilityValue: rowCurrency
+        ) {
             ForEach(model.currencyChoices, id: \.self) { code in
-                Button(code) { draft.setCurrency(code) }
+                Button(code) { Prices.setCurrency(code, for: source, in: &draft) }
             }
         }
     }

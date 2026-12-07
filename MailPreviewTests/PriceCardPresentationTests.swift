@@ -509,4 +509,36 @@ import Testing
             }
         }
     }
+
+    @Test func removingOldPricePreservesSurvivingRowsCurrency() throws {
+        var draft = Self.newDraft(price: "10.00", firstPayment: Self.day(2026, 1, 10))
+        let usdChange = SubscriptionDraft.PriceChangeRow(
+            date: Self.day(2026, 6, 10),
+            priceText: SubscriptionDraft.format(Decimal(string: "20.00")!, currency: "USD"),
+            currency: "USD"
+        )
+        draft.priceChanges = [usdChange]
+
+        let currentRow = try #require(P.rows(draft).first)
+        #expect(currentRow.source == .change(usdChange.id))
+        #expect(P.currency(currentRow.source, in: draft) == "USD")
+
+        // "+ New price" inherits the current row's currency, not the oldest row's.
+        let added = P.addingNewPrice(to: draft, earlierUnpicked: false, today: Self.today, calendar: Self.calendar)
+        #expect(P.currency(added.focus, in: added.draft) == "USD")
+
+        // Switching currency on a mixed-currency timeline updates only the displayed row.
+        var edited = draft
+        P.setCurrency("GBP", for: currentRow.source, in: &edited)
+        #expect(P.currency(currentRow.source, in: edited) == "GBP")
+        #expect(P.currency(.first, in: edited) == "EUR")
+
+        // Removing the older €10 row promotes US$20 with both its amount and USD currency intact.
+        let (afterRemove, _, _) = P.removing(.first, from: draft, earlierUnpicked: false)
+        #expect(afterRemove.currency == "USD")
+        let saved = try #require(afterRemove.subscription())
+        #expect(saved.price == Decimal(string: "20.00"))
+        #expect(saved.currency == "USD")
+        #expect(saved.priceChanges.isEmpty)
+    }
 }

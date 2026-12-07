@@ -210,6 +210,11 @@ struct ImportFileReader: Sendable {
             if ImportFileRules.looksLikeStatement(lines) {
                 return await readPDFStatement(data, name: name, key: key, url: url)
             }
+            if ImportFileRules.looksLikeStructuredStatement(lines),
+               let statement = StatementPDFParser.parse(data, fallbackCurrency: defaultCurrency),
+               !statement.transactions.isEmpty {
+                return await normalizeStatement(statement, name: name, key: key, fileKind: .pdf, url: url)
+            }
             return await readBillPages(
                 pdf.pages, created: pdf.created, fileDate: fileDate,
                 name: name, key: key, kind: .pdf, url: url
@@ -240,6 +245,11 @@ struct ImportFileReader: Sendable {
                 allRows.append(contentsOf: extraOCR.flatMap(\.rows))
             }
             return await readStatementRows(allRows, name: name, key: key, fileKind: .pdf, url: url)
+        }
+        if ImportFileRules.looksLikeStructuredStatement(ocrLines),
+           let statement = StatementPDFParser.parse(rows: initialRows, fallbackCurrency: defaultCurrency),
+           !statement.transactions.isEmpty {
+            return await normalizeStatement(statement, name: name, key: key, fileKind: .pdf, url: url)
         }
 
         return await readBillPages(
@@ -435,6 +445,11 @@ enum ImportFileRules {
     private static let amountPattern = #"(?<![\d])\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}(?![\d])"#
     /// Statement wording: a balance carried from line to line.
     private static let statementWording = #"\b(?:balance|statement|saldo|solde|relev[eé]|kontostand|kontoauszug|estratto conto|extracto|afschrift|rekeningoverzicht|extrato)\b"#
+    /// Recognizable table column headers on a bank or card statement.
+    private static let tableDateHeader = #"\b(?:date|data|datum|fecha|booked|posted|trans)\b"#
+    private static let tableMoneyHeader = #"\b(?:amount|amounts|debit|debits|credit|credits|balance|saldo|solde|importo|dare|avere|uscite|entrate|addebiti|accrediti|betrag|soll|haben|montant|bedrag|importe|money\s+(?:out|in)|paid\s+(?:out|in)|withdrawal|withdrawals|deposit|deposits|outflow|inflow|charges|payments)\b"#
+    /// Explicit signed or DR/CR amount on a dated line.
+    private static let signedAmountPattern = #"(?:[-−]\s*[€$£¥]?\s*\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}|\d{1,3}(?:[.,\s\x{00A0}']\d{3})*[.,]\d{2}\s*(?:DR|CR)\b)"#
 
     /// Lines that carry both a day and an amount: one movement each.
     static func movementLines(_ lines: [String]) -> (count: Int, days: Int) {
@@ -458,6 +473,26 @@ enum ImportFileRules {
         guard movements.count >= 8, movements.days >= 4 else { return false }
         if movements.count >= 25 { return true }
         return lines.contains { $0.matchesRegex(statementWording, options: .caseInsensitive) }
+    }
+
+    /// Whether a short document (fewer than 8 rows) still carries recognizable statement
+    /// table headers or statement wording with signed/DR/CR amounts, so it should be tried
+    /// through `StatementPDFParser` before falling back to single-bill extraction.
+    static func looksLikeStructuredStatement(_ lines: [String]) -> Bool {
+        let movements = movementLines(lines)
+        guard movements.count >= 2 else { return false }
+        let hasTableHeader = lines.contains { line in
+            line.matchesRegex(tableDateHeader, options: .caseInsensitive)
+                && line.matchesRegex(tableMoneyHeader, options: .caseInsensitive)
+        }
+        if hasTableHeader { return true }
+        let hasWording = lines.contains { $0.matchesRegex(statementWording, options: .caseInsensitive) }
+        guard hasWording else { return false }
+        let signedCount = lines.filter { line in
+            line.matchesRegex(datePattern, options: .caseInsensitive)
+                && line.matchesRegex(signedAmountPattern, options: .caseInsensitive)
+        }.count
+        return signedCount >= 2
     }
 
     /// What a PDF gives when it grounds one payment: its billing evidence, all of one named

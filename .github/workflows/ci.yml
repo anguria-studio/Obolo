@@ -37,6 +37,12 @@ jobs:
       - name: Test the Mac app
         run: xcodebuild -project Obolo.xcodeproj -scheme Obolo -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
+      - name: Test the Mac Mail Preview app
+        if: matrix.os == 'macos-26'
+        run: |
+          xcodegen generate --spec project-mail-preview.yml
+          xcodebuild -project OboloMailPreview.xcodeproj -scheme "Obolo Mail Preview" -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+
   # The iPhone steps, beside the Mac ones rather than after them.
   iphone:
     name: iPhone

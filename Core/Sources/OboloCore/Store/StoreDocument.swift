@@ -6,12 +6,16 @@ import Foundation
 /// writes one file and "Restore" reads one file — there is no second place where a
 /// preference could get out of step with the data it configures.
 public struct StoreDocument: Codable, Hashable, Sendable {
-    /// A rate quoted in another currency requires format 2. Obolo 1.0.1 refuses
-    /// that format so it cannot silently interpret the quote as the base currency.
+    /// Format version written for this document:
+    /// - Format 3: a subscription uses `.everyFourWeeks` (`every4Weeks`), which older decoders reject.
+    /// - Format 2: a rate is quoted in another currency (`quotedIn != base`).
+    /// - Format 1: compatible with Obolo 1.0.1.
     public var version: Int {
-        rates.rates.values.contains { rate in
+        if subscriptions.contains(where: { $0.cycle == .everyFourWeeks }) { return 3 }
+        if rates.rates.values.contains(where: { rate in
             rate.quotedIn.map { $0 != rates.base } ?? false
-        } ? 2 : 1
+        }) { return 2 }
+        return 1
     }
     public var subscriptions: [Subscription]
     public var categories: [Category]
@@ -31,7 +35,7 @@ public struct StoreDocument: Codable, Hashable, Sendable {
     }
 
     /// The newest format this build reads.
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public struct NewerVersion: LocalizedError, Equatable {
         public let version: Int

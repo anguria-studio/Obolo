@@ -112,10 +112,10 @@ struct FormRulesTests {
         var draft = simple()
         let first = draft.addPriceChange(calendar: Self.calendar)
         #expect(draft.priceChanges.map(\.date) == [Self.day("2025-02-10")] && draft.priceChanges[0].id == first)
-        // Yearly from a 10 January start, the next payment after 10 February is the next January's.
+        // Yearly with an off-cycle change on 10 February re-anchors to February, so the next payment is 10 February 2026.
         draft.cycle = .yearly
         _ = draft.addPriceChange(calendar: Self.calendar)
-        #expect(draft.priceChanges[1].date == Self.day("2026-01-10") && draft.priceChanges[1].currency == "EUR")
+        #expect(draft.priceChanges[1].date == Self.day("2026-02-10") && draft.priceChanges[1].currency == "EUR")
         // Without prices they are not saved, as on the Mac.
         #expect(draft.subscription()?.priceChanges.isEmpty == true)
         draft.priceChanges[0].priceText = "abc"
@@ -155,7 +155,7 @@ struct FormRulesTests {
 
     @Test("Other folds onto the cycles with a name, and keeps what it opened on")
     func cycles() {
-        for cycle in [BillingCycle.weekly, .monthly, .quarterly, .yearly, .everyTwoYears, .custom(months: 5), .custom(months: 36), .custom(months: 24), .custom(months: 5000)] {
+        for cycle in [BillingCycle.weekly, .everyFourWeeks, .monthly, .quarterly, .yearly, .everyTwoYears, .custom(months: 5), .custom(months: 36), .custom(months: 24), .custom(months: 5000)] {
             #expect(FormCycle(cycle).cycle == cycle)
         }
         func other(_ count: String, _ unit: FormCycle.Unit) -> BillingCycle? {
