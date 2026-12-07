@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Observation
 
@@ -91,7 +90,7 @@ final class AccountLogos {
     }
 
     /// The images for `SubscriptionIcon`'s `unsavedLogo`.
-    func images(for domain: String?) -> (logo: NSImage, dark: NSImage?)? {
+    func images(for domain: String?) -> (logo: ImportLogoImage, dark: ImportLogoImage?)? {
         domain.flatMap { logos[$0] }.map { ($0.image, $0.dark) }
     }
 
@@ -123,7 +122,11 @@ final class AccountLogos {
     }
 
     private static func logo(_ data: MailFinderLogoData) -> MailFinderLogos.Logo? {
-        guard let image = NSImage(data: data.logo) else { return nil }
-        return MailFinderLogos.Logo(data: data, image: image, dark: data.dark.flatMap(NSImage.init(data:)))
+        guard let image = ImportLogoImage.fromImportLogoData(data.logo) else { return nil }
+        return MailFinderLogos.Logo(
+            data: data,
+            image: image,
+            dark: data.dark.flatMap(ImportLogoImage.fromImportLogoData)
+        )
     }
 }

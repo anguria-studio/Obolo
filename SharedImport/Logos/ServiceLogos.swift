@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Observation
 import OboloCore
@@ -145,7 +144,7 @@ final class ServiceLogos {
     }
 
     /// The images for `SubscriptionIcon`'s `unsavedLogo` and the suggestion tiles.
-    func images(for domain: String?) -> (logo: NSImage, dark: NSImage?)? {
+    func images(for domain: String?) -> (logo: ImportLogoImage, dark: ImportLogoImage?)? {
         logo(for: domain).map { ($0.image, $0.dark) }
     }
 
@@ -233,7 +232,11 @@ final class ServiceLogos {
     }
 
     private static func logo(_ data: MailFinderLogoData) -> MailFinderLogos.Logo? {
-        guard let image = NSImage(data: data.logo) else { return nil }
-        return MailFinderLogos.Logo(data: data, image: image, dark: data.dark.flatMap(NSImage.init(data:)))
+        guard let image = ImportLogoImage.fromImportLogoData(data.logo) else { return nil }
+        return MailFinderLogos.Logo(
+            data: data,
+            image: image,
+            dark: data.dark.flatMap(ImportLogoImage.fromImportLogoData)
+        )
     }
 }

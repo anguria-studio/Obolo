@@ -145,4 +145,160 @@ struct PhoneImportEngineTests {
             Issue.record("Expected report folder bookmark to resolve")
         }
     }
+
+    @Test @MainActor func deviceWordingSaysIPhoneInPhoneTarget() {
+        #expect(ImportDevice.thisDevice == "this iPhone")
+        #expect(EmailSetupPresentation.privacyNote.contains("on this iPhone"))
+        #expect(!EmailSetupPresentation.privacyNote.contains("this Mac"))
+        #expect(EmailSetupPresentation.lockNote(EmailProvider.gmail).contains("from this iPhone"))
+        #expect(MailFinderPresentation.filesHelp.contains("on this iPhone"))
+
+        let account = SavedEmailAccount(
+            address: "me@gmail.com",
+            providerID: .gmail,
+            host: "imap.gmail.com",
+            port: 993,
+            userName: "me@gmail.com",
+            added: Date(timeIntervalSince1970: 1_790_000_000),
+            lastRead: nil
+        )
+        #expect(EmailSetupPresentation.settingsAccountDescription(account).contains("from this iPhone"))
+
+        let kept = MailFinderPresentation.keptRow(
+            keptEnd: Date(timeIntervalSince1970: 1_790_000_000),
+            scanning: false,
+            now: Date(timeIntervalSince1970: 1_790_000_000)
+        )
+        #expect(kept.description.contains("Kept on this iPhone"))
+
+        let finder = MailFinder()
+        finder.subjectCount = 10
+        finder.total = 3
+        finder.checked = 2
+        #expect(finder.scanSummary.contains("on this iPhone"))
+        #expect(!finder.scanSummary.contains("this Mac"))
+    }
+
+    @Test @MainActor func mailImportCoordinatorAndLogoCachesWorkInPhoneTarget() async throws {
+        @MainActor final class MockHost: MailImportHost {
+            var importLibrary: [Subscription] = []
+            var importBaseCurrency = "EUR"
+            var importCategories: [OboloCore.Category] = OboloCore.Category.seeded
+            var isImportLibraryLoaded = true
+            var isImportFormPresented = false
+            var activeImportSheetID: UUID?
+            var isShowingImport = true
+            var hasImportStoreRecovery = false
+            var lastAddPrefill: SubscriptionFormPrefill?
+            var appliedLogos: [(id: Subscription.ID, size: Int)] = []
+
+            func presentImportAdd(prefill: SubscriptionFormPrefill) {
+                lastAddPrefill = prefill
+                activeImportSheetID = UUID()
+                isImportFormPresented = true
+            }
+            func presentImportEdit(_ id: Subscription.ID) {}
+            func importSubscription(_ id: Subscription.ID) -> Subscription? {
+                importLibrary.first { $0.id == id }
+            }
+            func applyImportLogo(_ data: Data, dark: Data?, to id: Subscription.ID) -> Bool {
+                appliedLogos.append((id, data.count))
+                return true
+            }
+            func fetchImportLogo(for domain: String) async -> MailFinderLogoData? { nil }
+        }
+
+        // Synthesize a small valid PNG so ImportLogoImage decodes it on both macOS and iOS.
+        let png = try Self.makeSolidPNG(width: 32, height: 32)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let serviceDir = root.appending(path: "ServiceLogos", directoryHint: .isDirectory)
+        let serviceStore = ServiceLogoStore(directory: serviceDir, domains: ["spotify.com"])
+        try serviceStore.save(MailFinderLogoData(logo: png, dark: nil), for: "spotify.com")
+
+        let accountDir = root.appending(path: "AccountLogos", directoryHint: .isDirectory)
+        let accountStore = AccountLogoStore(directory: accountDir)
+        try accountStore.save(MailFinderLogoData(logo: png, dark: nil), for: "gmail.com")
+
+        let host = MockHost()
+        let mailImport = MailImport()
+        mailImport.begin(
+            model: host,
+            store: nil,
+            reportsDirectory: nil,
+            accounts: InMemoryEmailAccountStore(),
+            resolver: OfflineDNSResolver(),
+            logoStore: accountStore,
+            serviceLogoDirectory: serviceDir
+        )
+        // Wait for async service logo preload to populate memory.
+        await mailImport.serviceLogos.load(serviceStore)
+        #expect(mailImport.accountLogos.images(for: "gmail.com") != nil)
+        #expect(mailImport.logoImages(for: "spotify.com") != nil)
+
+        let evidence = MailEvidence(
+            messageID: "msg-1",
+            date: Date(timeIntervalSince1970: 1_787_000_000),
+            channel: .direct,
+            merchant: MerchantIdentity(name: "Spotify", key: "spotify", domain: nil),
+            kind: .charge,
+            certainty: .stated,
+            amount: Decimal(string: "10.99"),
+            currency: "EUR",
+            statedCycle: .monthly,
+            excerpt: "Spotify monthly charge",
+            subject: "Receipt"
+        )
+        let candidate = SubscriptionCandidate(
+            id: "cand-spotify",
+            merchant: evidence.merchant,
+            status: .active,
+            confidence: .confirmed,
+            price: Decimal(string: "10.99"),
+            currency: "EUR",
+            cycle: .monthly,
+            lastCharge: evidence.date,
+            basis: "Monthly charge",
+            evidence: [evidence]
+        )
+
+        mailImport.add(candidate, model: host)
+        let prefill = try #require(host.lastAddPrefill)
+        let sheetID = try #require(host.activeImportSheetID)
+        #expect(prefill.website == "spotify.com")
+        #expect(prefill.logoData == png)
+        #expect(prefill.categoryID == ServiceCatalog.categoryID(for: "Music", in: OboloCore.Category.seeded))
+
+        let saved = Subscription(
+            name: "Spotify",
+            categoryID: prefill.categoryID ?? OboloCore.Category.fallbackID,
+            price: Decimal(string: "10.99")!,
+            currency: "EUR",
+            cycle: .monthly,
+            website: "spotify.com"
+        )
+        host.importLibrary.append(saved)
+        mailImport.sheetSaved(saved, sheetID: sheetID, model: host)
+        #expect(mailImport.added[candidate.id] == saved.id)
+        #expect(host.appliedLogos.first?.id == saved.id)
+    }
+
+    private static func makeSolidPNG(width: Int, height: Int) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: colorSpace, bitmapInfo: bitmapInfo
+        ))
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.7, blue: 0.4, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(ctx.makeImage())
+        let data = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        return data as Data
+    }
 }

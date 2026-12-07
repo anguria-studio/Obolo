@@ -1,9 +1,7 @@
-import AppKit
+import Foundation
 import Observation
 import OSLog
 import OboloCore
-import UniformTypeIdentifiers
-import UserNotifications
 
 /// Import's state for as long as the app runs: the scan (`MailFinder`), which suggestions
 /// were added from it, the Add whose sheet is open, and the logos fetched for suggestions.
@@ -197,27 +195,6 @@ final class MailImport {
     /// Why Choose files… is off right now, or nil when it works.
     var chooseFilesUnavailableReason: String? {
         canChooseFiles ? nil : MailFinderPresentation.filesUnavailable
-    }
-
-    /// The file picker: PDF invoices/receipts and CSV bank statements, several at once.
-    /// `beforeRead` runs after files are chosen and before reading starts (so callers can present Import first).
-    @discardableResult
-    func chooseFiles(beforeRead: () -> Void = {}) -> Bool {
-        guard canChooseFiles else { return false }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf, .commaSeparatedText] + ImportDrop.imageContentTypes
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.resolvesAliases = true
-        panel.prompt = "Read"
-        panel.message = "Choose PDF invoices, statements, images, or CSV bank statements. Obolo reads them on this Mac."
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return false }
-        // The read's clock starts at the picker's OK, before any file is opened.
-        let chosen = Date()
-        beforeRead()
-        readFiles(panel.urls, startedAt: chosen)
-        return true
     }
 
     /// Reads `urls` into the results: what was added stays; the done chip waits for the end.
@@ -594,7 +571,7 @@ final class MailImport {
     }
 
     /// The images a result row shows for `domain`.
-    func logoImages(for domain: String?) -> (logo: NSImage, dark: NSImage?)? {
+    func logoImages(for domain: String?) -> (logo: ImportLogoImage, dark: ImportLogoImage?)? {
         logo(for: domain).map { ($0.image, $0.dark) }
     }
 

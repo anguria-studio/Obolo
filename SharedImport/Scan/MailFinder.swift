@@ -137,7 +137,7 @@ final class MailFinder {
     var scanSummary: String {
         let read = checked == 1 ? "1 message read" : "\(checked) messages read"
         let subjects = subjectCount == 1 ? "subject" : "subjects"
-        return "\(subjectCount) \(subjects) checked · \(total) billing \(total == 1 ? "match" : "matches") · \(read) on this Mac"
+        return "\(subjectCount) \(subjects) checked · \(total) billing \(total == 1 ? "match" : "matches") · \(read) on \(ImportDevice.thisDevice)"
     }
 
     var suggestionCount: String {

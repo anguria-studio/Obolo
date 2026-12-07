@@ -283,10 +283,10 @@ extension MailFinderPresentation {
         case .scanning, .finished: return nil
         case .stopped where !progress.mail:
             return ("Reading stopped", ["The suggestions below come from the files read before you stopped.",
-                                        "\(files(progress.files)) read on this Mac"])
+                                        "\(files(progress.files)) read on \(ImportDevice.thisDevice)"])
         case .incomplete where !progress.mail:
             return ("Reading incomplete", ["The suggestions below come from the files read before the error.",
-                                           "\(files(progress.files)) read on this Mac"])
+                                           "\(files(progress.files)) read on \(ImportDevice.thisDevice)"])
         case .stopped:
             title = "Scan stopped"
             lines.append(interruptionSource(progress, before: "you stopped"))
@@ -296,7 +296,7 @@ extension MailFinderPresentation {
         }
         // "read" counts emails read in full; the matches are the emails the searches listed.
         let matches = "\(progress.total) billing \(progress.total == 1 ? "match" : "matches")"
-        let read = progress.checked > 0 ? "\(emails(progress.checked)) read on this Mac" : "none read"
+        let read = progress.checked > 0 ? "\(emails(progress.checked)) read on \(ImportDevice.thisDevice)" : "none read"
         lines.append(([matches, read] + (progress.files > 0 ? ["\(files(progress.files)) read"] : []))
             .joined(separator: " · "))
         if progress.remainingSeries > 0 {
@@ -569,7 +569,7 @@ extension MailFinderPresentation {
     static func keptRow(keptEnd: Date?, scanning: Bool, now: Date, locale: Locale = .current,
                         timeZone: TimeZone = .current) -> KeptRow {
         let description = keptEnd.map {
-            "Read \(readDay($0, now: now, locale: locale, timeZone: timeZone)). Kept on this Mac so Import reopens on it: "
+            "Read \(readDay($0, now: now, locale: locale, timeZone: timeZone)). Kept on \(ImportDevice.thisDevice) so Import reopens on it: "
                 + "subjects, senders, dates, amounts and short excerpts, never whole emails or files."
         } ?? "No results kept"
         if scanning {
@@ -596,7 +596,7 @@ extension MailFinderPresentation {
     /// Settings › Data's Files row.
     static let filesDescription = "Bank statements, invoices, screenshots and CSV exports: \(filesTypes)."
     /// Choose files… and Add files… while they work.
-    static let filesHelp = "PDF invoices, statements, images, or CSV bank statements, read on this Mac"
+    static let filesHelp = "PDF invoices, statements, images, or CSV bank statements, read on \(ImportDevice.thisDevice)"
     /// Why choosing files is off: email or files are being read.
     static let filesUnavailable = "Available once the current reading ends."
 

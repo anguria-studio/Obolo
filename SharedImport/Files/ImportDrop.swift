@@ -175,7 +175,7 @@ extension MailFinderPresentation {
         case .importResults:
             return DropOverlay(title: "Drop to read " + self.files(indices.count), label: "They join these results")
         case .importStart, .importAccount:
-            return DropOverlay(title: "Drop to read " + self.files(indices.count), label: "Read on this Mac")
+            return DropOverlay(title: "Drop to read " + self.files(indices.count), label: "Read on \(ImportDevice.thisDevice)")
         case .elsewhere:
             return DropOverlay(title: "Drop to import", label: "Opens Import here")
         }

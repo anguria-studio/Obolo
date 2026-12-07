@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import Observation
 import OboloCore
 
@@ -10,8 +10,8 @@ import OboloCore
 final class MailFinderLogos {
     struct Logo {
         let data: MailFinderLogoData
-        let image: NSImage
-        let dark: NSImage?
+        let image: ImportLogoImage
+        let dark: ImportLogoImage?
     }
 
     private(set) var logos: [String: Logo] = [:]
@@ -35,7 +35,7 @@ final class MailFinderLogos {
     }
 
     /// The images for `SubscriptionIcon`'s `unsavedLogo`.
-    func images(for domain: String?) -> (logo: NSImage, dark: NSImage?)? {
+    func images(for domain: String?) -> (logo: ImportLogoImage, dark: ImportLogoImage?)? {
         logo(for: domain).map { ($0.image, $0.dark) }
     }
 
@@ -76,8 +76,12 @@ final class MailFinderLogos {
                     } else {
                         normalized = found
                     }
-                    if let image = NSImage(data: normalized.logo) {
-                        self.logos[domain] = Logo(data: normalized, image: image, dark: normalized.dark.flatMap(NSImage.init(data:)))
+                    if let image = ImportLogoImage.fromImportLogoData(normalized.logo) {
+                        self.logos[domain] = Logo(
+                            data: normalized,
+                            image: image,
+                            dark: normalized.dark.flatMap(ImportLogoImage.fromImportLogoData)
+                        )
                     } else {
                         self.failed.insert(domain)
                     }

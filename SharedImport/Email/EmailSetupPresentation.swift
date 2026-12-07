@@ -128,7 +128,7 @@ enum EmailSetupPresentation {
     // MARK: Start
 
     static let intro = "Obolo reads receipts, renewals and invoices from your email and files, and suggests what you pay for. You add each one yourself."
-    static let privacyNote = "To read your email, Obolo connects only to your mail server, read-only, and Apple Intelligence reads everything on this Mac. It keeps the subscriptions you add and the last scan’s results, never whole emails or files."
+    static let privacyNote = "To read your email, Obolo connects only to your mail server, read-only, and Apple Intelligence reads everything on \(ImportDevice.thisDevice). It keeps the subscriptions you add and the last scan’s results, never whole emails or files."
     static let defaultLine = "Gmail, iCloud, Fastmail, Yahoo and most others. Read-only, over IMAP."
     static let outlookLine = "Outlook, Hotmail and Live can’t be read yet: Microsoft turned off app passwords for personal accounts. Import your invoices as PDF below instead."
 
@@ -251,7 +251,7 @@ enum EmailSetupPresentation {
     /// The note by the lock, under the cards.
     static func lockNote(_ provider: EmailProvider?) -> String {
         let to = provider?.company ?? "your mail server"
-        let base = "Obolo opens your mailboxes read-only, straight from this Mac to \(to). It can’t send, delete, move or mark anything as read."
+        let base = "Obolo opens your mailboxes read-only, straight from \(ImportDevice.thisDevice) to \(to). It can’t send, delete, move or mark anything as read."
         guard let revoke = provider?.revoke else { return base }
         return base + " " + revoke
     }
@@ -437,7 +437,7 @@ enum EmailSetupPresentation {
     static func settingsAccountDescription(_ account: SavedEmailAccount) -> String {
         let provider = account.provider
         let kind = provider?.usesAppPassword == true ? "app password" : "password"
-        let base = "\(provider?.name ?? account.host) · \(kind) in Keychain. Removing it deletes the password from this Mac"
+        let base = "\(provider?.name ?? account.host) · \(kind) in Keychain. Removing it deletes the password from \(ImportDevice.thisDevice)"
         guard let revoke = provider?.revokeShort else { return base + "." }
         return base + "; " + revoke + "."
     }

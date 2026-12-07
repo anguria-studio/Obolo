@@ -75,10 +75,6 @@ targets:
       - path: SharedImport
         excludes:
           - Catalog/Services.json
-      - MailPreview/MailFinderLogos.swift
-      - MailPreview/AccountLogos.swift
-      - MailPreview/MailImport.swift
-      - MailPreview/ServiceLogos.swift
     dependencies:
       - package: OboloCore
         product: OboloCore
