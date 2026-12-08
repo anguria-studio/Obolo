@@ -413,6 +413,7 @@ struct RingChart: View, Equatable {
         let name: String
         let amount: String
         let note: String
+        var isPositive = false
     }
 
     let ring: RingModel
@@ -424,12 +425,16 @@ struct RingChart: View, Equatable {
     let centre: Centre?
     /// The launch build's clockwise sweep, 0…1.
     var sweep = 1.0
+    /// Newly added segment that springs in from the ring's center (Screen 77).
+    var popIndex: Int? = nil
+    @State private var popScale: CGFloat = 1
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var textSize
 
     nonisolated static func == (lhs: RingChart, rhs: RingChart) -> Bool {
         lhs.ring == rhs.ring && lhs.selected == rhs.selected && lhs.category == rhs.category
             && lhs.activeCount == rhs.activeCount && lhs.centre == rhs.centre && lhs.sweep == rhs.sweep
+            && lhs.popIndex == rhs.popIndex
     }
 
     /// What is picked, for the animations.
@@ -456,6 +461,16 @@ struct RingChart: View, Equatable {
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         .animation(.easeOut(duration: 0.18), value: pick)
+        .onChange(of: popIndex, initial: true) { _, next in
+            guard next != nil else {
+                popScale = 1
+                return
+            }
+            popScale = 0.72
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.62)) {
+                popScale = 1
+            }
+        }
         .allowsHitTesting(false)
     }
 
@@ -493,6 +508,13 @@ struct RingChart: View, Equatable {
                 shape
                     .fill(color(item.category).opacity(fill))
                     .overlay(shape.stroke(color(item.category).opacity(stroke), lineWidth: 1))
+                    .scaleEffect(
+                        popIndex == index ? popScale : 1,
+                        anchor: UnitPoint(
+                            x: RingGeometry.centre.x / ChartSpace.width,
+                            y: RingGeometry.centre.y / ChartSpace.height
+                        )
+                    )
             }
         }
     }
@@ -520,7 +542,10 @@ struct RingChart: View, Equatable {
                         .frame(height: PhoneTextScale.scaled(38, .title, at: textSize, upTo: PhoneTextScale.chartCap))
                         .padding(.top, category == nil ? 4 : 0)
                     Text(centre.note)
-                        .phoneLabel(size: category == nil ? 11 : 10)
+                        .phoneLabel(
+                            size: centre.isPositive ? 10 : (category == nil ? 11 : 10),
+                            color: centre.isPositive ? PhoneDS.Palette.positive : PhoneDS.Palette.inkMuted
+                        )
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .padding(.top, category == nil ? 4 : 5)

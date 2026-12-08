@@ -59,6 +59,7 @@ extension ImportSheetHeader where Trailing == EmptyView {
 // MARK: - Tiles & Markers
 
 /// Category square (or neutral grey square for Not subscriptions).
+/// Matches the design system's 8×8pt marker with 2pt radius (`--radius-mark`).
 struct ImportCategoryMarker: View {
     var hue: CategoryHue?
     var neutral = false
@@ -67,12 +68,12 @@ struct ImportCategoryMarker: View {
         if let hue {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(PhoneDS.category(hue))
-                .frame(width: 7, height: 7)
+                .frame(width: 8, height: 8)
                 .accessibilityHidden(true)
         } else if neutral {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(PhoneDS.Palette.inkDisabled)
-                .frame(width: 7, height: 7)
+                .frame(width: 8, height: 8)
                 .accessibilityHidden(true)
         }
     }

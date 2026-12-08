@@ -25,9 +25,13 @@ struct HomeScreen: View {
     let onHome: () -> Void
     var cloudLook: CloudLook.Phase = .idle
     var onCloud: () -> Void = {}
+    /// A newly added subscription to briefly celebrate on the Subs ring once Home is visible.
+    @Binding var justAdded: Subscription.ID?
 
     @State private var chart: HomeChart = .subs
     @State private var selection = HomeSelection()
+    /// Subscription currently highlighted by the post-add ring celebration.
+    @State private var celebratingID: Subscription.ID?
     /// The pill and card keep their month between charts; `nil` follows today.
     @State private var pickedMonth: SharedMonth?
     @State private var memo = HomeMemo()
@@ -158,6 +162,20 @@ struct HomeScreen: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { isOnScreen = true }
         }
+        .onChange(of: isSeen) { _, seen in
+            if seen { startJustAddedIfPending(in: figures) }
+        }
+        .onChange(of: justAdded) { _, _ in
+            if isSeen { startJustAddedIfPending(in: figures) }
+        }
+        .task(id: celebratingID) {
+            guard celebratingID != nil else { return }
+            try? await Task.sleep(for: .milliseconds(2100))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.35)) {
+                celebratingID = nil
+            }
+        }
         #if DEBUG
         .task(id: model.isLoaded) { applyDebugPreset() }
         #endif
@@ -239,7 +257,17 @@ struct HomeScreen: View {
 
     // MARK: Shared month
 
+    private func startJustAddedIfPending(in figures: HomeFigures) {
+        guard let id = justAdded else { return }
+        justAdded = nil
+        guard !reduceMotion, stage == .home, chart == .subs, selection.pick == .none,
+              figures.railItems.contains(where: { $0.id == id })
+        else { return }
+        celebratingID = id
+    }
+
     private func openMonths(under pill: CGRect) {
+        if celebratingID != nil { celebratingID = nil }
         guard model.isLoaded else { return }
         settle()
         let picker = MonthPickerModel(ledger: model.ledger, picked: pickedDate)
@@ -299,7 +327,13 @@ struct HomeScreen: View {
                 case .months:
                     HomeMonthsChart(figures: figures, plot: plot, years: MonthsYear.years(ledger: model.ledger), context: context)
                 case .subs:
-                    HomeSubsChart(figures: figures, ring: memo.ring(figures), context: context, onSettings: onSettings)
+                    HomeSubsChart(
+                        figures: figures,
+                        ring: memo.ring(figures),
+                        context: context,
+                        justAdded: celebratingID,
+                        onSettings: onSettings
+                    )
                 }
             }
             .id(page)
@@ -325,6 +359,7 @@ struct HomeScreen: View {
     }
 
     private func handle(_ event: HomeChartEvent) {
+        if celebratingID != nil { celebratingID = nil }
         switch event {
         case .settle:
             settle()

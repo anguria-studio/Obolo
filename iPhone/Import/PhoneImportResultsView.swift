@@ -15,8 +15,11 @@ struct PhoneImportResultsView: View {
     @State private var showAllAlreadyAdded = false
     @State private var showAllNotSubscriptions = false
     @State private var asksAddSource = false
+    @State private var addedCountOffset: CGFloat = 0
+    @State private var addedCountHighlighted = false
     @FocusState private var searchFocused: Bool
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var mailImport: MailImport { model.mailImport }
     private var finder: MailFinder { mailImport.finder }
@@ -115,6 +118,17 @@ struct PhoneImportResultsView: View {
             Button("App Store screenshots…") { onAppStoreScreenshots() }
             Button("Cancel", role: .cancel) {}
         }
+        .task(id: model.importRouter.addedBumpTick) {
+            guard model.importRouter.addedBumpTick > 0, !reduceMotion else { return }
+            addedCountHighlighted = true
+            withAnimation(.easeOut(duration: 0.14)) { addedCountOffset = -3 }
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.22)) { addedCountOffset = 0 }
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.45)) { addedCountHighlighted = false }
+        }
     }
 
     // MARK: - Search Bar (Screen 73)
@@ -188,17 +202,16 @@ struct PhoneImportResultsView: View {
             locale: locale
         )
 
-        var tailParts: [String] = []
-        if added > 0 { tailParts.append("\(added) added") }
+        var afterAddedParts: [String] = []
         if finder.hasMail, finder.checked > 0 {
-            tailParts.append(MailFinderPresentation.emails(finder.checked))
+            afterAddedParts.append(MailFinderPresentation.emails(finder.checked))
         } else if finder.filesRead > 0 {
-            tailParts.append(MailFinderPresentation.files(finder.filesRead))
+            afterAddedParts.append(MailFinderPresentation.files(finder.filesRead))
         }
         if progress.elapsed >= 1 {
-            tailParts.append(MailFinderPresentation.duration(progress.elapsed))
+            afterAddedParts.append(MailFinderPresentation.duration(progress.elapsed))
         }
-        let tail = tailParts.joined(separator: " · ")
+        let afterAdded = afterAddedParts.joined(separator: " · ")
 
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -217,14 +230,24 @@ struct PhoneImportResultsView: View {
                     if toCheck > 0 {
                         Text(verbatim: "\(toCheck) to check")
                             .foregroundStyle(PhoneDS.Palette.warning)
-                        if !tail.isEmpty {
-                            Text(verbatim: " · \(tail)")
+                        if added > 0 || !afterAdded.isEmpty {
+                            Text(verbatim: " · ")
                                 .foregroundStyle(PhoneDS.Palette.inkMuted)
                         }
-                    } else if !tail.isEmpty {
-                        Text(verbatim: tail)
+                    }
+                    if added > 0 {
+                        Text(verbatim: "\(added) added")
+                            .foregroundStyle(addedCountHighlighted ? PhoneDS.Palette.positive : PhoneDS.Palette.inkMuted)
+                            .offset(y: addedCountOffset)
+                        if !afterAdded.isEmpty {
+                            Text(verbatim: " · ")
+                                .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        }
+                    }
+                    if !afterAdded.isEmpty {
+                        Text(verbatim: afterAdded)
                             .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    } else {
+                    } else if toCheck == 0 && added == 0 {
                         Text(verbatim: MailFinderPresentation.status(progress, found: found, toCheck: toCheck, added: added))
                             .foregroundStyle(PhoneDS.Palette.inkMuted)
                     }
@@ -320,6 +343,8 @@ struct PhoneImportResultsView: View {
                             action: MailFinderPresentation.action(isAdded: addedID != nil),
                             unavailable: mailImport.unavailableReason(model) != nil,
                             nameHighlight: MailFinderSearch.highlight(title.name, query: query),
+                            isCelebrating: model.importRouter.celebratingCandidateID == candidate.id,
+                            celebrationTick: model.importRouter.addedBumpTick,
                             onTap: {
                                 if let stored {
                                     mailImport.openExisting(stored, model: model)
@@ -356,7 +381,7 @@ struct PhoneImportResultsView: View {
                     let meta = MailFinderPresentation.alreadyAddedMeta(
                         match.candidate, category: category?.name, now: model.now(), locale: locale
                     )
-                    let price = MailFinderPresentation.price(match.candidate, locale: locale)
+                    let price = PhoneImportMoney.price(match.candidate, locale: locale)
                     PhoneImportRowShell(
                         name: title.name,
                         product: title.product,
@@ -407,7 +432,7 @@ struct PhoneImportResultsView: View {
             FormCard {
                 ForEach(visible) { item in
                     let meta = MailFinderPresentation.dismissedMeta(item, now: model.now(), locale: locale)
-                    let price = MailFinderPresentation.dismissedPrice(item, locale: locale)
+                    let price = PhoneImportMoney.dismissedPrice(item, locale: locale)
                     PhoneImportRowShell(
                         name: item.merchant.name,
                         logo: mailImport.logoImages(for: mailImport.resolvedDomain(for: item.merchant)),
@@ -503,10 +528,16 @@ struct PhoneImportCandidateRow: View {
     let action: MailFinderPresentation.RowAction
     let unavailable: Bool
     var nameHighlight: Range<String.Index>? = nil
+    var isCelebrating = false
+    var celebrationTick = 0
     let onTap: () -> Void
     let onAdd: () -> Void
 
+    @State private var flashOpacity: Double = 0
+    @State private var badgeScale: CGFloat = 1
+    @State private var badgeOpacity: Double = 1
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let title = MailFinderPresentation.title(candidate)
@@ -514,7 +545,7 @@ struct PhoneImportCandidateRow: View {
         let meta = MailFinderPresentation.metaLine(
             candidate, state: state, category: category?.name, now: now, locale: locale
         )
-        let price = MailFinderPresentation.price(candidate, locale: locale)
+        let price = PhoneImportMoney.price(candidate, locale: locale)
 
         PhoneImportRowShell(
             name: title.name,
@@ -543,6 +574,27 @@ struct PhoneImportCandidateRow: View {
                 .textCase(.uppercase)
                 .foregroundStyle(PhoneDS.Palette.positive)
                 .frame(minHeight: 30)
+                .scaleEffect(badgeScale, anchor: .trailing)
+                .opacity(badgeOpacity)
+            }
+        }
+        .background(PhoneDS.Palette.positive.opacity(flashOpacity))
+        .task(id: isCelebrating ? celebrationTick : 0) {
+            guard isCelebrating, celebrationTick > 0, action == .added, !reduceMotion else { return }
+            badgeScale = 0.55
+            badgeOpacity = 0
+            flashOpacity = 0
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.58)) {
+                badgeScale = 1
+                badgeOpacity = 1
+            }
+            withAnimation(.easeOut(duration: 0.22)) {
+                flashOpacity = 0.16
+            }
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 1.5)) {
+                flashOpacity = 0
             }
         }
     }

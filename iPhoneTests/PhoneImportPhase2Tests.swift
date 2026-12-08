@@ -249,6 +249,46 @@ struct PhoneImportPhase2Tests {
         #expect(formRate.value("USD", base: "EUR") == Decimal(string: "0.95"))
     }
 
+    @Test("PhoneImportMoney places currency symbols after amounts matching PhoneMoney")
+    func importMoneyFollowsPhoneFormatting() {
+        let usLocale = Locale(identifier: "en_US")
+        let candidate = SubscriptionCandidate(
+            id: "strong-1",
+            merchant: MerchantIdentity(name: "Strong", key: "strong", domain: "strong.app"),
+            status: .active,
+            confidence: .review,
+            price: Decimal(string: "33.99"),
+            currency: "EUR",
+            cycle: .yearly,
+            basis: "Estimated from screenshot.",
+            evidence: []
+        )
+        let formatted = PhoneImportMoney.price(candidate, locale: usLocale)
+        #expect(formatted.flagged)
+        #expect(formatted.amount == "33.99\u{00A0}€")
+        #expect(formatted.suffix == "/ yr")
+    }
+
+    @Test("PhoneImportRouter sequences row added celebration and Home handoff cleanly")
+    func addedFeedbackRouterLifecycle() {
+        let router = PhoneImportRouter()
+        let subID = UUID()
+        #expect(!router.triggerPendingAddedFeedback())
+        #expect(router.takeLastAddedSubscriptionID() == nil)
+
+        router.recordAdded(candidateID: "spotify-1", subscriptionID: subID)
+        #expect(router.addedBumpTick == 0)
+        #expect(router.triggerPendingAddedFeedback())
+        #expect(router.celebratingCandidateID == "spotify-1")
+        #expect(router.addedBumpTick == 1)
+        // Second trigger without a new add is a no-op.
+        #expect(!router.triggerPendingAddedFeedback())
+
+        // Home handoff consumes the subscription ID once.
+        #expect(router.takeLastAddedSubscriptionID() == subID)
+        #expect(router.takeLastAddedSubscriptionID() == nil)
+    }
+
     // MARK: - Helpers
 
     private func makeLibrary(store: DocumentStore) -> PhoneLibrary {

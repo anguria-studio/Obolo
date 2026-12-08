@@ -1,6 +1,7 @@
 import OboloCore
 import OboloImport
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// Top-level Import modal sheet coordinating Start, Email account setup, App Store screenshots,
@@ -75,6 +76,9 @@ struct PhoneImportSheet: View {
             item: Binding(get: { router.modal }, set: { router.modal = $0 }),
             onDismiss: {
                 mailImport.sheetChanged(to: router.activeFormSheetID)
+                if router.triggerPendingAddedFeedback() {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
             }
         ) { modal in
             switch modal.kind {
@@ -86,6 +90,8 @@ struct PhoneImportSheet: View {
                     prefill: prefill,
                     onSaved: { saved in
                         mailImport.sheetSaved(saved, sheetID: modal.id, model: model)
+                        let candidateID = mailImport.added.first(where: { $0.value == saved.id })?.key
+                        router.recordAdded(candidateID: candidateID, subscriptionID: saved.id)
                     }
                 )
             case .edit(let existing, let prefill):

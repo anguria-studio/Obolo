@@ -168,6 +168,8 @@ struct PhoneImportReadingView: View {
                         now: model.now(),
                         action: MailFinderPresentation.action(isAdded: addedID != nil),
                         unavailable: mailImport.unavailableReason(model) != nil,
+                        isCelebrating: model.importRouter.celebratingCandidateID == candidate.id,
+                        celebrationTick: model.importRouter.addedBumpTick,
                         onTap: {
                             if let stored {
                                 mailImport.openExisting(stored, model: model)

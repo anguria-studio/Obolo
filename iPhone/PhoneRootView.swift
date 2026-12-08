@@ -32,6 +32,8 @@ struct PhoneRootView: View {
     @State private var attentionPanel: AttentionRequest?
     @State private var sortPanel: MenuPanelRequest?
     @State private var showsAddMenu = false
+    /// Newly added subscription to briefly highlight on Home's ring once the sheet closes.
+    @State private var justAddedToHome: Subscription.ID?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.homeBuildLog) private var buildLog
 
@@ -50,7 +52,8 @@ struct PhoneRootView: View {
                     onAdd: presentAdd,
                     onHome: endOnboarding,
                     cloudLook: cloudLook.phase,
-                    onCloud: lookInCloud
+                    onCloud: lookInCloud,
+                    justAdded: $justAddedToHome
                 )
                 .lastTabAction(presentAdd, onLongPress: openAddMenu)
             } label: {
@@ -91,7 +94,9 @@ struct PhoneRootView: View {
         }) { shown in
             switch shown.page {
             case .add(let draft):
-                SubscriptionFormSheet(model: model, original: nil, draft: draft)
+                SubscriptionFormSheet(model: model, original: nil, draft: draft) { saved in
+                    if stage == .home { justAddedToHome = saved.id }
+                }
             case .fix(let original, let draft):
                 SubscriptionFormSheet(model: model, original: original, draft: draft, marksMissing: true)
             case .detail(let id):
@@ -289,6 +294,9 @@ struct PhoneRootView: View {
         if activeSheetIsImport {
             activeSheetIsImport = false
             model.importRouter.isPresented = false
+            if let addedID = model.importRouter.takeLastAddedSubscriptionID(), stage == .home {
+                justAddedToHome = addedID
+            }
         }
         let wasFirst = onboarding.first != nil
         onboarding.addClosed(subscriptions)

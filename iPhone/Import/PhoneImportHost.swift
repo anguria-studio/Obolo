@@ -29,6 +29,14 @@ final class PhoneImportRouter {
     var modal: Modal?
     /// Files handed to Obolo from the system share sheet / Files / Mail / Safari before or after launch.
     var pendingSharedURLs: [URL] = []
+    /// Candidate just saved from the nested Add sheet, played once the Add sheet dismisses.
+    var pendingAddedCandidateID: String?
+    /// Active candidate ID currently playing the Added flash + spring animation on Results/Reading.
+    var celebratingCandidateID: String?
+    /// Incremented whenever an Import add completes so the summary count bump retriggers cleanly.
+    var addedBumpTick = 0
+    /// Most recent subscription added during this Import visit, handed to Home when Import closes.
+    var lastAddedSubscriptionID: Subscription.ID?
 
     var activeFormSheetID: UUID? {
         guard let modal else { return nil }
@@ -58,6 +66,50 @@ final class PhoneImportRouter {
 
     func dismissModal() {
         modal = nil
+    }
+
+    func recordAdded(candidateID: String?, subscriptionID: Subscription.ID) {
+        pendingAddedCandidateID = candidateID
+        lastAddedSubscriptionID = subscriptionID
+    }
+
+    /// Triggers the row flash / badge spring / count bump once the nested Add sheet has dismissed.
+    func triggerPendingAddedFeedback() -> Bool {
+        guard let candidateID = pendingAddedCandidateID else { return false }
+        pendingAddedCandidateID = nil
+        celebratingCandidateID = candidateID
+        addedBumpTick += 1
+        return true
+    }
+
+    /// Consumes the most recently added subscription ID when Import closes back to Home.
+    func takeLastAddedSubscriptionID() -> Subscription.ID? {
+        defer { lastAddedSubscriptionID = nil }
+        return lastAddedSubscriptionID
+    }
+}
+
+/// Phone-consistent currency formatting for Import rows ("11,99 €", never "€11,99"),
+/// matching `PhoneMoney` across the rest of `OboloiPhone`.
+enum PhoneImportMoney {
+    static func price(_ candidate: SubscriptionCandidate, locale: Locale = .current) -> MailFinderPresentation.PriceText {
+        var base = MailFinderPresentation.price(candidate, locale: locale)
+        guard let amount = candidate.price, let currency = candidate.currency else { return base }
+        base.amount = PhoneMoney.amount(amount, currency: currency, locale: locale)
+        return base
+    }
+
+    static func dismissedPrice(_ item: DismissedMerchant, locale: Locale = .current) -> MailFinderPresentation.PriceText {
+        var base = MailFinderPresentation.dismissedPrice(item, locale: locale)
+        let charges = item.evidence.filter { $0.kind == .charge && $0.amount != nil && $0.currency != nil }
+        guard let currency = charges.max(by: { $0.date < $1.date })?.currency else { return base }
+        let amounts = charges.filter { $0.currency == currency }.compactMap(\.amount)
+        guard let low = amounts.min(), let high = amounts.max() else { return base }
+        let lowText = PhoneMoney.amount(low, currency: currency, locale: locale)
+        base.amount = low == high
+            ? lowText
+            : MailFinderPresentation.range(lowText, PhoneMoney.amount(high, currency: currency, locale: locale))
+        return base
     }
 }
 
