@@ -743,6 +743,7 @@ extension MailScan {
     // MARK: Reporting
 
     static func skipReason(_ error: Error) -> String {
+        #if compiler(>=6.4)
         if #available(macOS 27.0, iOS 27.0, *), let failure = error as? LanguageModelError {
             switch failure {
             case .guardrailViolation, .refusal: return "Declined by the model"
@@ -753,6 +754,7 @@ extension MailScan {
             default: break
             }
         }
+        #endif
         switch error {
         case LanguageModelSession.GenerationError.exceededContextWindowSize: return "Too long for the model"
         case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: return "Language unsupported by the model"
