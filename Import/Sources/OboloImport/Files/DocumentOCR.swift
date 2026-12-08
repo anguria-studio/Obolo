@@ -186,11 +186,14 @@ enum DocumentOCR {
         pageSize: CGSize? = nil
     ) -> PageResult {
         let logicalSize = pageSize ?? CGSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
-        func makeRequest(cpuOnly: Bool) -> VNRecognizeTextRequest {
+        func makeRequest(
+            cpuOnly: Bool,
+            level: VNRequestTextRecognitionLevel = .accurate
+        ) -> VNRecognizeTextRequest {
             let req = VNRecognizeTextRequest()
-            req.recognitionLevel = .accurate
-            req.usesLanguageCorrection = true
-            req.automaticallyDetectsLanguage = true
+            req.recognitionLevel = level
+            req.usesLanguageCorrection = level == .accurate
+            req.automaticallyDetectsLanguage = level == .accurate
             req.minimumTextHeight = 0.008
             if cpuOnly, let stages = try? req.supportedComputeStageDevices {
                 for (stage, devices) in stages {
@@ -206,23 +209,20 @@ enum DocumentOCR {
         }
 
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
-        var request = makeRequest(cpuOnly: false)
-        var succeeded = false
-        do {
-            try handler.perform([request])
-            succeeded = request.results != nil
-        } catch {
-            succeeded = false
-        }
-        if !succeeded {
-            // Retry on CPU if ANE/GPU compilation or execution fails (e.g. headless CI VMs
-            // without an Apple Neural Engine or a transient E5RT compiler failure).
-            let cpuRequest = makeRequest(cpuOnly: true)
-            do {
-                try handler.perform([cpuRequest])
-                request = cpuRequest
-            } catch {
-                return PageResult(page: pageNumber, text: "", rows: [])
+        // Try default (.accurate on ANE/GPU), then CPU-only .accurate, then CPU-only .fast
+        // (covers headless CI VMs like Xcode Cloud that lack Metal GPU / Apple Neural Engine).
+        let attempts: [(cpuOnly: Bool, level: VNRequestTextRecognitionLevel)] = [
+            (false, .accurate),
+            (true, .accurate),
+            (true, .fast),
+        ]
+        var request = makeRequest(cpuOnly: false, level: .accurate)
+        for attempt in attempts {
+            let candidate = makeRequest(cpuOnly: attempt.cpuOnly, level: attempt.level)
+            if (try? handler.perform([candidate])) != nil,
+               let results = candidate.results, !results.isEmpty {
+                request = candidate
+                break
             }
         }
 
