@@ -4,29 +4,93 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
-    strategy:
-      matrix:
-        # The hosted Sequoia ARM runner intermittently crashes while compiling AppIcon.icon.
-        os: [macos-15-intel, macos-26]
-    runs-on: ${{ matrix.os }}
+  changes:
+    name: Detect changed targets
+    runs-on: ubuntu-latest
+    outputs:
+      verify_intel: ${{ steps.filter.outputs.verify_intel }}
+    steps:
+      - name: Classify changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "verify_intel=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          files=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')
+          verify_intel=false
+
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              .github/workflows/ci.yml|Core/*|Shared/*|Configuration/*|licenses/*|App/*|AppTests/*|Obolo.entitlements|project.yml)
+                verify_intel=true ;;
+              iPhone/*|iPhoneTests/*|iPhoneUITests/*|PhoneValidation/*|PhoneValidationTests/*|project-iphone.yml|project-phone-validation.yml)
+                ;;
+              Import/*|Tools/*|MailPreview/*|MacImport/*|MailPreviewTests/*|project-mail-preview.yml|project-direct.yml|project-store.yml|scripts/*)
+                ;;
+              docs/*|design/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
+                ;;
+              *)
+                # Unknown top-level path: run verification rather than risk skipping a needed check.
+                verify_intel=true ;;
+            esac
+          done <<< "$files"
+
+          echo "verify_intel=$verify_intel" >> "$GITHUB_OUTPUT"
+          echo "Changed targets -> verify_intel=$verify_intel"
+
+  # Fast PR check on Intel (no macos-26 arm64 queue). Skipped on iPhone/Import/docs-only PRs.
+  verify-intel:
+    name: verify (macos-15-intel)
+    needs: changes
+    if: needs.changes.outputs.verify_intel == 'true'
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v6
 
       - name: Select Xcode 26.3 on macOS 15
-        if: matrix.os == 'macos-15-intel'
         run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
 
       - name: Test Core
         run: swift test --package-path Core
 
+      - name: Generate the Mac project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Test the Mac app
+        run: xcodebuild -project Obolo.xcodeproj -scheme Obolo -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+
+  # Heavy macos-26 arm64 checks run on main pushes and manual dispatches, not on every PR push.
+  verify-arm64:
+    name: verify (macos-26)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Test Core
+        run: swift test --package-path Core
+
       - name: Test the backup comparison command
-        if: matrix.os == 'macos-26'
         run: swift test --package-path Tools/CompareBackups
 
       - name: Generate the Mac project
@@ -38,7 +102,6 @@ jobs:
         run: xcodebuild -project Obolo.xcodeproj -scheme Obolo -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
       - name: Test the Mac Mail Preview app
-        if: matrix.os == 'macos-26'
         run: |
           xcodegen generate --spec project-mail-preview.yml
           xcodebuild -project OboloMailPreview.xcodeproj -scheme "Obolo Mail Preview" -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
@@ -46,6 +109,7 @@ jobs:
   # The iPhone steps, beside the Mac ones rather than after them.
   iphone:
     name: iPhone
+    if: github.event_name != 'pull_request'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
@@ -105,6 +169,7 @@ jobs:
 
   distribution:
     name: Archive ${{ matrix.scheme }}
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
