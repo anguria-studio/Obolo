@@ -269,14 +269,16 @@ struct PhoneImportPhase2Tests {
         #expect(formatted.suffix == "/ yr")
     }
 
-    @Test("PhoneImportRouter sequences row added celebration and Home handoff cleanly")
+    @Test("PhoneImportRouter sequences row added celebration and multi-item Home handoff cleanly")
     func addedFeedbackRouterLifecycle() {
         let router = PhoneImportRouter()
-        let subID = UUID()
+        let firstID = UUID()
+        let secondID = UUID()
+        let thirdID = UUID()
         #expect(!router.triggerPendingAddedFeedback())
-        #expect(router.takeLastAddedSubscriptionID() == nil)
+        #expect(router.takeAddedSubscriptionIDs().isEmpty)
 
-        router.recordAdded(candidateID: "spotify-1", subscriptionID: subID)
+        router.recordAdded(candidateID: "spotify-1", subscriptionID: firstID)
         #expect(router.addedBumpTick == 0)
         #expect(router.triggerPendingAddedFeedback())
         #expect(router.celebratingCandidateID == "spotify-1")
@@ -284,9 +286,17 @@ struct PhoneImportPhase2Tests {
         // Second trigger without a new add is a no-op.
         #expect(!router.triggerPendingAddedFeedback())
 
-        // Home handoff consumes the subscription ID once.
-        #expect(router.takeLastAddedSubscriptionID() == subID)
-        #expect(router.takeLastAddedSubscriptionID() == nil)
+        // Adding more items in the same Import visit accumulates all unique IDs in order.
+        router.recordAdded(candidateID: "dropbox-1", subscriptionID: secondID)
+        router.recordAdded(candidateID: "dropbox-1", subscriptionID: secondID)
+        router.recordAdded(candidateID: "economist-1", subscriptionID: thirdID)
+        #expect(router.triggerPendingAddedFeedback())
+        #expect(router.celebratingCandidateID == "economist-1")
+        #expect(router.addedBumpTick == 2)
+
+        // Home handoff consumes every added subscription ID once.
+        #expect(router.takeAddedSubscriptionIDs() == [firstID, secondID, thirdID])
+        #expect(router.takeAddedSubscriptionIDs().isEmpty)
     }
 
     // MARK: - Helpers
@@ -305,6 +315,15 @@ struct PhoneImportPhase2Tests {
 
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    }
+
+    @Test func summaryCardUsesCompactSourceTitleAndDuration() {
+        #expect(PhoneImportSummary.title(hasMail: true, filesRead: 2) == "Email and files")
+        #expect(PhoneImportSummary.title(hasMail: true, filesRead: 0) == "Email")
+        #expect(PhoneImportSummary.title(hasMail: false, filesRead: 3) == "Files")
+        #expect(PhoneImportSummary.title(hasMail: false, filesRead: 0) == "Import")
+        #expect(PhoneImportSummary.durationText(elapsed: 0.4) == nil)
+        #expect(PhoneImportSummary.durationText(elapsed: 540) == "9 min")
     }
 
     private func makeSolidPNG() throws -> Data {

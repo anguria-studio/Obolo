@@ -35,8 +35,8 @@ final class PhoneImportRouter {
     var celebratingCandidateID: String?
     /// Incremented whenever an Import add completes so the summary count bump retriggers cleanly.
     var addedBumpTick = 0
-    /// Most recent subscription added during this Import visit, handed to Home when Import closes.
-    var lastAddedSubscriptionID: Subscription.ID?
+    /// Subscriptions added during this Import visit, handed to Home when Import closes.
+    var addedSubscriptionIDs: [Subscription.ID] = []
 
     var activeFormSheetID: UUID? {
         guard let modal else { return nil }
@@ -70,7 +70,9 @@ final class PhoneImportRouter {
 
     func recordAdded(candidateID: String?, subscriptionID: Subscription.ID) {
         pendingAddedCandidateID = candidateID
-        lastAddedSubscriptionID = subscriptionID
+        if !addedSubscriptionIDs.contains(subscriptionID) {
+            addedSubscriptionIDs.append(subscriptionID)
+        }
     }
 
     /// Triggers the row flash / badge spring / count bump once the nested Add sheet has dismissed.
@@ -82,10 +84,10 @@ final class PhoneImportRouter {
         return true
     }
 
-    /// Consumes the most recently added subscription ID when Import closes back to Home.
-    func takeLastAddedSubscriptionID() -> Subscription.ID? {
-        defer { lastAddedSubscriptionID = nil }
-        return lastAddedSubscriptionID
+    /// Consumes all subscriptions added during this Import visit when Import closes back to Home.
+    func takeAddedSubscriptionIDs() -> [Subscription.ID] {
+        defer { addedSubscriptionIDs.removeAll() }
+        return addedSubscriptionIDs
     }
 }
 
@@ -110,6 +112,24 @@ enum PhoneImportMoney {
             ? lowText
             : MailFinderPresentation.range(lowText, PhoneMoney.amount(high, currency: currency, locale: locale))
         return base
+    }
+}
+
+/// Compact two-line copy for the iPhone Results summary card (Screens 71 & 76), keeping
+/// title and caption single-line beside the "New scan" pill.
+enum PhoneImportSummary {
+    static func title(hasMail: Bool, filesRead: Int) -> String {
+        switch (hasMail, filesRead > 0) {
+        case (true, true): "Email and files"
+        case (true, false): "Email"
+        case (false, true): "Files"
+        case (false, false): "Import"
+        }
+    }
+
+    static func durationText(elapsed: TimeInterval) -> String? {
+        guard elapsed >= 1 else { return nil }
+        return MailFinderPresentation.duration(elapsed)
     }
 }
 

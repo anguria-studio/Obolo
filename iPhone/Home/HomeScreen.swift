@@ -25,13 +25,13 @@ struct HomeScreen: View {
     let onHome: () -> Void
     var cloudLook: CloudLook.Phase = .idle
     var onCloud: () -> Void = {}
-    /// A newly added subscription to briefly celebrate on the Subs ring once Home is visible.
-    @Binding var justAdded: Subscription.ID?
+    /// Newly added subscriptions to briefly celebrate on the Subs ring once Home is visible.
+    @Binding var justAdded: [Subscription.ID]
 
     @State private var chart: HomeChart = .subs
     @State private var selection = HomeSelection()
-    /// Subscription currently highlighted by the post-add ring celebration.
-    @State private var celebratingID: Subscription.ID?
+    /// Subscriptions currently highlighted by the post-add ring celebration.
+    @State private var celebratingIDs: [Subscription.ID] = []
     /// The pill and card keep their month between charts; `nil` follows today.
     @State private var pickedMonth: SharedMonth?
     @State private var memo = HomeMemo()
@@ -168,12 +168,12 @@ struct HomeScreen: View {
         .onChange(of: justAdded) { _, _ in
             if isSeen { startJustAddedIfPending(in: figures) }
         }
-        .task(id: celebratingID) {
-            guard celebratingID != nil else { return }
+        .task(id: celebratingIDs) {
+            guard !celebratingIDs.isEmpty else { return }
             try? await Task.sleep(for: .milliseconds(2100))
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.35)) {
-                celebratingID = nil
+                celebratingIDs = []
             }
         }
         #if DEBUG
@@ -258,16 +258,18 @@ struct HomeScreen: View {
     // MARK: Shared month
 
     private func startJustAddedIfPending(in figures: HomeFigures) {
-        guard let id = justAdded else { return }
-        justAdded = nil
-        guard !reduceMotion, stage == .home, chart == .subs, selection.pick == .none,
-              figures.railItems.contains(where: { $0.id == id })
+        guard !justAdded.isEmpty else { return }
+        let pending = justAdded
+        justAdded = []
+        let present = Set(figures.railItems.map(\.id))
+        let matching = pending.filter { present.contains($0) }
+        guard !reduceMotion, stage == .home, chart == .subs, selection.pick == .none, !matching.isEmpty
         else { return }
-        celebratingID = id
+        celebratingIDs = matching
     }
 
     private func openMonths(under pill: CGRect) {
-        if celebratingID != nil { celebratingID = nil }
+        if !celebratingIDs.isEmpty { celebratingIDs = [] }
         guard model.isLoaded else { return }
         settle()
         let picker = MonthPickerModel(ledger: model.ledger, picked: pickedDate)
@@ -331,7 +333,7 @@ struct HomeScreen: View {
                         figures: figures,
                         ring: memo.ring(figures),
                         context: context,
-                        justAdded: celebratingID,
+                        justAdded: celebratingIDs,
                         onSettings: onSettings
                     )
                 }
@@ -359,7 +361,7 @@ struct HomeScreen: View {
     }
 
     private func handle(_ event: HomeChartEvent) {
-        if celebratingID != nil { celebratingID = nil }
+        if !celebratingIDs.isEmpty { celebratingIDs = [] }
         switch event {
         case .settle:
             settle()
@@ -392,6 +394,7 @@ struct HomeScreen: View {
 
     /// Dismiss the chart pick. On Months, the pill and card also return to today.
     private func dismissSelection() {
+        if !celebratingIDs.isEmpty { celebratingIDs = [] }
         settle()
         selection = HomeSelection()
         if chart == .months {
@@ -401,6 +404,7 @@ struct HomeScreen: View {
     }
 
     private func show(_ next: HomeChart) {
+        if !celebratingIDs.isEmpty { celebratingIDs = [] }
         selection = HomeSelection()
         pageID += 1
         chart = next

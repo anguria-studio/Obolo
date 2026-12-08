@@ -188,72 +188,28 @@ struct PhoneImportResultsView: View {
         .padding(.bottom, 10)
     }
 
-    // MARK: - Summary Card (Screen 71)
+    // MARK: - Summary Card (Screens 71 & 76)
 
     private func summaryCard(found: Int, toCheck: Int, added: Int) -> some View {
         let progress = mailImport.progress(at: model.now())
-        let source = MailFinderPresentation.sourceTitle(
-            addresses: finder.scanAccounts.map(\.account.name),
-            files: finder.filesRead,
-            mail: finder.hasMail,
-            skippedAccounts: finder.skippedAccounts.count,
-            storedEnd: mailImport.storedEnd,
-            now: model.now(),
-            locale: locale
-        )
-
-        var afterAddedParts: [String] = []
-        if finder.hasMail, finder.checked > 0 {
-            afterAddedParts.append(MailFinderPresentation.emails(finder.checked))
-        } else if finder.filesRead > 0 {
-            afterAddedParts.append(MailFinderPresentation.files(finder.filesRead))
-        }
-        if progress.elapsed >= 1 {
-            afterAddedParts.append(MailFinderPresentation.duration(progress.elapsed))
-        }
-        let afterAdded = afterAddedParts.joined(separator: " · ")
+        let title = PhoneImportSummary.title(hasMail: finder.hasMail, filesRead: finder.filesRead)
+        let duration = PhoneImportSummary.durationText(elapsed: progress.elapsed)
 
         return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 0) {
-                    Text(verbatim: source.name)
-                        .foregroundStyle(PhoneDS.Palette.ink)
-                    if !source.detail.isEmpty {
-                        Text(verbatim: " \(source.detail)")
-                            .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    }
-                }
-                .font(PhoneDS.font(.sansMedium, 15))
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title)
+                    .font(PhoneDS.font(.sansMedium, 15))
+                    .foregroundStyle(PhoneDS.Palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                HStack(spacing: 0) {
-                    if toCheck > 0 {
-                        Text(verbatim: "\(toCheck) to check")
-                            .foregroundStyle(PhoneDS.Palette.warning)
-                        if added > 0 || !afterAdded.isEmpty {
-                            Text(verbatim: " · ")
-                                .foregroundStyle(PhoneDS.Palette.inkMuted)
-                        }
-                    }
-                    if added > 0 {
-                        Text(verbatim: "\(added) added")
-                            .foregroundStyle(addedCountHighlighted ? PhoneDS.Palette.positive : PhoneDS.Palette.inkMuted)
-                            .offset(y: addedCountOffset)
-                        if !afterAdded.isEmpty {
-                            Text(verbatim: " · ")
-                                .foregroundStyle(PhoneDS.Palette.inkMuted)
-                        }
-                    }
-                    if !afterAdded.isEmpty {
-                        Text(verbatim: afterAdded)
-                            .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    } else if toCheck == 0 && added == 0 {
-                        Text(verbatim: MailFinderPresentation.status(progress, found: found, toCheck: toCheck, added: added))
-                            .foregroundStyle(PhoneDS.Palette.inkMuted)
-                    }
-                }
-                .font(PhoneDS.font(.mono, 11.5))
-                .lineLimit(2)
+                summaryCaption(
+                    progress: progress,
+                    found: found,
+                    toCheck: toCheck,
+                    added: added,
+                    duration: duration
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -261,11 +217,65 @@ struct PhoneImportResultsView: View {
                 mailImport.showStart()
             }
             .buttonStyle(FormPillStyle(height: 30))
+            .fixedSize()
             .accessibilityIdentifier("import-new-scan")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .phoneCard()
+    }
+
+    private func summaryCaption(
+        progress: MailFinderPresentation.Progress,
+        found: Int,
+        toCheck: Int,
+        added: Int,
+        duration: String?
+    ) -> some View {
+        HStack(spacing: 0) {
+            if toCheck > 0 {
+                Text(verbatim: "\(toCheck) to check")
+                    .foregroundStyle(PhoneDS.Palette.warning)
+                    .layoutPriority(2)
+                if added > 0 || duration != nil {
+                    Text(verbatim: " · ")
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .layoutPriority(2)
+                }
+            }
+            if added > 0 {
+                Text(verbatim: "\(added) added")
+                    .foregroundStyle(addedCountHighlighted ? PhoneDS.Palette.positive : PhoneDS.Palette.inkMuted)
+                    .offset(y: addedCountOffset)
+                    .layoutPriority(1)
+                if duration != nil {
+                    Text(verbatim: " · ")
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .layoutPriority(1)
+                }
+            }
+            if toCheck == 0 && added == 0 {
+                if found > 0 {
+                    Text(verbatim: "\(found) found")
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .layoutPriority(1)
+                    if let duration {
+                        Text(verbatim: " · \(duration)")
+                            .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    }
+                } else {
+                    Text(verbatim: MailFinderPresentation.status(progress, found: found, toCheck: toCheck, added: added))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                }
+            } else if let duration {
+                Text(verbatim: duration)
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+            }
+        }
+        .font(PhoneDS.font(.mono, 12))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
