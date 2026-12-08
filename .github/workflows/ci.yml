@@ -7,9 +7,71 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Detect changed targets
+    runs-on: ubuntu-latest
+    outputs:
+      verify: ${{ steps.filter.outputs.verify }}
+      iphone: ${{ steps.filter.outputs.iphone }}
+      distribution: ${{ steps.filter.outputs.distribution }}
+    steps:
+      - name: Classify changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "verify=true" >> "$GITHUB_OUTPUT"
+            echo "iphone=true" >> "$GITHUB_OUTPUT"
+            echo "distribution=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          files=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')
+          verify=false
+          iphone=false
+          distribution=false
+
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              .github/workflows/ci.yml|Core/*|Shared/*|Configuration/*|licenses/*)
+                verify=true; iphone=true; distribution=true ;;
+              App/*|AppTests/*|Obolo.entitlements|project.yml)
+                verify=true; distribution=true ;;
+              project-direct.yml|project-store.yml|scripts/*)
+                distribution=true ;;
+              Tools/*|MailPreview/*|MacImport/*|MailPreviewTests/*|project-mail-preview.yml)
+                verify=true ;;
+              Import/*)
+                verify=true; iphone=true ;;
+              iPhone/*|iPhoneTests/*|iPhoneUITests/*|PhoneValidation/*|PhoneValidationTests/*|project-iphone.yml|project-phone-validation.yml)
+                iphone=true ;;
+              docs/*|design/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
+                ;;
+              *)
+                # Unknown top-level path: run all jobs rather than risk skipping a needed check.
+                verify=true; iphone=true; distribution=true ;;
+            esac
+          done <<< "$files"
+
+          echo "verify=$verify" >> "$GITHUB_OUTPUT"
+          echo "iphone=$iphone" >> "$GITHUB_OUTPUT"
+          echo "distribution=$distribution" >> "$GITHUB_OUTPUT"
+          echo "Changed targets -> verify=$verify iphone=$iphone distribution=$distribution"
+
   verify:
+    needs: changes
+    if: needs.changes.outputs.verify == 'true'
     strategy:
       matrix:
         # The hosted Sequoia ARM runner intermittently crashes while compiling AppIcon.icon.
@@ -46,6 +108,8 @@ jobs:
   # The iPhone steps, beside the Mac ones rather than after them.
   iphone:
     name: iPhone
+    needs: changes
+    if: needs.changes.outputs.iphone == 'true'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
@@ -105,6 +169,8 @@ jobs:
 
   distribution:
     name: Archive ${{ matrix.scheme }}
+    needs: changes
+    if: needs.changes.outputs.distribution == 'true'
     strategy:
       fail-fast: false
       matrix:
