@@ -79,7 +79,8 @@ struct PhoneImportEngineTests {
         #expect(DocumentOCR.looksLikeImage(data))
         let page = try #require(DocumentOCR.recognizeImage(data))
         #expect(page.text.localizedCaseInsensitiveContains("Spotify"))
-        #expect(page.text.contains("11.99"))
+        // Vision's `.fast` CPU fallback on headless VMs can insert a space before the decimal point ("11 .99").
+        #expect(page.text.replacingOccurrences(of: " ", with: "").contains("11.99"))
     }
 
     @Test func importDropClassifiesBackupVsStatementAndImageTypes() {
