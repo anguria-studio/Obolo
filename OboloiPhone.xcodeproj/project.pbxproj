@@ -35,6 +35,7 @@
 		2CE7EB8AB38FADAD840DC4AA /* LogoRaster.swift in Sources */ = {isa = PBXBuildFile; fileRef = 228C8EC689D5EE2F92E80C56 /* LogoRaster.swift */; };
 		2EB2CA7F40E485C28F68046F /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3D3C710CE242AC8C59A028B /* Onboarding.swift */; };
 		2EC59DE515D6BBE116C8CC30 /* PhoneMoney.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BEA1B01A20ECB24CD7129D4 /* PhoneMoney.swift */; };
+		2F3D4E50CD6537BA669C0294 /* OboloImport in Frameworks */ = {isa = PBXBuildFile; productRef = F4076149DB1CF764C78711F2 /* OboloImport */; };
 		3149DB3816451C1560A806C9 /* HomePick.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A0E50921CDF50E21170EF76 /* HomePick.swift */; };
 		31827E677DF8DF464AC610A0 /* MonthPickerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D6A4F23C33B650F0D6FE9CB /* MonthPickerModel.swift */; };
 		338773006859857FF6DC7D7A /* PhoneSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3E53B2581E72CEA4A3458E1 /* PhoneSyncTests.swift */; };
@@ -81,6 +82,7 @@
 		634219F1DD7CFBCB7B5A43FD /* PhoneLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 226340216A4533EA1F183245 /* PhoneLibrary.swift */; };
 		63C386FDD794CDA656108D5F /* RemindersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 685D6AA8A1FF1B1561BAC10F /* RemindersTests.swift */; };
 		64CA0888FA7A08295896A3E6 /* SubscriptionReminderSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 024A9E779B0A24DD3E458A00 /* SubscriptionReminderSwitch.swift */; };
+		66B96FAA593FA009CCE15694 /* PhoneImportEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0B38B093819A3386261B6A /* PhoneImportEngineTests.swift */; };
 		68C6E87E2E2862F6E379E3F7 /* ReminderRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 542559E22A5A413531224523 /* ReminderRoute.swift */; };
 		68DA55DCC37CC6B23164EE74 /* RateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D7C152F8732F0265072D956 /* RateService.swift */; };
 		68E2892E9F751D13C660A2B2 /* AllModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C76C86E9DA2014680732027 /* AllModel.swift */; };
@@ -124,11 +126,13 @@
 		9CEA019D27925DAA07B3948B /* RatesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A434860F3D335FF03CD52414 /* RatesPage.swift */; };
 		9E723922033407C2A4208F15 /* SubscriptionFormSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0024B7167242441706E0E197 /* SubscriptionFormSheet.swift */; };
 		9F10C0AFFE21576BBB394504 /* HomeCategoryChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = E510085A3452123CF97B877D /* HomeCategoryChart.swift */; };
+		A05C1AE8147369662BC3DC58 /* SwiftNIO-IMAP.txt in Resources */ = {isa = PBXBuildFile; fileRef = 6CB37C3FBB845F766D11B0D2 /* SwiftNIO-IMAP.txt */; };
 		A11428EA8C692F0E4922D49F /* GeistMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E07CC3F8F9FAA7532BDC45F4 /* GeistMono-Medium.ttf */; };
 		A15D0AE9813C4C617CE5E18D /* PhoneLogoFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27F4E4AB7CAACC4C77DD9422 /* PhoneLogoFiles.swift */; };
 		A1A7C6B19B059B91E1BD3FE2 /* MonthPickerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D6A4F23C33B650F0D6FE9CB /* MonthPickerModel.swift */; };
 		A4964249DA1215B18DBDDB13 /* PhoneLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23FC4EAB58338E22D00EDE2F /* PhoneLibraryTests.swift */; };
 		A49A2F671BEA0E75FBE73684 /* ReminderRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 542559E22A5A413531224523 /* ReminderRoute.swift */; };
+		A4A19036D49EC64EBF35D1AC /* OboloImport in Frameworks */ = {isa = PBXBuildFile; productRef = 4C183A68AC32CCB8AAE26EFC /* OboloImport */; };
 		A505C73F447C069D0E1A2B1F /* PanelDismissalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2E93FEAB4A3482A5CC5077 /* PanelDismissalTests.swift */; };
 		A6489C09E6B5326DF2FAEF05 /* AppPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0D28A8FC3BA42A7FA2D1DCA /* AppPaths.swift */; };
 		A7490B7EF8DAF0CFA474644D /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA848177C96A19875F76C404 /* SettingsTests.swift */; };
@@ -280,6 +284,7 @@
 		687D755ECF3296C598701A49 /* FormRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormRules.swift; sourceTree = "<group>"; };
 		6A0E50921CDF50E21170EF76 /* HomePick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomePick.swift; sourceTree = "<group>"; };
 		6B96C73EFF16298CC31D471B /* PhoneThemeHolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneThemeHolder.swift; sourceTree = "<group>"; };
+		6CB37C3FBB845F766D11B0D2 /* SwiftNIO-IMAP.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "SwiftNIO-IMAP.txt"; sourceTree = "<group>"; };
 		6D73B56D0DF6744601E5A6E6 /* CalendarSwipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarSwipe.swift; sourceTree = "<group>"; };
 		6DEEAB217F9737BB142851FD /* HomeSubsChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeSubsChart.swift; sourceTree = "<group>"; };
 		7164EB293DBE76DD3BFB45BF /* WriteTurnsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WriteTurnsTests.swift; sourceTree = "<group>"; };
@@ -293,6 +298,7 @@
 		7C15ED5DD33655B2EA8A79DE /* AttentionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttentionUITests.swift; sourceTree = "<group>"; };
 		7C2B9B2646E574CEF32BED7F /* HomeMemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeMemo.swift; sourceTree = "<group>"; };
 		7C97D74DEFD69CB373C23D5C /* FormUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormUITests.swift; sourceTree = "<group>"; };
+		7F0B38B093819A3386261B6A /* PhoneImportEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneImportEngineTests.swift; sourceTree = "<group>"; };
 		7F745F9FA6B3A7F8AFFBCFD9 /* HomeMonthsChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeMonthsChart.swift; sourceTree = "<group>"; };
 		801711480D4F630FBCDB7A8E /* ReminderWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderWords.swift; sourceTree = "<group>"; };
 		8120CC3534E8C015541E67DA /* SettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSheet.swift; sourceTree = "<group>"; };
@@ -336,6 +342,7 @@
 		CF36C3414D46B721861FF1DD /* Geist-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Geist-Regular.ttf"; sourceTree = "<group>"; };
 		D0D28A8FC3BA42A7FA2D1DCA /* AppPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPaths.swift; sourceTree = "<group>"; };
 		D4DAED50335DFDDFC1D548BE /* FormDays.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormDays.swift; sourceTree = "<group>"; };
+		D5B318BA3FFA3F090F420BCC /* Import */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Import; path = Import; sourceTree = SOURCE_ROOT; };
 		D78447B53D5ABDA49BED21BA /* FirstSyncChoiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstSyncChoiceTests.swift; sourceTree = "<group>"; };
 		D808E3888E3DF8572BA3B104 /* PanelDismissal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelDismissal.swift; sourceTree = "<group>"; };
 		DC3A34D6D2AD8B249D036EF2 /* PhoneRatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneRatesTests.swift; sourceTree = "<group>"; };
@@ -374,6 +381,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				9C85E2A122FA271ECCDE7004 /* OboloCore in Frameworks */,
+				2F3D4E50CD6537BA669C0294 /* OboloImport in Frameworks */,
 				03323A4F76BD4F1A4169A0BA /* CloudKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -383,6 +391,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D598DFF5F063B4E010B8515A /* OboloCore in Frameworks */,
+				A4A19036D49EC64EBF35D1AC /* OboloImport in Frameworks */,
 				5D0954C98E54B0D369DAC611 /* CloudKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -484,6 +493,7 @@
 			isa = PBXGroup;
 			children = (
 				F8A018ED5EF4EF647853EF2C /* Core */,
+				D5B318BA3FFA3F090F420BCC /* Import */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -517,6 +527,7 @@
 				BF38AC19D69EF615423B471E /* iPhone */,
 				EBD7A02DC53B5C6AF94E5D40 /* iPhoneTests */,
 				2DF681FE5533111B9D1BDDD2 /* iPhoneUITests */,
+				DFD6FF7975849965C405DAA8 /* licenses */,
 				363AF207E444C01EAE1F9734 /* Packages */,
 				5C1FC90B3DFD9DA4D55D37DF /* Shared */,
 				9A9A45E6DD201F8390D152B3 /* Frameworks */,
@@ -652,6 +663,14 @@
 			path = Detail;
 			sourceTree = "<group>";
 		};
+		DFD6FF7975849965C405DAA8 /* licenses */ = {
+			isa = PBXGroup;
+			children = (
+				6CB37C3FBB845F766D11B0D2 /* SwiftNIO-IMAP.txt */,
+			);
+			path = licenses;
+			sourceTree = "<group>";
+		};
 		E9D20AB93231B38D1C8D649F /* Reminders */ = {
 			isa = PBXGroup;
 			children = (
@@ -682,6 +701,7 @@
 				DCDD5C98C353FFDB9EA3C8A8 /* OnboardingTests.swift */,
 				EC2E93FEAB4A3482A5CC5077 /* PanelDismissalTests.swift */,
 				10B1DCFE36ED331356ACEB37 /* PhoneClockTests.swift */,
+				7F0B38B093819A3386261B6A /* PhoneImportEngineTests.swift */,
 				23FC4EAB58338E22D00EDE2F /* PhoneLibraryTests.swift */,
 				41379CF0E3C7FAB0638F466D /* PhoneLogoTests.swift */,
 				180F588000D45E802500ED6A /* PhoneMoneyTests.swift */,
@@ -723,6 +743,7 @@
 			name = OboloiPhone;
 			packageProductDependencies = (
 				A11CEB313FB34170832497BB /* OboloCore */,
+				F4076149DB1CF764C78711F2 /* OboloImport */,
 			);
 			productName = OboloiPhone;
 			productReference = 0BB1EA6868E45B2A7E461DCF /* OboloiPhone.app */;
@@ -761,6 +782,7 @@
 			name = OboloiPhoneTests;
 			packageProductDependencies = (
 				1FBDAEA6C44A1E9B1511C66B /* OboloCore */,
+				4C183A68AC32CCB8AAE26EFC /* OboloImport */,
 			);
 			productName = OboloiPhoneTests;
 			productReference = 40D0F9A43CC8D28B9A9777DB /* OboloiPhoneTests.xctest */;
@@ -801,6 +823,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				E5C27519E1A283093C5D9E6D /* XCLocalSwiftPackageReference "Core" */,
+				FDB84DDFA6837E9470EC95EC /* XCLocalSwiftPackageReference "Import" */,
 			);
 			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
@@ -826,6 +849,7 @@
 				A11428EA8C692F0E4922D49F /* GeistMono-Medium.ttf in Resources */,
 				F711DBFEBAF1D4173BBB0E8E /* GeistMono-Regular.ttf in Resources */,
 				E4BD63B61C7A68DDFD2CE209 /* PrivacyInfo.xcprivacy in Resources */,
+				A05C1AE8147369662BC3DC58 /* SwiftNIO-IMAP.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -996,6 +1020,7 @@
 				A505C73F447C069D0E1A2B1F /* PanelDismissalTests.swift in Sources */,
 				6BEA0BAF2BEC3352B016C1B0 /* PhoneClock.swift in Sources */,
 				584320BE5E0CE8C866C8AD22 /* PhoneClockTests.swift in Sources */,
+				66B96FAA593FA009CCE15694 /* PhoneImportEngineTests.swift in Sources */,
 				634219F1DD7CFBCB7B5A43FD /* PhoneLibrary.swift in Sources */,
 				A4964249DA1215B18DBDDB13 /* PhoneLibraryTests.swift in Sources */,
 				EBBFEF6A4960F8FF1D1D3F8D /* PhoneLogoFiles.swift in Sources */,
@@ -1122,7 +1147,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -1229,7 +1254,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1350,6 +1375,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Core;
 		};
+		FDB84DDFA6837E9470EC95EC /* XCLocalSwiftPackageReference "Import" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Import;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1357,9 +1386,17 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = OboloCore;
 		};
+		4C183A68AC32CCB8AAE26EFC /* OboloImport */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OboloImport;
+		};
 		A11CEB313FB34170832497BB /* OboloCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = OboloCore;
+		};
+		F4076149DB1CF764C78711F2 /* OboloImport */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OboloImport;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
