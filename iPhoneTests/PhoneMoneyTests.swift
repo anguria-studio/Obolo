@@ -74,7 +74,8 @@ struct PhoneMoneyTests {
     /// VoiceOver, may use the locale's own order.
     @Test("No phone view formats money another way")
     func onlyOneWay() throws {
-        let iPhone = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "iPhone")
+        // Xcode Cloud runs tests from the built bundle without the source checkout.
+        let iPhone = try #require(Bundle(for: TestResources.self).url(forResource: "iPhone", withExtension: nil))
         let files = try #require(FileManager.default.enumerator(at: iPhone, includingPropertiesForKeys: nil))
         var found: [String] = []
         for case let file as URL in files where file.pathExtension == "swift" && file.lastPathComponent != "PhoneMoney.swift" {
@@ -90,4 +91,6 @@ struct PhoneMoneyTests {
         let plan = try String(contentsOf: iPhone.appending(path: "Reminders/ReminderPlan.swift"), encoding: .utf8)
         #expect(plan.contains("PhoneMoney.amount"))
     }
+
+    private final class TestResources {}
 }

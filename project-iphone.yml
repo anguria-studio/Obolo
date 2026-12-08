@@ -151,6 +151,10 @@ targets:
       - path: iPhone/PhoneTextScale.swift
       - path: Shared/HomeBuildLog.swift
       - path: iPhoneTests
+      - path: iPhone
+        name: iPhone Sources for Tests
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone.tests
