@@ -4,7 +4,14 @@ OboloDirect.xcodeproj/
 OboloStore.xcodeproj/
 OboloPhoneValidation.xcodeproj/
 OboloMailPreview.xcodeproj/
-OboloiPhone.xcodeproj/
+
+# Xcode Cloud discovers the iPhone project and schemes before the post-clone hook regenerates them.
+OboloiPhone.xcodeproj/*
+!OboloiPhone.xcodeproj/project.pbxproj
+!OboloiPhone.xcodeproj/xcshareddata/
+OboloiPhone.xcodeproj/xcshareddata/*
+!OboloiPhone.xcodeproj/xcshareddata/xcschemes/
+!OboloiPhone.xcodeproj/xcshareddata/xcodecloud/
 
 .DS_Store
 .build/
