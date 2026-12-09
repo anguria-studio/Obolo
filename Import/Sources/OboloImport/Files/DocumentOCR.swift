@@ -1,0 +1,423 @@
+import CoreGraphics
+import CoreImage
+import CoreML
+import Foundation
+import ImageIO
+import PDFKit
+import Vision
+
+/// On-device Apple Vision OCR for scanned (image-only) PDFs and standalone receipt/statement
+/// images (PNG, JPEG, HEIC, TIFF, WebP).
+///
+/// Strictly intended as a fallback when PDFKit extracts no usable text layer, so digital PDFs
+/// incur zero OCR cost. Outputs both reading-order text (for single-bill extraction) and
+/// coordinate-mapped `StatementPDFParser.PositionedRow` rows (so scanned bank statements reuse
+/// the exact same fail-closed table parser as digital PDF statements).
+enum DocumentOCR {
+    /// Maximum pages OCR'd when a scanned PDF is recognized as a bank statement.
+    static let maxOCRStatementPages = 40
+    /// Target rasterization resolution for PDF pages (~220 DPI balances fine-print accuracy vs speed).
+    static let pdfRenderDPI: CGFloat = 220
+    /// Upper bound on rendered bitmap width/height so memory stays bounded per page.
+    static let maxRenderDimension: CGFloat = 2800
+    /// Upper bound on decoded standalone image width/height (e.g. 48 MP phone photos).
+    static let maxImageDimension: CGFloat = 3200
+    /// Minimum Vision confidence to keep a recognized text observation (Vision `.accurate` uses
+    /// discrete confidence tiers including 0.3 for unusual brand names or standalone numbers).
+    static let minimumConfidence: VNConfidence = 0.25
+    /// Minimum alphanumeric characters required to consider PDFKit text usable without OCR
+    /// (skips blank scans and pages carrying only a stray page number like "1" or "1/4").
+    static let minimumUsableCharacters = 6
+
+    struct PageResult: Sendable, Equatable {
+        /// 1-based page number (1 for standalone images).
+        let page: Int
+        /// Lines in reading order (top-to-bottom, left-to-right).
+        let text: String
+        /// Coordinate-aware visual rows compatible with `StatementPDFParser.parse(rows:)`.
+        let rows: [StatementPDFParser.PositionedRow]
+    }
+
+    // MARK: - Detection & Usability
+
+    /// Whether extracted PDFKit text pages carry enough real characters to skip OCR.
+    /// Rejects blank pages and scanned PDFs containing only a page number or tiny stamp.
+    static func hasUsableText(_ pages: [String]) -> Bool {
+        var alnumCount = 0
+        for page in pages {
+            for scalar in page.unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
+                alnumCount += 1
+                if alnumCount >= minimumUsableCharacters { return true }
+            }
+        }
+        return false
+    }
+
+    /// Sniffs supported raster image formats (PNG, JPEG, HEIC/HEIF, TIFF, WebP, BMP, GIF) from
+    /// magic bytes via ImageIO so arbitrary non-image files are rejected without full decoding.
+    static func looksLikeImage(_ data: Data) -> Bool {
+        guard data.count >= 12, !MailReader.looksLikePDF(data) else { return false }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let uti = CGImageSourceGetType(source) as String? else {
+            return false
+        }
+        let supported: Set<String> = [
+            "public.png", "public.jpeg", "public.heic", "public.heif",
+            "public.tiff", "org.webmproject.webp", "com.compuserve.gif", "com.microsoft.bmp",
+        ]
+        return supported.contains(uti.lowercased())
+    }
+
+    // MARK: - High-Level Entry Points
+
+    /// Runs Vision OCR on `pages` (0-based indices) of a PDF, releasing each rendered page bitmap
+    /// immediately via `autoreleasepool` and honouring cooperative cancellation.
+    static func recognizePDF(
+        _ data: Data,
+        pages pageRange: Range<Int>,
+        maxCharacters: Int = ImportFileReader.maxPDFCharacters
+    ) -> [PageResult] {
+        guard let document = PDFDocument(data: data), !document.isLocked else { return [] }
+        let clampedEnd = min(pageRange.upperBound, document.pageCount)
+        guard pageRange.lowerBound < clampedEnd else { return [] }
+
+        var results: [PageResult] = []
+        results.reserveCapacity(clampedEnd - pageRange.lowerBound)
+        var totalChars = 0
+
+        for index in pageRange.lowerBound..<clampedEnd {
+            if Task.isCancelled { return [] }
+            guard totalChars < maxCharacters else { break }
+
+            let pageResult: PageResult? = autoreleasepool {
+                guard let page = document.page(at: index),
+                      let rendered = renderPage(page) else { return nil }
+                return recognize(
+                    cgImage: rendered.cgImage,
+                    orientation: .up,
+                    pageNumber: index + 1,
+                    pageSize: rendered.pageSize
+                )
+            }
+            if let pageResult {
+                results.append(pageResult)
+                totalChars += pageResult.text.count
+            }
+        }
+        return results
+    }
+
+    /// Shared CoreImage context for fast dark-mode screenshot inversion.
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    /// Mean perceptual luminance threshold below which an image is treated as dark mode.
+    private static let darkModeLuminanceThreshold = 0.35
+
+    /// Runs Vision OCR on a standalone image file (PNG, JPEG, HEIC, TIFF, WebP, etc.), respecting
+    /// EXIF orientation, auto-inverting dark-mode UI screenshots for Vision accuracy, and capping
+    /// oversized photos to `maxImageDimension`.
+    static func recognizeImage(_ data: Data) -> PageResult? {
+        guard !Task.isCancelled else { return nil }
+        return autoreleasepool {
+            guard let decoded = decodeImage(data) else { return nil }
+            let prepared = normalizeDarkModeIfNeeded(decoded.cgImage)
+            // Map image coordinates onto an A4-like logical width (~600pt) so StatementPDFParser's
+            // point-based column and vertical-gap heuristics work identically on screenshots/photos.
+            let width = CGFloat(prepared.width)
+            let height = CGFloat(prepared.height)
+            guard width > 0, height > 0 else { return nil }
+            let logicalWidth: CGFloat = 600
+            let logicalHeight = logicalWidth * (height / width)
+            return recognize(
+                cgImage: prepared,
+                orientation: decoded.orientation,
+                pageNumber: 1,
+                pageSize: CGSize(width: logicalWidth, height: logicalHeight)
+            )
+        }
+    }
+
+    /// Vision's neural text detector is trained primarily on dark text over light backgrounds and
+    /// frequently misses or drops low-contrast light text on dark-mode screenshots. When the image's
+    /// mean perceptual luminance is below `darkModeLuminanceThreshold`, invert RGB channels first.
+    static func normalizeDarkModeIfNeeded(_ cgImage: CGImage) -> CGImage {
+        let sampleSize = 64
+        var pixels = [UInt8](repeating: 0, count: sampleSize * sampleSize * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: sampleSize,
+            height: sampleSize,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleSize * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            return cgImage
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
+        var lumaSum = 0.0
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Double(pixels[idx]) / 255.0
+            let g = Double(pixels[idx + 1]) / 255.0
+            let b = Double(pixels[idx + 2]) / 255.0
+            lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        let meanLuma = lumaSum / Double(sampleSize * sampleSize)
+        guard meanLuma < darkModeLuminanceThreshold else { return cgImage }
+
+        let ciImage = CIImage(cgImage: cgImage)
+        guard let filter = CIFilter(name: "CIColorInvert") else { return cgImage }
+        filter.setValue(ciImage, forKey: kCIInputImageKey)
+        guard let output = filter.outputImage,
+              let inverted = ciContext.createCGImage(output, from: output.extent) else {
+            return cgImage
+        }
+        return inverted
+    }
+
+    // MARK: - Core Vision Recognition
+
+    /// Recognizes text in `cgImage` and clusters Vision word/line bounding boxes into
+    /// `StatementPDFParser.PositionedRow` visual lines.
+    static func recognize(
+        cgImage: CGImage,
+        orientation: CGImagePropertyOrientation = .up,
+        pageNumber: Int = 1,
+        pageSize: CGSize? = nil
+    ) -> PageResult {
+        let logicalSize = pageSize ?? CGSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
+        func makeRequest(
+            cpuOnly: Bool,
+            level: VNRequestTextRecognitionLevel = .accurate
+        ) -> VNRecognizeTextRequest {
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = level
+            req.usesLanguageCorrection = level == .accurate
+            req.automaticallyDetectsLanguage = level == .accurate
+            req.minimumTextHeight = 0.008
+            if cpuOnly, let stages = try? req.supportedComputeStageDevices {
+                for (stage, devices) in stages {
+                    if let cpu = devices.first(where: {
+                        if case .cpu = $0 { return true }
+                        return false
+                    }) {
+                        req.setComputeDevice(cpu, for: stage)
+                    }
+                }
+            }
+            return req
+        }
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
+        // Try default (.accurate on ANE/GPU), then CPU-only .accurate, then CPU-only .fast
+        // (covers headless CI VMs like Xcode Cloud that lack Metal GPU / Apple Neural Engine).
+        let attempts: [(cpuOnly: Bool, level: VNRequestTextRecognitionLevel)] = [
+            (false, .accurate),
+            (true, .accurate),
+            (true, .fast),
+        ]
+        var request = makeRequest(cpuOnly: false, level: .accurate)
+        for attempt in attempts {
+            let candidate = makeRequest(cpuOnly: attempt.cpuOnly, level: attempt.level)
+            if (try? handler.perform([candidate])) != nil,
+               let results = candidate.results, !results.isEmpty {
+                request = candidate
+                break
+            }
+        }
+
+        let observations = (request.results ?? []).compactMap { obs -> (candidate: VNRecognizedText, box: CGRect)? in
+            guard let top = obs.topCandidates(1).first,
+                  top.confidence >= minimumConfidence else { return nil }
+            let trimmed = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return (top, obs.boundingBox)
+        }
+        guard !observations.isEmpty else {
+            return PageResult(page: pageNumber, text: "", rows: [])
+        }
+
+        struct RawWord {
+            let text: String
+            let minX: Double
+            let maxX: Double
+            let midY: Double
+            let height: Double
+        }
+
+        var rawWords: [RawWord] = []
+        rawWords.reserveCapacity(observations.count * 4)
+
+        let pageW = Double(logicalSize.width)
+        let pageH = Double(logicalSize.height)
+
+        for (candidate, obsBox) in observations {
+            let full = candidate.string
+            let words = splitWordRanges(in: full)
+            if words.isEmpty { continue }
+
+            for (wordText, swiftRange) in words {
+                let rect: CGRect
+                if let box = try? candidate.boundingBox(for: swiftRange)?.boundingBox {
+                    rect = box
+                } else {
+                    rect = obsBox
+                }
+                let minX = Double(rect.minX) * pageW
+                let maxX = Double(rect.maxX) * pageW
+                let midY = Double(rect.midY) * pageH
+                let h = max(1.0, Double(rect.height) * pageH)
+                rawWords.append(RawWord(text: wordText, minX: minX, maxX: maxX, midY: midY, height: h))
+            }
+        }
+        guard !rawWords.isEmpty else {
+            return PageResult(page: pageNumber, text: "", rows: [])
+        }
+
+        // Compute adaptive Y-band tolerance from median word height to tolerate slight scan skew.
+        let sortedHeights = rawWords.map(\.height).sorted()
+        let medianHeight = sortedHeights[sortedHeights.count / 2]
+        let yTolerance = max(4.0, min(14.0, medianHeight * 0.55))
+
+        // Sort top-to-bottom (descending Y in Vision's bottom-left coordinate space).
+        let sortedByY = rawWords.sorted {
+            if abs($0.midY - $1.midY) > yTolerance { return $0.midY > $1.midY }
+            return $0.minX < $1.minX
+        }
+
+        // Cluster into visual rows.
+        var clusters: [(meanY: Double, words: [RawWord])] = []
+        for word in sortedByY {
+            if let lastIdx = clusters.indices.last,
+               abs(clusters[lastIdx].meanY - word.midY) <= yTolerance {
+                let count = Double(clusters[lastIdx].words.count)
+                clusters[lastIdx].meanY = (clusters[lastIdx].meanY * count + word.midY) / (count + 1.0)
+                clusters[lastIdx].words.append(word)
+            } else {
+                clusters.append((word.midY, [word]))
+            }
+        }
+
+        var rows: [StatementPDFParser.PositionedRow] = []
+        rows.reserveCapacity(clusters.count)
+
+        for cluster in clusters {
+            let ordered = cluster.words.sorted { $0.minX < $1.minX }
+            var lineText = ""
+            var tokens: [StatementPDFParser.PositionedToken] = []
+            tokens.reserveCapacity(ordered.count)
+            var utf16Offset = 0
+
+            for word in ordered {
+                if !lineText.isEmpty {
+                    lineText.append(" ")
+                    utf16Offset += 1
+                }
+                let wordLen = (word.text as NSString).length
+                let range = NSRange(location: utf16Offset, length: wordLen)
+                lineText.append(word.text)
+                utf16Offset += wordLen
+                tokens.append(StatementPDFParser.PositionedToken(
+                    text: word.text,
+                    minX: word.minX,
+                    maxX: word.maxX,
+                    range: range
+                ))
+            }
+
+            guard !lineText.isEmpty,
+                  let firstMinX = ordered.map(\.minX).min(),
+                  let lastMaxX = ordered.map(\.maxX).max() else { continue }
+
+            rows.append(StatementPDFParser.PositionedRow(
+                page: pageNumber,
+                y: cluster.meanY,
+                minX: firstMinX,
+                maxX: lastMaxX,
+                text: lineText,
+                tokens: tokens
+            ))
+        }
+
+        let joinedText = rows.map(\.text).joined(separator: "\n")
+        return PageResult(page: pageNumber, text: joinedText, rows: rows)
+    }
+
+    // MARK: - Rendering & Decoding Helpers
+
+    private static func renderPage(_ page: PDFPage) -> (cgImage: CGImage, pageSize: CGSize)? {
+        let bounds = page.bounds(for: .mediaBox)
+        guard bounds.width > 1, bounds.height > 1 else { return nil }
+
+        let targetScale = pdfRenderDPI / 72.0
+        let maxSide = max(bounds.width, bounds.height)
+        let clampedScale = min(targetScale, maxRenderDimension / maxSide)
+        let pixelWidth = max(1, Int((bounds.width * clampedScale).rounded()))
+        let pixelHeight = max(1, Int((bounds.height * clampedScale).rounded()))
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let context = CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+
+        // Crisp white background so transparent PDFs / scans don't invert to black.
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        context.scaleBy(x: clampedScale, y: clampedScale)
+        context.translateBy(x: -bounds.origin.x, y: -bounds.origin.y)
+        page.draw(with: .mediaBox, to: context)
+
+        guard let image = context.makeImage() else { return nil }
+        return (image, bounds.size)
+    }
+
+    private static func decodeImage(_ data: Data) -> (cgImage: CGImage, orientation: CGImagePropertyOrientation)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let rawOrientation = (props?[kCGImagePropertyOrientation] as? UInt32) ?? 1
+        let orientation = CGImagePropertyOrientation(rawValue: rawOrientation) ?? .up
+
+        let pixelWidth = (props?[kCGImagePropertyPixelWidth] as? CGFloat) ?? 0
+        let pixelHeight = (props?[kCGImagePropertyPixelHeight] as? CGFloat) ?? 0
+        let maxDim = max(pixelWidth, pixelHeight)
+
+        if maxDim > maxImageDimension {
+            // Downscale huge camera photos cleanly while preserving orientation in the thumbnail.
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxImageDimension),
+                kCGImageSourceCreateThumbnailWithTransform: true,
+            ]
+            guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            return (thumb, .up)
+        }
+
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return (image, orientation)
+    }
+
+    private static func splitWordRanges(in text: String) -> [(String, Range<String.Index>)] {
+        var result: [(String, Range<String.Index>)] = []
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            while idx < text.endIndex && text[idx].isWhitespace {
+                idx = text.index(after: idx)
+            }
+            let start = idx
+            while idx < text.endIndex && !text[idx].isWhitespace {
+                idx = text.index(after: idx)
+            }
+            if start < idx {
+                result.append((String(text[start..<idx]), start..<idx))
+            }
+        }
+        return result
+    }
+}

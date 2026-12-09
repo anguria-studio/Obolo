@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// One synthetic mailbox, each merchant labelled with what the ledger should conclude.
 /// Message IDs start with the label's tag, so every result can be traced to its merchant.

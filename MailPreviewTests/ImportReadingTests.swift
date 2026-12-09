@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Import while chosen files are read: the tick bar's sweep for one file, the filled bar for
 /// several, the clock from the drop or the pick, and the source row and status line. Every

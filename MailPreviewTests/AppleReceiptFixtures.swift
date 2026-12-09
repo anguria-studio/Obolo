@@ -1,3 +1,4 @@
+@testable import OboloImport
 // Invented-name Apple billing mail, character for character as Apple Mail returns it.
 // Invisible characters are escaped: U+FFFC (inline image), U+00A0 (no-break space), U+2028 (line separator).
 // The `constructed` fixtures repeat an observed item block; they are not observed mail.

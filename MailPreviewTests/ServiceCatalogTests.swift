@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Obolo's list of services: the suggestions under the Name field, which category a service
 /// is filed under, what a pick fills in, and what Import learns from the list. A small
@@ -33,7 +34,7 @@ import Testing
         URL(fileURLWithPath: #filePath)          // …/MailPreviewTests/ServiceCatalogTests.swift
             .deletingLastPathComponent()          // …/MailPreviewTests
             .deletingLastPathComponent()          // the worktree
-            .appendingPathComponent("MailPreview/Services.json")
+            .appendingPathComponent("Import/Sources/OboloImport/Catalog/Services.json")
     }
 
     @Test func theBundledListDecodesAndEveryCategoryIsSeeded() throws {

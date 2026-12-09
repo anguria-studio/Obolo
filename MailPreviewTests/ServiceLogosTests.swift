@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// The service list's logos: which are due, how they are kept on disk, and the prefetch
 /// that fills them (two at a time, paused while mail or files are read, once per launch,

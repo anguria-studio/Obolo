@@ -4,6 +4,7 @@ import Foundation
 import OboloCore
 import PDFKit
 import Testing
+@testable import OboloImport
 
 /// Files chosen for Import: PDF invoices and receipts, read into the same list as mail. Every
 /// message, PDF, brand and amount here is invented and built in code; the extraction is

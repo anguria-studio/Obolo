@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Files dropped on the main window: which are read, what the drop does on each screen, the
 /// overlay's words, and telling an Obolo backup from a bank statement by its header.

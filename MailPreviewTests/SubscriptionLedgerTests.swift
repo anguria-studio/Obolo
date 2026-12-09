@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Builds synthetic evidence. Merchants are invented or well-known public brands; every
 /// address is synthetic.

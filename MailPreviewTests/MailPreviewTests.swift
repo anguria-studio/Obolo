@@ -3,6 +3,7 @@ import FoundationModels
 import OboloCore
 import PDFKit
 import Testing
+@testable import OboloImport
 
 struct MailPreviewTests {
     @Test @MainActor func completedScanDistinguishesSubjectsFromAnalyzedMessages() {

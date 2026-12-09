@@ -4,7 +4,7 @@ name: OboloiPhone
 options:
   deploymentTarget:
     iOS: "26.0"
-    macOS: "15.0"
+    macOS: "26.0"
   createIntermediateGroups: true
 configFiles:
   Debug: Configuration/Signing.xcconfig
@@ -13,12 +13,16 @@ configFiles:
 packages:
   OboloCore:
     path: Core
+  OboloImport:
+    path: Import
 
 targetTemplates:
   Phone:
     dependencies:
       - package: OboloCore
         product: OboloCore
+      - package: OboloImport
+        product: OboloImport
       - sdk: CloudKit.framework
     settings:
       base:
@@ -56,6 +60,8 @@ targets:
       - path: Shared/CloudKitRecordCodec.swift
       - path: Shared/CloudSyncStateStore.swift
       - path: Shared/CloudSyncTrace.swift
+      - path: licenses/SwiftNIO-IMAP.txt
+        buildPhase: resources
       - path: App/Resources/AppIcon.icon
         buildPhase: resources
       - path: App/Resources/Fonts

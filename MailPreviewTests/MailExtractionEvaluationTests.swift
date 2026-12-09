@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import OboloCore
 import Testing
+@testable import OboloImport
 
 // The full evaluation takes several minutes and runs only on request:
 //

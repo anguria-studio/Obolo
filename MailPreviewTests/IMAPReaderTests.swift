@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import OboloImport
 
 /// The IMAP reader against `ScriptedIMAPServer`: a local socket, sample mail, no real server.
 @MainActor

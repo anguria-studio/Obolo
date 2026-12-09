@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// Fail-closed deterministic parsing for Stripe, Paddle, and Lemon Squeezy billing emails.
 @Suite struct ProcessorReceiptTests {

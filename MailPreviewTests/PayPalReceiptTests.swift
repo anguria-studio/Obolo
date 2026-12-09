@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import OboloImport
 
 struct PayPalReceiptTests {
     private let fallback = Date(timeIntervalSince1970: 1_798_000_000)

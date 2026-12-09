@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
 import OboloCore
+#if OBOLO_MAIL_PREVIEW
+import OboloImport
+#endif
 
 /// The New subscription sheet, in the instrument style.
 ///

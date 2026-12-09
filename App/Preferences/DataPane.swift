@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import OboloCore
+#if OBOLO_MAIL_PREVIEW
+import OboloImport
+#endif
 
 /// Preferences → Data: getting the list in, getting it out, and where it lives.
 ///

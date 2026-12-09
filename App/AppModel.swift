@@ -2,6 +2,9 @@ import AppKit
 import Foundation
 import Observation
 import OboloCore
+#if OBOLO_MAIL_PREVIEW
+import OboloImport
+#endif
 
 // MARK: - Service hooks
 

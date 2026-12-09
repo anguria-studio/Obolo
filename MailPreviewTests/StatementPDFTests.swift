@@ -4,6 +4,7 @@ import Foundation
 import OboloCore
 import PDFKit
 import Testing
+@testable import OboloImport
 
 /// Coordinate-aware PDF bank/card statement parsing tests. All statements, accounts, amounts,
 /// and merchant names are synthetic fixtures built in code.

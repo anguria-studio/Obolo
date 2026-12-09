@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// ⌘F on the Import results: matching, filtering across the lists and the field's words,
 /// from synthetic rows.

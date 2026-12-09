@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 /// The redesigned results list, from synthetic candidates.
 @Suite struct MailFinderResultsTests {

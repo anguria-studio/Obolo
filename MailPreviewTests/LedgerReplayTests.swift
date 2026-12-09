@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import OboloImport
 
 /// Replays the ledger over the evidence of a saved scan report, so a ledger change can be
 /// checked against a real scan without reading mail again. Runs only when

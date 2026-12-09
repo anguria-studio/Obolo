@@ -3,6 +3,7 @@ import NIOCore
 import NIOPosix
 import NIOSSL
 import Synchronization
+@testable import OboloImport
 
 // A scripted IMAP server for tests: an in-memory mailbox served over a local (Unix domain)
 // socket, without TLS, through the reader's test-only endpoint (`EmailAccount.localTestSocket`,

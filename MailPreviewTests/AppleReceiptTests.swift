@@ -1,6 +1,7 @@
 import Foundation
 import OboloCore
 import Testing
+@testable import OboloImport
 
 struct AppleReceiptTests {
     private let sampleDate = ISO8601DateFormatter().date(from: "2026-12-03T10:00:00Z")!
