@@ -326,6 +326,70 @@ struct PhoneImportPhase2Tests {
         #expect(PhoneImportSummary.durationText(elapsed: 540) == "9 min")
     }
 
+    @Test("Live Activity snapshot tracks email, file, and monotonic progress cleanly")
+    func liveActivitySnapshotTracksProgressAndStaysMonotonic() {
+        let id = PhoneImportLiveSnapshot.uniqueTaskIdentifier()
+        #expect(id.hasPrefix(PhoneImportLiveSnapshot.taskPrefix))
+        #expect(id.count > PhoneImportLiveSnapshot.taskPrefix.count)
+
+        let searching = MailFinderPresentation.Progress(
+            state: .scanning, total: 0, checked: 0, inferred: 0, planned: 0,
+            remainingSeries: 0, skipped: 0, elapsed: 8, modelAvailable: true,
+            step: .listing, accounts: 1, skippedAccounts: 0,
+            files: 0, mail: true, filesReading: nil, readingNames: []
+        )
+        let searchSnap = PhoneImportLiveSnapshot.make(progress: searching, found: 0)
+        #expect(searchSnap.title == "Reading email")
+        #expect(searchSnap.subtitle == "Searching inbox")
+        #expect(searchSnap.completedUnits > 0 && searchSnap.completedUnits < searchSnap.totalUnits)
+
+        let reading = MailFinderPresentation.Progress(
+            state: .scanning, total: 141, checked: 87, inferred: 0, planned: 141,
+            remainingSeries: 0, skipped: 0, elapsed: 42, modelAvailable: true,
+            step: .reading, accounts: 1, skippedAccounts: 0,
+            files: 0, mail: true, filesReading: nil, readingNames: []
+        )
+        let readSnap = PhoneImportLiveSnapshot.make(progress: reading, found: 3, previousCompleted: searchSnap.completedUnits)
+        #expect(readSnap.title == "Reading email")
+        #expect(readSnap.subtitle == "87 of 141 messages · 3 found")
+        #expect(readSnap.completedUnits > searchSnap.completedUnits)
+
+        // If total planned grows mid-scan, completedUnits never steps backward.
+        let expanded = MailFinderPresentation.Progress(
+            state: .scanning, total: 400, checked: 87, inferred: 0, planned: 400,
+            remainingSeries: 0, skipped: 0, elapsed: 45, modelAvailable: true,
+            step: .reading, accounts: 1, skippedAccounts: 0,
+            files: 0, mail: true, filesReading: nil, readingNames: []
+        )
+        let monotonicSnap = PhoneImportLiveSnapshot.make(progress: expanded, found: 3, previousCompleted: readSnap.completedUnits)
+        #expect(monotonicSnap.completedUnits == readSnap.completedUnits)
+
+        let singleFile = MailFinderPresentation.Progress(
+            state: .scanning, total: 0, checked: 0, inferred: 0, planned: 0,
+            remainingSeries: 0, skipped: 0, elapsed: 4, modelAvailable: true,
+            step: .reading, accounts: 0, skippedAccounts: 0,
+            files: 0, mail: false, filesReading: .init(done: 0, total: 1), readingNames: ["statement.csv"]
+        )
+        let singleFileSnap = PhoneImportLiveSnapshot.make(progress: singleFile, found: 0)
+        #expect(singleFileSnap.title == "Reading file")
+        #expect(singleFileSnap.subtitle == "statement.csv")
+
+        let multiFiles = MailFinderPresentation.Progress(
+            state: .scanning, total: 0, checked: 0, inferred: 0, planned: 0,
+            remainingSeries: 0, skipped: 0, elapsed: 12, modelAvailable: true,
+            step: .reading, accounts: 0, skippedAccounts: 0,
+            files: 2, mail: false, filesReading: .init(done: 2, total: 4), readingNames: ["img3.png"]
+        )
+        let multiFilesSnap = PhoneImportLiveSnapshot.make(progress: multiFiles, found: 2)
+        #expect(multiFilesSnap.title == "Reading files")
+        #expect(multiFilesSnap.subtitle == "2 of 4 files · 2 found")
+
+        let done = PhoneImportLiveSnapshot.completed(found: 4)
+        #expect(done.title == "Import finished")
+        #expect(done.subtitle == "4 subscriptions found")
+        #expect(done.completedUnits == done.totalUnits)
+    }
+
     private func makeSolidPNG() throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let ctx = try #require(CGContext(

@@ -180,7 +180,9 @@ struct OboloiPhoneApp: App {
         } else {
             library.beginMailImport()
         }
-        importBackground.observe(library.mailImport)
+        importBackground.observe(library.mailImport) { [library] in
+            library.mailImport.counts(library).found
+        }
     }
 }
 

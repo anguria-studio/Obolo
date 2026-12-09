@@ -133,6 +133,106 @@ enum PhoneImportSummary {
     }
 }
 
+/// Live title, subtitle, and `NSProgress` counts fed to iOS 26's `BGContinuedProcessingTask`
+/// system Live Activity (Lock Screen + Dynamic Island) while an Import scan or file read runs.
+struct PhoneImportLiveSnapshot: Equatable, Sendable {
+    static let taskPrefix = "studio.anguria.obolo.iphone.import-scan."
+    static let totalUnits: Int64 = 1000
+
+    let title: String
+    let subtitle: String
+    let completedUnits: Int64
+    let totalUnits: Int64
+
+    /// Builds a live progress snapshot from the current scan state, keeping `completedUnits`
+    /// monotonically non-decreasing within a session so iOS never flags the task as stalled.
+    static func make(
+        progress: MailFinderPresentation.Progress,
+        found: Int,
+        previousCompleted: Int64 = 0
+    ) -> PhoneImportLiveSnapshot {
+        let title: String
+        let subtitle: String
+
+        if let reading = progress.filesReading {
+            title = reading.total <= 1 ? "Reading file" : "Reading files"
+            let foundSuffix = found > 0 ? " · \(found) found" : ""
+            if reading.total <= 1 {
+                if let name = progress.readingNames.first, !name.isEmpty {
+                    subtitle = "\(name)\(foundSuffix)"
+                } else {
+                    subtitle = found > 0 ? "\(found) found" : "Looking for subscriptions"
+                }
+            } else {
+                let done = min(reading.done, reading.total)
+                subtitle = "\(done) of \(reading.total) files\(foundSuffix)"
+            }
+        } else if progress.mail {
+            title = "Reading email"
+            let foundSuffix = found > 0 ? " · \(found) found" : ""
+            if progress.planned > 0 {
+                let checked = min(progress.checked, progress.planned)
+                subtitle = "\(checked) of \(progress.planned) messages\(foundSuffix)"
+            } else {
+                let stepLabel: String
+                switch progress.step {
+                case .listing:
+                    stepLabel = "Searching inbox"
+                case .headers(let done, let total):
+                    stepLabel = total > 0 ? "Checking \(min(done, total)) of \(total) headers" : "Checking headers"
+                case .reading:
+                    stepLabel = "Reading messages"
+                case .lookingBack:
+                    stepLabel = "Checking billing history"
+                case .completing:
+                    stepLabel = "Finishing up"
+                }
+                subtitle = "\(stepLabel)\(foundSuffix)"
+            }
+        } else {
+            title = "Importing"
+            subtitle = found > 0 ? "\(found) found" : "Looking for subscriptions"
+        }
+
+        let rawUnits: Int64
+        switch MailFinderPresentation.dockBar(progress) {
+        case .bar(let fraction?):
+            let clamped = min(0.99, max(0.01, fraction))
+            rawUnits = Int64((clamped * Double(totalUnits)).rounded())
+        case .bar(nil), .none:
+            // Advance gently during indeterminate phases (header search / single-file OCR) so
+            // iOS's continued-processing watchdog sees active forward progress.
+            let cap: Int64 = progress.filesReading != nil ? 250 : 150
+            let stepped = Int64(max(0, progress.elapsed) * 5)
+            rawUnits = min(cap, max(10, stepped))
+        }
+
+        let monotonic = min(totalUnits - 1, max(previousCompleted, rawUnits))
+        return PhoneImportLiveSnapshot(
+            title: title,
+            subtitle: subtitle,
+            completedUnits: monotonic,
+            totalUnits: totalUnits
+        )
+    }
+
+    static func completed(found: Int) -> PhoneImportLiveSnapshot {
+        let subtitle = found > 0
+            ? "\(found) \(found == 1 ? "subscription" : "subscriptions") found"
+            : "Finished reading"
+        return PhoneImportLiveSnapshot(
+            title: "Import finished",
+            subtitle: subtitle,
+            completedUnits: totalUnits,
+            totalUnits: totalUnits
+        )
+    }
+
+    static func uniqueTaskIdentifier(uuid: UUID = UUID()) -> String {
+        "\(taskPrefix)\(uuid.uuidString)"
+    }
+}
+
 /// Third-party open-source licenses bundled in the iPhone app.
 struct PhoneLicense: Identifiable, Equatable, Sendable {
     let id: String
