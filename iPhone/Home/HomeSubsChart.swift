@@ -6,6 +6,7 @@ struct HomeSubsChart: View {
     let figures: HomeFigures
     let ring: RingModel
     let context: HomeChartContext
+    var justAdded: [Subscription.ID] = []
     let onSettings: () -> Void
 
     @State private var drag: ChartDrag?
@@ -14,6 +15,14 @@ struct HomeSubsChart: View {
 
     private var tick: Int? { context.pick.tick(in: figures.railItems) }
     private var arc: Int? { context.pick.arc(in: figures.breakdown) }
+    private var justAddedTicks: Set<Int> {
+        guard tick == nil, arc == nil, !justAdded.isEmpty else { return [] }
+        let wanted = Set(justAdded)
+        return Set(figures.railItems.indices.filter { wanted.contains(figures.railItems[$0].id) })
+    }
+    private var singleJustAddedTick: Int? { justAddedTicks.count == 1 ? justAddedTicks.first : nil }
+    private var multiJustAddedTicks: Set<Int> { justAddedTicks.count > 1 ? justAddedTicks : [] }
+    private var displayedTick: Int? { tick ?? singleJustAddedTick }
 
     var body: some View {
         if figures.railItems.isEmpty {
@@ -24,11 +33,13 @@ struct HomeSubsChart: View {
                 BuildStage(chart: .subscriptions, total: HomeBuild.sweepDuration, isOnScreen: context.isOnScreen, settles: context.settles) { build in
                     RingChart(
                         ring: ring,
-                        selected: tick,
+                        selected: displayedTick,
                         category: arc,
                         activeCount: figures.activeCount,
                         centre: ringCentre,
-                        sweep: build.progress(duration: HomeBuild.sweepDuration)
+                        sweep: build.progress(duration: HomeBuild.sweepDuration),
+                        highlighted: multiJustAddedTicks,
+                        popIndices: justAddedTicks
                     )
                     .equatable()
                     .overlay {
@@ -60,7 +71,13 @@ struct HomeSubsChart: View {
         let colors = figures.breakdown.slices.map { PhoneDS.category($0.category.tint) }
         let strip = RailGeometry.ringStrip
         return ZStack {
-            RailTicks(geometry: geometry, colors: colors, scrub: ScrubState(finger: drag?.finger, active: tick), category: arc)
+            RailTicks(
+                geometry: geometry,
+                colors: colors,
+                scrub: ScrubState(finger: drag?.finger, active: displayedTick),
+                category: arc,
+                highlighted: multiJustAddedTicks
+            )
                 .equatable()
                 .accessibilityHidden(true)
             Rectangle()
@@ -165,8 +182,22 @@ struct HomeSubsChart: View {
                 note: "\(SharePercent.text(slice.share, locale: locale)) of total · \(count) \(count == 1 ? "sub" : "subs")"
             )
         }
-        guard let tick, let item = figures.railItems[at: tick] else { return nil }
-        return .init(name: item.name, amount: amount(item.monthly), note: "\(SharePercent.text(item.share, locale: locale)) of total")
+        if let tick, let item = figures.railItems[at: tick] {
+            return .init(name: item.name, amount: amount(item.monthly), note: "\(SharePercent.text(item.share, locale: locale)) of total")
+        }
+        if let single = singleJustAddedTick, let item = figures.railItems[at: single] {
+            return .init(name: item.name, amount: amount(item.monthly), note: "✓ Added", isPositive: true)
+        }
+        guard !multiJustAddedTicks.isEmpty else { return nil }
+        let addedMonthly = multiJustAddedTicks.compactMap { figures.railItems[at: $0]?.monthly }.reduce(Decimal.zero, +)
+        let monthlyText = addedMonthly > 0 ? "\(amount(addedMonthly)) / mo" : ""
+        return .init(
+            name: "\(multiJustAddedTicks.count) added",
+            amount: monthlyText,
+            note: "",
+            isPositive: true,
+            isBatchAdded: true
+        )
     }
 
     private var railSpoken: String {

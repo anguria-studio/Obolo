@@ -315,22 +315,27 @@ struct RailTicks: View, Equatable {
     let scrub: ScrubState
     /// A category picked as a whole, whose ticks stand out together; no fisheye.
     var category: Int?
+    /// Multiple recently added ticks highlighted together; no fisheye.
+    var highlighted: Set<Int> = []
 
     var body: some View {
         // Under the thumb while it is down; around the picked tick once it lifts.
         let index = geometry.fisheyeIndex(finger: scrub.finger, active: scrub.active)
         let ys = geometry.positions(around: index)
         let activeCluster = scrub.active.flatMap { geometry.clusters[at: $0] }
+        let isMulti = category == nil && scrub.active == nil && !highlighted.isEmpty
         ZStack {
             ForEach(ys.indices, id: \.self) { tick in
                 let isActive = tick == scrub.active
                 let cluster = geometry.clusters[tick]
                 let isLit = category == cluster
-                let length = isLit ? RailGeometry.categoryLength : RailGeometry.length(tick: tick, around: index)
-                let color: Color = isActive || isLit || cluster == activeCluster ? colors[at: cluster] ?? PhoneDS.Palette.lineStrong : PhoneDS.Palette.lineStrong
+                let isHighlighted = isMulti && highlighted.contains(tick)
+                let length = (isLit || isHighlighted) ? RailGeometry.categoryLength : RailGeometry.length(tick: tick, around: index)
+                let color: Color = isActive || isLit || isHighlighted || cluster == activeCluster ? colors[at: cluster] ?? PhoneDS.Palette.lineStrong : PhoneDS.Palette.lineStrong
                 let opacity: Double = category != nil ? (isLit ? 1 : 0.5)
+                    : isMulti ? (isHighlighted ? 1 : 0.5)
                     : index == nil ? 0.9 : isActive ? 1 : cluster == activeCluster ? 0.55 : 0.7
-                let thickness: CGFloat = isActive ? 3 : 2
+                let thickness: CGFloat = isActive || isHighlighted ? 3 : 2
                 Capsule()
                     .fill(color.opacity(opacity))
                     .frame(width: length, height: thickness)
@@ -341,6 +346,7 @@ struct RailTicks: View, Equatable {
         // Following the thumb: a quick spring. Letting go: back to grey together, 0.38 s.
         .animation(scrub.finger == nil ? .glide(0.38) : .interactiveSpring(duration: 0.25, extraBounce: 0), value: scrub)
         .animation(.glide(0.38), value: category)
+        .animation(.glide(0.38), value: highlighted)
         .allowsHitTesting(false)
     }
 }
@@ -413,6 +419,8 @@ struct RingChart: View, Equatable {
         let name: String
         let amount: String
         let note: String
+        var isPositive = false
+        var isBatchAdded = false
     }
 
     let ring: RingModel
@@ -424,16 +432,23 @@ struct RingChart: View, Equatable {
     let centre: Centre?
     /// The launch build's clockwise sweep, 0…1.
     var sweep = 1.0
+    /// Multiple recently added segments highlighted together while others dim.
+    var highlighted: Set<Int> = []
+    /// Newly added segments that spring in from the ring's center (Screen 77).
+    var popIndices: Set<Int> = []
+    @State private var popScale: CGFloat = 1
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var textSize
 
     nonisolated static func == (lhs: RingChart, rhs: RingChart) -> Bool {
         lhs.ring == rhs.ring && lhs.selected == rhs.selected && lhs.category == rhs.category
             && lhs.activeCount == rhs.activeCount && lhs.centre == rhs.centre && lhs.sweep == rhs.sweep
+            && lhs.highlighted == rhs.highlighted && lhs.popIndices == rhs.popIndices
     }
 
     /// What is picked, for the animations.
     private var pick: RingHit? { category.map(RingHit.category) ?? selected.map(RingHit.item) }
+    private var isDimming: Bool { pick != nil || !highlighted.isEmpty }
 
     private func color(_ category: Int) -> Color { ring.colors[category] ?? PhoneDS.Palette.lineStrong }
 
@@ -456,12 +471,32 @@ struct RingChart: View, Equatable {
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
         .animation(.easeOut(duration: 0.18), value: pick)
+        .animation(.easeOut(duration: 0.18), value: highlighted)
+        .onChange(of: popIndices, initial: true) { _, next in
+            guard !next.isEmpty else {
+                popScale = 1
+                return
+            }
+            popScale = 0.72
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.62)) {
+                popScale = 1
+            }
+        }
         .allowsHitTesting(false)
     }
 
     private var rings: some View {
-        // A picked segment keeps its category's arc bright too.
-        let bright = category ?? selected.flatMap { ring.items[at: $0]?.category }
+        // Picked or highlighted segments keep their category arcs bright too.
+        let brightCategories: Set<Int>
+        if let category {
+            brightCategories = [category]
+        } else if let selected, let cat = ring.items[at: selected]?.category {
+            brightCategories = [cat]
+        } else if !highlighted.isEmpty {
+            brightCategories = Set(highlighted.compactMap { ring.items[at: $0]?.category })
+        } else {
+            brightCategories = []
+        }
         return ZStack {
             segments
             ForEach(ring.arcs.indices, id: \.self) { index in
@@ -471,7 +506,7 @@ struct RingChart: View, Equatable {
                     inner: RingGeometry.categoryInner - thick, outer: RingGeometry.categoryOuter + thick,
                     centre: RingGeometry.centre
                 )
-                .fill(color(arc.category).opacity(bright == nil || bright == arc.category ? 1 : 0.25))
+                .fill(color(arc.category).opacity(brightCategories.isEmpty || brightCategories.contains(arc.category) ? 1 : 0.25))
             }
         }
     }
@@ -481,18 +516,26 @@ struct RingChart: View, Equatable {
         ZStack {
             ForEach(ring.items.indices, id: \.self) { index in
                 let item = ring.items[index]
-                let isLit = category.map { $0 == item.category } ?? (selected == index)
-                let fill: Double = pick == nil || isLit ? 0.95 : 0.22
-                let stroke: Double = pick == nil ? 0.9 : isLit ? (category == nil ? 0.9 : 1) : (category == nil ? 0.3 : 0.2)
+                let isHighlighted = pick == nil && highlighted.contains(index)
+                let isLit = (category.map { $0 == item.category } ?? (selected == index)) || isHighlighted
+                let fill: Double = !isDimming || isLit ? 0.95 : 0.22
+                let stroke: Double = !isDimming ? 0.9 : isLit ? (category == nil ? 0.9 : 1) : (category == nil ? 0.3 : 0.2)
                 let shape = RingSector(
                     start: item.start, end: item.end,
                     inner: RingGeometry.inner,
-                    outer: selected == index ? RingGeometry.pickedOuter : RingGeometry.outer,
+                    outer: (selected == index || isHighlighted) ? RingGeometry.pickedOuter : RingGeometry.outer,
                     centre: RingGeometry.centre
                 )
                 shape
                     .fill(color(item.category).opacity(fill))
                     .overlay(shape.stroke(color(item.category).opacity(stroke), lineWidth: 1))
+                    .scaleEffect(
+                        popIndices.contains(index) ? popScale : 1,
+                        anchor: UnitPoint(
+                            x: RingGeometry.centre.x / ChartSpace.width,
+                            y: RingGeometry.centre.y / ChartSpace.height
+                        )
+                    )
             }
         }
     }
@@ -500,7 +543,31 @@ struct RingChart: View, Equatable {
     @ViewBuilder
     private var words: some View {
         ZStack {
-            if let centre {
+            if let centre, centre.isBatchAdded {
+                VStack(spacing: 4) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(PhoneDS.Palette.positive)
+                        Text(centre.name)
+                            .font(PhoneDS.font(.sansMedium, 22))
+                            .foregroundStyle(PhoneDS.Palette.ink)
+                            .monospacedDigit()
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    if !centre.amount.isEmpty {
+                        Text(centre.amount)
+                            .font(PhoneDS.font(.mono, 13))
+                            .foregroundStyle(PhoneDS.Palette.inkMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                .frame(width: 160)
+                .id("batch-\(highlighted.count)")
+                .transition(.opacity)
+            } else if let centre {
                 VStack(spacing: 0) {
                     Text(centre.name)
                         .font(PhoneDS.font(category == nil ? .sans : .sansMedium, 15))
@@ -520,7 +587,10 @@ struct RingChart: View, Equatable {
                         .frame(height: PhoneTextScale.scaled(38, .title, at: textSize, upTo: PhoneTextScale.chartCap))
                         .padding(.top, category == nil ? 4 : 0)
                     Text(centre.note)
-                        .phoneLabel(size: category == nil ? 11 : 10)
+                        .phoneLabel(
+                            size: centre.isPositive ? 10 : (category == nil ? 11 : 10),
+                            color: centre.isPositive ? PhoneDS.Palette.positive : PhoneDS.Palette.inkMuted
+                        )
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .padding(.top, category == nil ? 4 : 5)

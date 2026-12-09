@@ -30,6 +30,7 @@ extension View {
     func phoneCard() -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return background(shape.fill(PhoneDS.Palette.bg200))
+            .clipShape(shape)
             .overlay(shape.strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
     }
 }

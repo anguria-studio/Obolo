@@ -23,9 +23,11 @@ struct DataPage: View {
     let model: PhoneLibrary
     @Binding var path: [SettingsSheet.Page]
     @Binding var notes: DataNotes
+    let onImport: () -> Void
 
     @State private var picksCSV = false
     @State private var problem: Problem?
+    @Environment(\.locale) private var locale
 
     /// The Mac's types: a CSV renamed by a mail client often arrives as plain text.
     private static let csvTypes: [UTType] = [.commaSeparatedText, .plainText, .text]
@@ -37,6 +39,16 @@ struct DataPage: View {
 
     var body: some View {
         SettingsPage("Import & export") {
+            SettingsSection(
+                title: "Email & files",
+                result: model.importSummaryLine(locale: locale)
+            ) {
+                SettingsActionRow(
+                    title: "Import from email or files",
+                    detail: "Obolo suggests subscriptions, you add each one",
+                    action: onImport
+                )
+            }
             SettingsSection(title: "Spreadsheet", result: notes.spreadsheet) {
                 SettingsActionRow(title: "Import CSV", detail: "You see every row before it’s added") { picksCSV = true }
                 SettingsActionRow(title: "Export CSV", detail: "One row per subscription", action: export)

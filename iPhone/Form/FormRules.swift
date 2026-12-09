@@ -229,8 +229,16 @@ extension FormDay {
 
 /// The rate of the price's currency, asked for only while it has none.
 struct FormRate: Equatable {
+    /// A live ECB reference rate fetched while the form is open, held in memory until Save.
+    struct Fetched: Equatable, Sendable {
+        let value: Decimal
+        let asOf: Date
+    }
+
     /// What was typed, for each currency the form has been in.
     private var typed: [String: [String: String]] = [:]
+    /// Automatic reference rates fetched on demand for foreign currencies not yet in the library.
+    private var fetched: [String: [String: Fetched]] = [:]
 
     subscript(currency: String, base: String) -> String {
         get { typed[base]?[Subscription.normalizedCurrency(currency)] ?? "" }
@@ -245,6 +253,20 @@ struct FormRate: Equatable {
 
     func value(_ currency: String, base: String) -> Decimal? { Self.parse(self[currency, base]) }
 
+    func fetched(_ currency: String, base: String) -> Fetched? {
+        fetched[base]?[Subscription.normalizedCurrency(currency)]
+    }
+
+    mutating func recordFetched(_ value: Decimal, asOf: Date, for currency: String, base: String) {
+        guard value > 0 else { return }
+        fetched[base, default: [:]][Subscription.normalizedCurrency(currency)] = Fetched(value: value, asOf: asOf)
+    }
+
+    /// True when a live reference rate was fetched and the user has not typed an override.
+    func hasAutomaticRate(_ currency: String, base: String) -> Bool {
+        value(currency, base: base) == nil && fetched(currency, base: base) != nil
+    }
+
     /// A typed rate, by either decimal mark; `nil` for what is not one.
     static func parse(_ text: String) -> Decimal? {
         let text = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
@@ -254,11 +276,22 @@ struct FormRate: Equatable {
         return value
     }
 
-    /// The rates with the typed one among them, for the line under the amount.
+    /// The rates with the typed (or auto-fetched) one among them, for the line under the amount.
     func applied(to rates: RateTable, currency: String) -> RateTable {
-        guard let value = value(currency, base: rates.base) else { return rates }
-        var result = rates
-        result.setProvisionalRate(value, for: currency, updatedAt: .distantPast)
-        return result
+        if let value = value(currency, base: rates.base) {
+            var result = rates
+            result.setProvisionalRate(value, for: currency, updatedAt: .distantPast)
+            return result
+        }
+        if let auto = fetched(currency, base: rates.base) {
+            var result = rates
+            result.applyAutomatic(
+                [Subscription.normalizedCurrency(currency): auto.value],
+                asOf: auto.asOf,
+                checkedAt: rates.lastCheckedAt ?? auto.asOf
+            )
+            return result
+        }
+        return rates
     }
 }

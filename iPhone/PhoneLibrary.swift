@@ -1,5 +1,6 @@
 import Foundation
 import OboloCore
+import OboloImport
 import Observation
 
 @MainActor
@@ -26,6 +27,10 @@ final class PhoneLibrary {
     let logos: PhoneLogoFiles
     /// Looks logos up for the form.
     let logoFetcher: any LogoFetching
+    /// Email & file import coordinator, kept alive while sheets close.
+    let mailImport = MailImport()
+    /// Presentation state for the Import sheet and sheets opened from it.
+    let importRouter = PhoneImportRouter()
     private let rateService: any RateFetching
     /// Where this phone keeps when it last had an answer that changed no rate: not worth a
     /// write of the library.
@@ -158,20 +163,27 @@ final class PhoneLibrary {
     @discardableResult
     func save(
         _ draft: SubscriptionDraft, replacing original: Subscription? = nil, copying source: Subscription? = nil,
-        logo: FormLogo.Found? = nil, rate: (currency: String, base: String, value: Decimal)? = nil
+        logo: FormLogo.Found? = nil,
+        rate: (currency: String, base: String, value: Decimal)? = nil,
+        automaticRate: (currency: String, base: String, value: Decimal, asOf: Date)? = nil
     ) async throws -> Subscription {
         guard let subscription = draft.subscription() else { throw WriteError.invalidDraft }
         if let original, original.id != subscription.id { throw WriteError.invalidDraft }
 
         return try await queuedWrite { latest in
-            try await write(subscription, over: latest, replacing: original, copying: source, logo: logo, rate: rate)
+            try await write(
+                subscription, over: latest, replacing: original, copying: source,
+                logo: logo, rate: rate, automaticRate: automaticRate
+            )
         }
     }
 
     /// Save's write, in its turn, against the library as it is now.
     private func write(
         _ subscription: Subscription, over latest: StoreDocument, replacing original: Subscription?, copying source: Subscription?,
-        logo: FormLogo.Found?, rate: (currency: String, base: String, value: Decimal)?
+        logo: FormLogo.Found?,
+        rate: (currency: String, base: String, value: Decimal)?,
+        automaticRate: (currency: String, base: String, value: Decimal, asOf: Date)?
     ) async throws -> Subscription {
         var subscription = subscription
         let stored = latest.subscription(id: subscription.id)
@@ -215,6 +227,14 @@ final class PhoneLibrary {
         var rates = latest.rates
         if let rate, rate.base == rates.base {
             rates.setProvisionalRate(rate.value, for: rate.currency, updatedAt: DocumentStore.storedDate(today))
+        } else if let automaticRate, automaticRate.base == rates.base, !rates.hasRate(for: automaticRate.currency) {
+            let checked = DocumentStore.storedDate(today)
+            rates.applyAutomatic(
+                [Subscription.normalizedCurrency(automaticRate.currency): automaticRate.value],
+                asOf: automaticRate.asOf,
+                checkedAt: rates.lastCheckedAt ?? checked
+            )
+            if rates.lastCheckedAt == nil { rates.lastCheckedAt = checked }
         }
         if subscription != stored || rates != latest.rates {
             var next = latest
@@ -294,6 +314,19 @@ final class PhoneLibrary {
     }
 
     // MARK: Exchange rates
+
+    /// Fetches a single ECB reference rate on demand (for example while the Add sheet opens
+    /// on a foreign currency not yet in the library), without writing anything to disk.
+    func fetchAutomaticRate(for currency: String) async -> (value: Decimal, asOf: Date)? {
+        guard isLoaded, loadError == nil, document.settings.autoUpdateRates else { return nil }
+        let code = Subscription.normalizedCurrency(currency)
+        let base = document.rates.base
+        guard code.count == 3, code != base, !document.rates.hasRate(for: code) else { return nil }
+        guard let result = try? await rateService.fetch(base: base, symbols: [code]),
+              let value = result.ratesToBase[code], value > 0
+        else { return nil }
+        return (value, result.asOf)
+    }
 
     /// Requests reference rates for the library. Force bypasses the age limit.
     func refreshRates(force: Bool = false) async {
