@@ -1,10 +1,9 @@
 import Foundation
-import IMAPCommands
+import Network
 import NIOCore
 import NIOIMAP
-import NIOPosix
-import NIOSSL
 import OSLog
+import Security
 
 // Domain types, errors, error classification, and folder/envelope models for the IMAP reader.
 
@@ -137,9 +136,8 @@ enum IMAPFailure {
         switch error {
         case let error as EmailError:
             return error
-        case let error as IMAPConnection.Error:
+        case let error as IMAPTransportError:
             switch error {
-            case .connectionFailed(let underlying): return map(underlying, connecting: connecting)
             case .unexpectedGreeting: return .unexpectedServer
             case .connectionClosed, .missingTaggedResponse, .unknownTag: return connecting ? .unexpectedServer : .connectionLost
             }
@@ -147,31 +145,18 @@ enum IMAPFailure {
             return connecting ? .unexpectedServer : .unreadableResponse
         case is IMAPDecoderError:
             return connecting ? .unexpectedServer : .unreadableResponse
-        case let error as NIOSSLError:
+        case let error as NWError:
             switch error {
-            case .handshakeFailed(let underlying):
-                return String(describing: underlying).contains("CERTIFICATE_VERIFY_FAILED") ? .certificateNotTrusted : .unexpectedServer
-            case .unableToValidateCertificate, .noCertificateToValidate, .cannotMatchULabel:
-                return .certificateNotTrusted
-            case .uncleanShutdown:
-                return connecting ? .unexpectedServer : .connectionLost
+            case .dns:
+                return .serverNotFound
+            case .tls(let status):
+                return Self.isCertificateError(status) ? .certificateNotTrusted : .unexpectedServer
+            case .posix(let code):
+                if code == .ETIMEDOUT { return .timedOut }
+                return connecting ? .couldNotConnect : .connectionLost
             default:
-                return connecting ? .unexpectedServer : .connectionLost
+                return connecting ? .couldNotConnect : .connectionLost
             }
-        case let error as NIOSSLExtraError:
-            if case .failedToValidateHostname = error { return .certificateNotTrusted }
-            return .couldNotConnect
-        case let error as NIOConnectionError:
-            if error.connectionErrors.isEmpty, error.dnsAError != nil || error.dnsAAAAError != nil { return .serverNotFound }
-            if error.connectionErrors.contains(where: { failure in
-                if case ChannelError.connectTimeout = failure.error { return true }
-                return false
-            }) {
-                return .timedOut
-            }
-            return .couldNotConnect
-        case is SocketAddressError:
-            return .serverNotFound
         case let error as ChannelError:
             if case .connectTimeout = error { return .timedOut }
             return connecting ? .couldNotConnect : .connectionLost
@@ -179,6 +164,33 @@ enum IMAPFailure {
             return connecting ? .couldNotConnect : .connectionLost
         default:
             return connecting ? .couldNotConnect : .connectionLost
+        }
+    }
+
+    private static func isCertificateError(_ status: OSStatus) -> Bool {
+        switch status {
+        case errSSLXCertChainInvalid,
+             errSSLBadCert,
+             errSSLCertExpired,
+             errSSLCertNotYetValid,
+             errSSLUnknownRootCert,
+             errSSLNoRootCert,
+             errSSLHostNameMismatch,
+             errSSLPeerBadCert,
+             errSSLPeerUnsupportedCert,
+             errSSLPeerCertRevoked,
+             errSSLPeerCertExpired,
+             errSSLPeerCertUnknown,
+             errSSLPeerUnknownCA,
+             errSecNotTrusted,
+             errSecHostNameMismatch,
+             errSecCertificateExpired,
+             errSecInvalidRoot,
+             errSecVerifyFailed,
+             errSecCreateChainFailed:
+            return true
+        default:
+            return false
         }
     }
 

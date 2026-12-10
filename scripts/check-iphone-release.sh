@@ -70,6 +70,9 @@ assert debug_modes == ["fetch", "processing", "remote-notification"], (
 assert release_modes == ["fetch", "processing"], (
     f"Unexpected Release UIBackgroundModes: {release_modes!r}"
 )
+assert release_plist.get("ITSAppUsesNonExemptEncryption") is False, (
+    f"Expected ITSAppUsesNonExemptEncryption = false, got {release_plist.get('ITSAppUsesNonExemptEncryption')!r}"
+)
 
 debug_without_modes = {k: v for k, v in debug_plist.items() if k != "UIBackgroundModes"}
 release_without_modes = {k: v for k, v in release_plist.items() if k != "UIBackgroundModes"}
@@ -84,6 +87,19 @@ if [[ -n "$APP_PATH" ]]; then
   plutil -lint "$APP_PATH/PrivacyInfo.xcprivacy"
   plutil -lint "$APP_PATH/Info.plist"
 
+  if [[ -e "$APP_PATH/swift-nio-ssl_NIOSSL.bundle" ]]; then
+    echo "Unexpected swift-nio-ssl_NIOSSL.bundle in Release app (breaks ITSAppUsesNonExemptEncryption = false)" >&2
+    exit 1
+  fi
+  if nm "$APP_PATH/Obolo" 2>/dev/null | grep -qiE 'CNIOBoringSSL|NIOSSL'; then
+    echo "Unexpected BoringSSL / NIOSSL symbols in Release Obolo binary" >&2
+    exit 1
+  fi
+  if strings "$APP_PATH/Obolo" | grep -qiE 'CNIOBoringSSL|BoringSSL'; then
+    echo "Unexpected BoringSSL strings in Release Obolo binary" >&2
+    exit 1
+  fi
+
   python3 - "$APP_PATH/Info.plist" <<'PY'
 import plistlib, sys
 
@@ -92,6 +108,9 @@ with open(sys.argv[1], "rb") as f:
 
 assert info.get("CFBundleIdentifier") == "studio.anguria.obolo.iphone", (
     f"Unexpected CFBundleIdentifier: {info.get('CFBundleIdentifier')!r}"
+)
+assert info.get("ITSAppUsesNonExemptEncryption") is False, (
+    f"Expected Release app ITSAppUsesNonExemptEncryption = false, got {info.get('ITSAppUsesNonExemptEncryption')!r}"
 )
 
 modes = info.get("UIBackgroundModes")

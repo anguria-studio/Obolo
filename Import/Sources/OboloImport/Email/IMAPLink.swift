@@ -1,12 +1,17 @@
 import Foundation
-import IMAPCommands
+import Network
 import NIOCore
 import NIOIMAP
+#if DEBUG
+import NIOPosix
+#endif
+import NIOTransportServices
 import Synchronization
 
 // The read-only IMAP security boundary and single-connection transport.
 // Every command passes through `IMAPLink.run`, which enforces `IMAPCommandPolicy`'s allow-list
-// before anything reaches the wire.
+// before anything reaches the wire. TLS uses Apple's OS Network.framework (`NIOTransportServices`
+// + `NWProtocolTLS`) exclusively — no third-party cryptography or BoringSSL is linked.
 
 // MARK: - Read-only allow-list
 
@@ -37,6 +42,42 @@ enum IMAPCommandPolicy {
     private static func verb(_ command: Command) -> String {
         String(String(describing: command).prefix(while: { $0 != "(" }))
     }
+}
+
+// MARK: - Transport types
+
+enum IMAPEndpoint: Sendable, Equatable, CustomStringConvertible {
+    case host(String, port: UInt16)
+    #if DEBUG
+    case unixDomainSocket(path: String)
+    #endif
+
+    var description: String {
+        switch self {
+        case .host(let host, let port):
+            "\(host):\(port)"
+        #if DEBUG
+        case .unixDomainSocket(let path):
+            "unix:\(path)"
+        #endif
+        }
+    }
+}
+
+struct IMAPConnectionConfiguration: Sendable, Equatable {
+    var endpoint: IMAPEndpoint
+    var useTLS: Bool
+}
+
+struct IMAPGreeting: Sendable {
+    var status: UntaggedStatus
+}
+
+enum IMAPTransportError: Error, Sendable {
+    case unexpectedGreeting
+    case connectionClosed
+    case missingTaggedResponse
+    case unknownTag
 }
 
 // MARK: - One connection
@@ -111,46 +152,90 @@ private final class OneShot<Value: Sendable>: Sendable {
 
 /// One open connection. The only place that sends commands.
 final class IMAPLink: Sendable {
-    private let connection: IMAPConnection
-    let greeting: IMAPConnection.Greeting
-    private let closer: AsyncStream<Void>.Continuation
+    private typealias IMAPChannel = NIOAsyncChannel<Response, IMAPClientHandler.OutboundIn>
+
+    private final class BrokenFlag: Sendable {
+        private let flag = Atomic<Bool>(false)
+        var isBroken: Bool { flag.load(ordering: .relaxed) }
+        func markBroken() { flag.store(true, ordering: .relaxed) }
+    }
+
+    private struct CommandRequest: Sendable {
+        let command: Command
+        let done: OneShot<IMAPReply>
+    }
+
+    let greeting: IMAPGreeting
+    private let commands: AsyncStream<CommandRequest>.Continuation
     private let runner: Task<Void, Never>
-    private let broken = Atomic<Bool>(false)
+    private let broken: BrokenFlag
     /// Most bytes one command may stream, so a hostile server cannot exhaust memory.
     static let maxReplyBytes = 48_000_000
 
-    private init(connection: IMAPConnection, greeting: IMAPConnection.Greeting,
-                 closer: AsyncStream<Void>.Continuation, runner: Task<Void, Never>) {
-        self.connection = connection
+    private init(greeting: IMAPGreeting,
+                 commands: AsyncStream<CommandRequest>.Continuation,
+                 runner: Task<Void, Never>,
+                 broken: BrokenFlag) {
         self.greeting = greeting
-        self.closer = closer
+        self.commands = commands
         self.runner = runner
+        self.broken = broken
     }
 
     deinit { close() }
 
-    var isBroken: Bool { broken.load(ordering: .relaxed) }
+    var isBroken: Bool { broken.isBroken }
 
     /// Connects and waits for the greeting. Every failure is an `EmailError`.
-    static func open(_ configuration: IMAPConnection.Configuration, timeout: Duration) async throws -> IMAPLink {
-        let (closeSignal, closer) = AsyncStream<Void>.makeStream()
-        let ready = OneShot<(IMAPConnection.Greeting, IMAPConnection)>()
+    static func open(_ configuration: IMAPConnectionConfiguration, timeout: Duration) async throws -> IMAPLink {
+        let (requestStream, requestContinuation) = AsyncStream<CommandRequest>.makeStream()
+        let ready = OneShot<IMAPGreeting>()
+        let broken = BrokenFlag()
         let runner = Task.detached {
             do {
-                try await IMAPConnection.withConnection(configuration: configuration) { greeting, connection in
-                    ready.resolve(.success((greeting, connection)))
-                    for await _ in closeSignal {}
+                let channel = try await Self.connectChannel(configuration, timeout: timeout)
+                try await channel.executeThenClose { inbound, outbound in
+                    var iterator = inbound.makeAsyncIterator()
+                    guard let first = try await iterator.next() else {
+                        throw IMAPTransportError.connectionClosed
+                    }
+                    guard case .untagged(.conditionalState(let status)) = first else {
+                        throw IMAPTransportError.unexpectedGreeting
+                    }
+                    ready.resolve(.success(IMAPGreeting(status: status)))
+
+                    var nextTag: UInt64 = 1
+                    for await request in requestStream {
+                        do {
+                            guard let tag = Command.Tag("A\(nextTag)") else {
+                                throw EmailError.connectionLost
+                            }
+                            nextTag &+= 1
+                            try await outbound.write(
+                                .part(.tagged(TaggedCommand(tag: tag, command: request.command)))
+                            )
+                            let reply = try await Self.collect(tag: tag, iterator: &iterator)
+                            request.done.resolve(.success(reply))
+                        } catch {
+                            broken.markBroken()
+                            request.done.resolve(.failure(error))
+                            throw error
+                        }
+                    }
                 }
             } catch {
+                broken.markBroken()
                 ready.resolve(.failure(error))
             }
-            ready.resolve(.failure(EmailError.couldNotConnect))
+            broken.markBroken()
+            ready.resolve(.failure(IMAPTransportError.connectionClosed))
         }
         do {
-            let (greeting, connection) = try await ready.wait(timeout: timeout)
-            return IMAPLink(connection: connection, greeting: greeting, closer: closer, runner: runner)
+            let greeting = try await ready.wait(timeout: timeout)
+            return IMAPLink(greeting: greeting, commands: requestContinuation, runner: runner, broken: broken)
         } catch {
-            closer.finish()
+            broken.markBroken()
+            requestContinuation.finish()
             runner.cancel()
             if error is CancellationError { throw error }
             throw IMAPFailure.classify(error, connecting: true)
@@ -164,39 +249,83 @@ final class IMAPLink: Sendable {
         guard !isBroken else { throw EmailError.connectionLost }
         try Task.checkCancellation()
         let done = OneShot<IMAPReply>()
-        let connection = connection
-        let sender = Task {
-            do {
-                let reply = try await connection.send(command) { _, responses in
-                    try await Self.collect(responses)
-                }
-                done.resolve(.success(reply))
-            } catch {
-                done.resolve(.failure(error))
-            }
+        if case .terminated = commands.yield(CommandRequest(command: command, done: done)) {
+            broken.markBroken()
+            throw EmailError.connectionLost
         }
         do {
             return try await done.wait(timeout: timeout)
         } catch {
-            sender.cancel()
             close()
             if error is CancellationError { throw error }
             throw IMAPFailure.classify(error, connecting: false)
         }
     }
 
-    private static func collect(_ responses: IMAPConnection.ResponseStream) async throws -> IMAPReply {
-        var state: TaggedResponse.State?
+    /// Closes the connection. Commands sent after this fail.
+    func close() {
+        broken.markBroken()
+        commands.finish()
+        runner.cancel()
+    }
+
+    // MARK: Channel bootstrap & collection
+
+    private static func connectChannel(_ configuration: IMAPConnectionConfiguration, timeout: Duration) async throws -> IMAPChannel {
+        let nioTimeout = Self.timeAmount(for: timeout)
+        switch configuration.endpoint {
+        case .host(let host, let port):
+            let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw EmailError.serverNotFound }
+            var bootstrap = NIOTSConnectionBootstrap(group: NIOTSEventLoopGroup.singleton)
+                .connectTimeout(nioTimeout)
+                .channelOption(NIOTSChannelOptions.waitForActivity, value: false)
+            if configuration.useTLS {
+                let tls = NWProtocolTLS.Options()
+                sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+                bootstrap = bootstrap.tlsOptions(tls)
+            }
+            return try await bootstrap.connect(host: trimmed, port: Int(port)) { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(IMAPClientHandler())
+                    return try IMAPChannel(wrappingChannelSynchronously: channel)
+                }
+            }
+        #if DEBUG
+        case .unixDomainSocket(let path):
+            let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .connectTimeout(nioTimeout)
+            return try await bootstrap.connect(unixDomainSocketPath: path) { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(IMAPClientHandler())
+                    return try IMAPChannel(wrappingChannelSynchronously: channel)
+                }
+            }
+        #endif
+        }
+    }
+
+    private static func timeAmount(for duration: Duration) -> TimeAmount {
+        let components = duration.components
+        let millis = components.seconds * 1000 + components.attoseconds / 1_000_000_000_000_000
+        return .milliseconds(max(1, millis))
+    }
+
+    private static func collect(
+        tag: Command.Tag,
+        iterator: inout NIOAsyncChannelInboundStream<Response>.AsyncIterator
+    ) async throws -> IMAPReply {
         var untagged = [ResponsePayload]()
         var messages = [IMAPReply.Message]()
         var current = IMAPReply.Message()
         var streamKey: String?
         var stream = Data()
         var total = 0
-        for try await response in responses {
+        while let response = try await iterator.next() {
             switch response {
             case .tagged(let tagged):
-                state = tagged.state
+                guard tagged.tag == tag else { throw IMAPTransportError.unknownTag }
+                return IMAPReply(state: tagged.state, untagged: untagged, messages: messages)
             case .untagged(let payload):
                 untagged.append(payload)
             case .fatal:
@@ -230,19 +359,11 @@ final class IMAPLink: Sendable {
                 break
             }
         }
-        guard let state else { throw EmailError.connectionLost }
-        return IMAPReply(state: state, untagged: untagged, messages: messages)
+        throw IMAPTransportError.connectionClosed
     }
 
     private static func sectionKey(_ kind: StreamingKind) -> String? {
         guard case .body(let section, _) = kind, section.kind == .complete else { return nil }
         return Array(section.part).map(String.init).joined(separator: ".")
-    }
-
-    /// Closes the connection. Commands sent after this fail.
-    func close() {
-        broken.store(true, ordering: .relaxed)
-        closer.finish()
-        runner.cancel()
     }
 }

@@ -1,11 +1,10 @@
 import CoreGraphics
 import CoreText
 import Foundation
-import IMAPCommands
+import Network
 import NIOCore
 import NIOIMAP
-import NIOPosix
-import NIOSSL
+import Security
 import Testing
 @testable import OboloImport
 
@@ -240,13 +239,15 @@ struct EmailMIMETests {
     }
 
     @Test func connectionFailuresMapToTheirKinds() {
-        #expect(IMAPFailure.classify(SocketAddressError.unknown(host: "imap.example.invalid", port: 993), connecting: true) == .serverNotFound)
-        #expect(IMAPFailure.classify(IMAPConnection.Error.connectionFailed(ChannelError.connectTimeout(.seconds(10))), connecting: true) == .timedOut)
-        #expect(IMAPFailure.classify(IMAPConnection.Error.connectionFailed(IOError(errnoCode: ECONNREFUSED, reason: "connect")), connecting: true) == .couldNotConnect)
-        #expect(IMAPFailure.classify(IMAPConnection.Error.connectionClosed, connecting: false) == .connectionLost)
-        #expect(IMAPFailure.classify(IMAPConnection.Error.connectionClosed, connecting: true) == .unexpectedServer)
-        #expect(IMAPFailure.classify(IMAPConnection.Error.connectionFailed(ByteToMessageDecoderError.PayloadTooLargeError()), connecting: false) == .unreadableResponse)
-        #expect(IMAPFailure.classify(NIOSSLError.unableToValidateCertificate, connecting: true) == .certificateNotTrusted)
+        #expect(IMAPFailure.classify(NWError.dns(DNSServiceErrorType(kDNSServiceErr_NoSuchRecord)), connecting: true) == .serverNotFound)
+        #expect(IMAPFailure.classify(NWError.posix(.ETIMEDOUT), connecting: true) == .timedOut)
+        #expect(IMAPFailure.classify(NWError.posix(.ECONNREFUSED), connecting: true) == .couldNotConnect)
+        #expect(IMAPFailure.classify(IMAPTransportError.connectionClosed, connecting: false) == .connectionLost)
+        #expect(IMAPFailure.classify(IMAPTransportError.connectionClosed, connecting: true) == .unexpectedServer)
+        #expect(IMAPFailure.classify(IMAPTransportError.unexpectedGreeting, connecting: true) == .unexpectedServer)
+        #expect(IMAPFailure.classify(ByteToMessageDecoderError.PayloadTooLargeError(), connecting: false) == .unreadableResponse)
+        #expect(IMAPFailure.classify(NWError.tls(errSSLXCertChainInvalid), connecting: true) == .certificateNotTrusted)
+        #expect(IMAPFailure.classify(NWError.tls(errSSLProtocol), connecting: true) == .unexpectedServer)
         #expect(EmailError.messageUnavailable.isMessageLevel && EmailError.commandRejected.isMessageLevel)
         #expect(!EmailError.connectionLost.isMessageLevel && !EmailError.timedOut.isMessageLevel && !EmailError.signInRefused(serverText: nil).isMessageLevel)
     }
@@ -352,8 +353,8 @@ struct EmailMIMETests {
         let config = IMAPAccountSession.configuration(for: account)
         let endpointText = String(describing: config.endpoint)
         #expect(endpointText.contains("imap.example.com") && !endpointText.contains("\n") && endpointText.contains("993"))
-        #expect(IMAPFailure.classify(NIOSSLExtraError.invalidSNIHostname, connecting: true) == .couldNotConnect)
-        #expect(IMAPFailure.classify(NIOSSLExtraError.failedToValidateHostname, connecting: true) == .certificateNotTrusted)
+        #expect(IMAPFailure.classify(NWError.tls(errSSLHostNameMismatch), connecting: true) == .certificateNotTrusted)
+        #expect(IMAPFailure.classify(NWError.tls(errSecNotTrusted), connecting: true) == .certificateNotTrusted)
     }
 
     @Test func gmailChunkedHandlesEmptyInputAndDuplicateFoldersDeduplicate() {

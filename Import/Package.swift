@@ -14,14 +14,15 @@ let package = Package(
     dependencies: [
         .package(path: "../Core"),
         .package(url: "https://github.com/apple/swift-nio-imap", exact: "0.5.0"),
+        .package(url: "https://github.com/apple/swift-nio-transport-services", exact: "1.28.0"),
     ],
     targets: [
         .target(
             name: "OboloImport",
             dependencies: [
                 .product(name: "OboloCore", package: "Core"),
-                .product(name: "IMAPCommands", package: "swift-nio-imap"),
                 .product(name: "NIOIMAP", package: "swift-nio-imap"),
+                .product(name: "NIOTransportServices", package: "swift-nio-transport-services"),
             ],
             resources: [
                 .process("Catalog/Services.json")
