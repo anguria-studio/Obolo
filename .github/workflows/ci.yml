@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       verify_intel: ${{ steps.filter.outputs.verify_intel }}
+      verify_iphone_packaging: ${{ steps.filter.outputs.verify_iphone_packaging }}
     steps:
       - name: Classify changed files
         id: filter
@@ -30,22 +31,28 @@ jobs:
         run: |
           if [[ "$EVENT_NAME" != "pull_request" ]]; then
             echo "verify_intel=true" >> "$GITHUB_OUTPUT"
+            echo "verify_iphone_packaging=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           files=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')
           verify_intel=false
+          verify_iphone_packaging=false
 
           while IFS= read -r file; do
             [[ -z "$file" ]] && continue
             case "$file" in
+              project-iphone.yml|Configuration/Phone*|OboloiPhone.xcodeproj/*|iPhone/PrivacyInfo.xcprivacy|ci_scripts/*|scripts/check-iphone-release.sh|scripts/install-xcodegen.sh|.github/workflows/ci.yml)
+                verify_iphone_packaging=true ;;
+            esac
+            case "$file" in
+              Configuration/Phone*|iPhone/*|iPhoneTests/*|iPhoneUITests/*|PhoneValidation/*|PhoneValidationTests/*|project-iphone.yml|project-phone-validation.yml|OboloiPhone.xcodeproj/*|ci_scripts/*)
+                ;;
               .github/workflows/ci.yml|Core/*|Shared/*|Configuration/*|licenses/*|App/*|AppTests/*|Obolo.entitlements|project.yml)
                 verify_intel=true ;;
-              iPhone/*|iPhoneTests/*|iPhoneUITests/*|PhoneValidation/*|PhoneValidationTests/*|project-iphone.yml|project-phone-validation.yml)
-                ;;
               Import/*|Tools/*|MailPreview/*|MacImport/*|MailPreviewTests/*|project-mail-preview.yml|project-direct.yml|project-store.yml|scripts/*)
                 ;;
-              docs/*|design/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
+              docs/*|design/*|TestFlight/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
                 ;;
               *)
                 # Unknown top-level path: run verification rather than risk skipping a needed check.
@@ -54,7 +61,8 @@ jobs:
           done <<< "$files"
 
           echo "verify_intel=$verify_intel" >> "$GITHUB_OUTPUT"
-          echo "Changed targets -> verify_intel=$verify_intel"
+          echo "verify_iphone_packaging=$verify_iphone_packaging" >> "$GITHUB_OUTPUT"
+          echo "Changed targets -> verify_intel=$verify_intel verify_iphone_packaging=$verify_iphone_packaging"
 
   # Fast PR check on Intel (no macos-26 arm64 queue). Skipped on iPhone/Import/docs-only PRs.
   verify-intel:
@@ -78,6 +86,27 @@ jobs:
 
       - name: Test the Mac app
         run: xcodebuild -project Obolo.xcodeproj -scheme Obolo -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+
+  # Fast PR check for iPhone Release packaging invariants whenever iPhone packaging files change.
+  iphone-packaging:
+    name: iPhone Release packaging
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.verify_iphone_packaging == 'true'
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Select Xcode 26.3 on macOS 15
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+
+      - name: Check generated iPhone project is up to date
+        run: |
+          ./scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-iphone.yml
+          git diff --exit-code OboloiPhone.xcodeproj/project.pbxproj
+
+      - name: Check iPhone Release build settings and plists
+        run: ./scripts/check-iphone-release.sh --project
 
   # Heavy macos-26 arm64 checks run on main pushes and manual dispatches, not on every PR push.
   verify-arm64:
@@ -119,21 +148,17 @@ jobs:
         run: xcodebuild -scheme OboloCore -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: ./scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen"
 
       - name: Generate the iPhone project
-        run: xcodegen generate --spec project-iphone.yml
+        run: |
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-iphone.yml
 
       - name: Build the Release iPhone app
         run: |
           xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/phone" CODE_SIGNING_ALLOWED=NO build
-          xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone -configuration Release \
-            -destination 'generic/platform=iOS' -showBuildSettings -json |
-            jq -e 'first(.[] | select(.target == "OboloiPhone") | .buildSettings) |
-              (.SWIFT_ACTIVE_COMPILATION_CONDITIONS | split(" ") | index("OBOLO_PHONE_DEV") == null)
-              and ((.CODE_SIGN_ENTITLEMENTS // "") == "")'
-          plutil -lint "$RUNNER_TEMP/phone/Build/Products/Release-iphoneos/Obolo.app/PrivacyInfo.xcprivacy"
+          ./scripts/check-iphone-release.sh --project --app "$RUNNER_TEMP/phone/Build/Products/Release-iphoneos/Obolo.app"
 
       - name: Test the iPhone app on a simulator
         run: |
@@ -158,7 +183,7 @@ jobs:
 
       - name: Build the iPhone validation app
         run: |
-          xcodegen generate --spec project-phone-validation.yml
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-phone-validation.yml
           xcodebuild -project OboloPhoneValidation.xcodeproj -scheme OboloPhoneValidation \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 

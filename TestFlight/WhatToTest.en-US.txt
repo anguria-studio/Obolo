@@ -1,0 +1,10 @@
+Obolo for iPhone — TestFlight Beta
+
+What to test in this build:
+• Home charts (Subscriptions sunburst, Category cube, Months columns), Calendar, and All list
+• Adding and editing subscriptions, including automatic ECB exchange rate lookup for foreign currencies
+• Import from email (Apple Intelligence iPhones), bank CSV statements, PDFs, App Store screenshots, or Photos
+• Background scanning with Lock Screen & Dynamic Island Live Activity (start a multi-file/screenshot or email scan and switch to the Home Screen)
+• Payment reminders and CSV / JSON backup & restore
+
+Note: This first beta is local-only on iPhone (iCloud sync with Obolo for Mac will follow in a later beta).

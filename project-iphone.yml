@@ -66,43 +66,6 @@ targets:
         buildPhase: resources
       - path: App/Resources/Fonts
         buildPhase: resources
-    info:
-      path: build/iPhoneInfo.plist
-      properties:
-        CFBundleDisplayName: Obolo
-        CFBundleShortVersionString: "$(MARKETING_VERSION)"
-        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        UILaunchScreen:
-          UIColorName: LaunchBackground
-        UIAppFonts:
-          - Geist-Regular.ttf
-          - Geist-Medium.ttf
-          - GeistMono-Regular.ttf
-          - GeistMono-Medium.ttf
-        BGTaskSchedulerPermittedIdentifiers:
-          - studio.anguria.obolo.iphone.reminders
-          - studio.anguria.obolo.iphone.import-scan.*
-        UIBackgroundModes:
-          - fetch
-          - processing
-          - remote-notification
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
-        LSSupportsOpeningDocumentsInPlace: false
-        CFBundleDocumentTypes:
-          - CFBundleTypeName: PDF Document
-            LSHandlerRank: Alternate
-            LSItemContentTypes:
-              - com.adobe.pdf
-          - CFBundleTypeName: Comma-Separated Values
-            LSHandlerRank: Alternate
-            LSItemContentTypes:
-              - public.comma-separated-values-text
-              - public.plain-text
-          - CFBundleTypeName: Image
-            LSHandlerRank: Alternate
-            LSItemContentTypes:
-              - public.image
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.iphone
@@ -117,6 +80,9 @@ targets:
       configs:
         Debug:
           CODE_SIGN_ENTITLEMENTS: Configuration/Phone.entitlements
+          INFOPLIST_FILE: Configuration/Phone-Debug-Info.plist
+        Release:
+          INFOPLIST_FILE: Configuration/Phone-Release-Info.plist
 
   OboloiPhoneTests:
     templates:

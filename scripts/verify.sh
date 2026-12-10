@@ -31,12 +31,8 @@ run_iphone() {
     -destination 'generic/platform=iOS' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
 
   echo "==> Checking OboloiPhone Release invariants"
-  xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone -configuration Release \
-    -destination 'generic/platform=iOS' -showBuildSettings -json |
-    jq -e 'first(.[] | select(.target == "OboloiPhone") | .buildSettings) |
-      (.SWIFT_ACTIVE_COMPILATION_CONDITIONS | split(" ") | index("OBOLO_PHONE_DEV") == null)
-      and ((.CODE_SIGN_ENTITLEMENTS // "") == "")' >/dev/null
-  plutil -lint "$derived/Build/Products/Release-iphoneos/Obolo.app/PrivacyInfo.xcprivacy"
+  "$ROOT/scripts/check-iphone-release.sh" --project --app "$derived/Build/Products/Release-iphoneos/Obolo.app"
+  rm -rf "$derived"
 }
 
 run_mac() {
