@@ -81,8 +81,10 @@ targets:
           - GeistMono-Medium.ttf
         BGTaskSchedulerPermittedIdentifiers:
           - studio.anguria.obolo.iphone.reminders
+          - studio.anguria.obolo.iphone.import-scan.*
         UIBackgroundModes:
           - fetch
+          - processing
           - remote-notification
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

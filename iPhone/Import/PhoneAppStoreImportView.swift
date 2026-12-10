@@ -170,14 +170,7 @@ struct PhoneAppStoreImportView: View {
             isLoadingPhotos = false
             pickedItems = []
         }
-        var payloads: [(name: String, data: Data)] = []
-        for (index, item) in items.enumerated() {
-            if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
-                payloads.append((name: "Screenshot-\(index + 1).\(ext)", data: data))
-            }
-        }
-        let urls = PhoneImportStaging.stage(images: payloads)
+        let urls = await PhoneImportStaging.stage(photoItems: items, prefix: "Screenshot")
         guard !urls.isEmpty else { return }
         onPickedScreenshots(urls)
     }

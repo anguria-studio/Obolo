@@ -7,6 +7,7 @@ import SwiftUI
 struct PhoneImportResultsView: View {
     let model: PhoneLibrary
     let onAddFiles: () -> Void
+    let onAddPhotos: () -> Void
     let onAppStoreScreenshots: () -> Void
     let onClose: () -> Void
 
@@ -79,7 +80,12 @@ struct PhoneImportResultsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     if !isSearching {
-                        summaryCard(found: groups.main.count, toCheck: toCheck, added: addedCount)
+                        if PhoneImportSummary.showsSummaryCard(
+                            modelAvailable: finder.modelAvailable,
+                            hasMail: finder.hasMail
+                        ) {
+                            summaryCard(found: groups.main.count, toCheck: toCheck, added: addedCount)
+                        }
                         interruptionNotice
                         fileNotices
                     }
@@ -115,6 +121,7 @@ struct PhoneImportResultsView: View {
         .background(PhoneDS.Palette.bg100)
         .confirmationDialog("Add files", isPresented: $asksAddSource, titleVisibility: .visible) {
             Button("Choose files…") { onAddFiles() }
+            Button("Choose from Photos…") { onAddPhotos() }
             Button("App Store screenshots…") { onAppStoreScreenshots() }
             Button("Cancel", role: .cancel) {}
         }

@@ -9,6 +9,7 @@ struct PhoneImportStartView: View {
     let model: PhoneLibrary
     let onAppStore: () -> Void
     let onChooseFiles: () -> Void
+    let onChoosePhotos: () -> Void
     let onClose: () -> Void
 
     @State private var accountToRemove: SavedEmailAccount?
@@ -260,11 +261,11 @@ struct PhoneImportStartView: View {
         }
     }
 
-    // MARK: - Files Section
+    // MARK: - Files & Photos Section
 
     private var filesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: "Files")
+            Text(verbatim: "Files & photos")
                 .phoneLabel(size: 11)
                 .padding(.leading, 16)
                 .accessibilityAddTraits(.isHeader)
@@ -274,7 +275,7 @@ struct PhoneImportStartView: View {
                     HStack(spacing: 12) {
                         SettingsLines(
                             title: "Choose files…",
-                            detail: modelAvailable ? "PDF · CSV · Images" : "CSV · Screenshots"
+                            detail: modelAvailable ? "PDF · CSV · Images" : "Bank CSV · Statements"
                         )
                         Image(systemName: "chevron.right")
                             .phoneSymbol(11, weight: .medium)
@@ -289,10 +290,30 @@ struct PhoneImportStartView: View {
                 .buttonStyle(.plain)
                 .disabled(!mailImport.canChooseFiles)
                 .accessibilityIdentifier("import-choose-files")
+
+                Button(action: onChoosePhotos) {
+                    HStack(spacing: 12) {
+                        SettingsLines(
+                            title: "Choose from Photos…",
+                            detail: modelAvailable ? "Screenshots · Receipts · Invoices" : "Screenshots of a subscriptions list"
+                        )
+                        Image(systemName: "chevron.right")
+                            .phoneSymbol(11, weight: .medium)
+                            .foregroundStyle(PhoneDS.Palette.inkMuted)
+                            .frame(minWidth: 16)
+                    }
+                    .padding(.horizontal, 16)
+                    .largerTextPadding()
+                    .frame(minHeight: 60)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!mailImport.canChooseFiles)
+                .accessibilityIdentifier("import-choose-photos")
             }
 
             Text(verbatim: modelAvailable
-                 ? "Or share a statement or invoice to Obolo from Files, Mail or Safari."
+                 ? "Or share a statement, invoice or screenshot to Obolo from Files, Photos, Mail or Safari."
                  : "PDFs and other images need Apple Intelligence too. A CSV from your bank, and screenshots of a subscriptions list, work here.")
                 .font(PhoneDS.font(.sans, 13))
                 .foregroundStyle(PhoneDS.Palette.inkMuted)

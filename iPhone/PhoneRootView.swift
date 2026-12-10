@@ -140,7 +140,11 @@ struct PhoneRootView: View {
             if let theme { PhoneTheme(theme).remember(in: .standard) }
         }
         .onChange(of: ReminderRoute.shared.subscription, initial: true) { openReminded() }
-        .onChange(of: model.isLoaded) { openReminded() }
+        .onChange(of: ReminderRoute.shared.wantsImport, initial: true) { openImportNoticeIfRequested() }
+        .onChange(of: model.isLoaded) {
+            openReminded()
+            openImportNoticeIfRequested()
+        }
         #if DEBUG
         .onAppear {
             switch UserDefaults.standard.string(forKey: "tab") {
@@ -312,6 +316,12 @@ struct PhoneRootView: View {
 
     /// A tapped reminder's subscription, once the library is there and nothing is open over it.
     /// What only shows something closes for it; a form is never closed on what was typed.
+    private func openImportNoticeIfRequested() {
+        guard model.isLoaded, ReminderRoute.shared.wantsImport else { return }
+        ReminderRoute.shared.wantsImport = false
+        presentImport()
+    }
+
     private func openReminded() {
         guard model.isLoaded else { return }
         switch ReminderRoute.shared.next(under: reminderCover, isAvailable: { model.subscription($0) != nil }) {

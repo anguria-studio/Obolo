@@ -8,6 +8,8 @@ final class ReminderRoute {
     static let shared = ReminderRoute()
 
     var subscription: Subscription.ID?
+    /// Set when the user taps an Import completion notification so the root shell opens Import.
+    var wantsImport = false
     private(set) var roomWanted: Subscription.ID?
 
     var isWaitingForRoom: Bool { roomWanted != nil && roomWanted == subscription }
