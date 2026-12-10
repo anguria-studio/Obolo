@@ -324,6 +324,9 @@ struct PhoneImportPhase2Tests {
         #expect(PhoneImportSummary.title(hasMail: false, filesRead: 0) == "Import")
         #expect(PhoneImportSummary.durationText(elapsed: 0.4) == nil)
         #expect(PhoneImportSummary.durationText(elapsed: 540) == "9 min")
+        #expect(!PhoneImportSummary.showsSummaryCard(modelAvailable: false, hasMail: false))
+        #expect(PhoneImportSummary.showsSummaryCard(modelAvailable: true, hasMail: false))
+        #expect(PhoneImportSummary.showsSummaryCard(modelAvailable: false, hasMail: true))
     }
 
     @Test("Live Activity snapshot tracks email, file, and monotonic progress cleanly")

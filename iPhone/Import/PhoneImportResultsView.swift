@@ -80,7 +80,12 @@ struct PhoneImportResultsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     if !isSearching {
-                        summaryCard(found: groups.main.count, toCheck: toCheck, added: addedCount)
+                        if PhoneImportSummary.showsSummaryCard(
+                            modelAvailable: finder.modelAvailable,
+                            hasMail: finder.hasMail
+                        ) {
+                            summaryCard(found: groups.main.count, toCheck: toCheck, added: addedCount)
+                        }
                         interruptionNotice
                         fileNotices
                     }

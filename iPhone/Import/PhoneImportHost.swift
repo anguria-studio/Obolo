@@ -131,6 +131,12 @@ enum PhoneImportSummary {
         guard elapsed >= 1 else { return nil }
         return MailFinderPresentation.duration(elapsed)
     }
+
+    /// On devices without Apple Intelligence (files/screenshots only), "New scan" would only
+    /// repeat the pickers already in the bottom "Add files…" bar, so omit the summary card.
+    static func showsSummaryCard(modelAvailable: Bool, hasMail: Bool) -> Bool {
+        modelAvailable || hasMail
+    }
 }
 
 /// Live title, subtitle, and `NSProgress` counts fed to iOS 26's `BGContinuedProcessingTask`
