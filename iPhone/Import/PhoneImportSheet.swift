@@ -1,5 +1,6 @@
 import OboloCore
 import OboloImport
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -11,6 +12,8 @@ struct PhoneImportSheet: View {
 
     @State private var showsAppStore = false
     @State private var picksFiles = false
+    @State private var picksPhotos = false
+    @State private var pickedPhotos: [PhotosPickerItem] = []
     @Environment(\.dismiss) private var dismiss
 
     private var mailImport: MailImport { model.mailImport }
@@ -20,6 +23,10 @@ struct PhoneImportSheet: View {
         mailImport.finder.modelAvailable
             ? PhoneImportStaging.fullFileTypes
             : PhoneImportStaging.fallbackFileTypes
+    }
+
+    private var photoFilter: PHPickerFilter {
+        mailImport.finder.modelAvailable ? .images : .screenshots
     }
 
     var body: some View {
@@ -40,6 +47,7 @@ struct PhoneImportSheet: View {
                         model: model,
                         onAppStore: { showsAppStore = true },
                         onChooseFiles: { picksFiles = true },
+                        onChoosePhotos: { picksPhotos = true },
                         onClose: { dismiss() }
                     )
                 case .account:
@@ -54,6 +62,7 @@ struct PhoneImportSheet: View {
                         PhoneImportResultsView(
                             model: model,
                             onAddFiles: { picksFiles = true },
+                            onAddPhotos: { picksPhotos = true },
                             onAppStoreScreenshots: { showsAppStore = true },
                             onClose: { dismiss() }
                         )
@@ -71,6 +80,22 @@ struct PhoneImportSheet: View {
             let staged = PhoneImportStaging.stage(urls: urls)
             guard !staged.isEmpty else { return }
             mailImport.readFiles(staged)
+        }
+        .photosPicker(
+            isPresented: $picksPhotos,
+            selection: $pickedPhotos,
+            maxSelectionCount: 20,
+            matching: photoFilter,
+            photoLibrary: .shared()
+        )
+        .onChange(of: pickedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            pickedPhotos = []
+            Task {
+                let staged = await PhoneImportStaging.stage(photoItems: items, prefix: "Photo")
+                guard !staged.isEmpty else { return }
+                mailImport.readFiles(staged)
+            }
         }
         .sheet(
             item: Binding(get: { router.modal }, set: { router.modal = $0 }),

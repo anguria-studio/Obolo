@@ -1,6 +1,7 @@
 import BackgroundTasks
 import Foundation
 import OboloImport
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -84,16 +85,19 @@ final class PhoneImportBackground {
         let initial = currentSnapshot(for: mailImport)
         highWaterUnits = initial.completedUnits
 
-        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: sessionID, using: nil) { [weak self] task in
-            guard let continued = task as? BGContinuedProcessingTask else {
-                task.setTaskCompleted(success: false)
-                return
+        let registered = Self.registerContinuedTask(
+            identifier: sessionID,
+            onLaunch: { [weak self] box in
+                Task { @MainActor in
+                    self?.attachContinuedTask(box, sessionID: sessionID)
+                }
+            },
+            onExpire: { [weak self] in
+                Task { @MainActor in
+                    self?.handleExpiration(sessionID: sessionID)
+                }
             }
-            let box = ContinuedTaskBox(continued)
-            Task { @MainActor in
-                self?.attachContinuedTask(box, sessionID: sessionID)
-            }
-        }
+        )
 
         guard registered else { return }
 
@@ -128,16 +132,31 @@ final class PhoneImportBackground {
         }
 
         activeTask = box
-        box.task.expirationHandler = { [weak self] in
-            Task { @MainActor in
-                self?.handleExpiration(sessionID: sessionID)
-            }
-        }
 
         // Continued processing now owns background execution; release the short fallback task.
         endFallbackTask()
         pushLiveProgress(for: mailImport)
         startHeartbeat()
+    }
+
+    /// Registers the continued processing task and sets `expirationHandler` from a `nonisolated`
+    /// context so Swift 6 never attaches a `@MainActor` queue assertion (`_dispatch_assert_queue_fail`)
+    /// to Obj-C callbacks invoked on a background queue.
+    private nonisolated static func registerContinuedTask(
+        identifier: String,
+        onLaunch: @escaping @Sendable (ContinuedTaskBox) -> Void,
+        onExpire: @escaping @Sendable () -> Void
+    ) -> Bool {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            guard let continued = task as? BGContinuedProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            continued.expirationHandler = {
+                onExpire()
+            }
+            onLaunch(ContinuedTaskBox(continued))
+        }
     }
 
     private func handleExpiration(sessionID: String) {
@@ -273,6 +292,24 @@ enum PhoneImportStaging {
         for item in images {
             let dest = uniqueURL(in: batch, named: item.name)
             if (try? item.data.write(to: dest, options: .atomic)) != nil {
+                staged.append(dest)
+            }
+        }
+        return staged
+    }
+
+    /// Streams each `PhotosPickerItem` straight to a staged file on disk one at a time so
+    /// picking up to 20 high-res screenshots never holds all raw buffers in memory at once.
+    static func stage(photoItems: [PhotosPickerItem], prefix: String = "Photo") async -> [URL] {
+        guard !photoItems.isEmpty else { return [] }
+        let batch = rootDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
+        var staged: [URL] = []
+        for (index, item) in photoItems.enumerated() {
+            guard let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty else { continue }
+            let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
+            let dest = uniqueURL(in: batch, named: "\(prefix)-\(index + 1).\(ext)")
+            if (try? data.write(to: dest, options: .atomic)) != nil {
                 staged.append(dest)
             }
         }
