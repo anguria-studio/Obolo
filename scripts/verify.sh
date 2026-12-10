@@ -37,6 +37,12 @@ run_iphone() {
       (.SWIFT_ACTIVE_COMPILATION_CONDITIONS | split(" ") | index("OBOLO_PHONE_DEV") == null)
       and ((.CODE_SIGN_ENTITLEMENTS // "") == "")' >/dev/null
   plutil -lint "$derived/Build/Products/Release-iphoneos/Obolo.app/PrivacyInfo.xcprivacy"
+  local info="$derived/Build/Products/Release-iphoneos/Obolo.app/Info.plist"
+  test "$(plutil -extract ITSAppUsesNonExemptEncryption raw -o - "$info")" = false
+  if plutil -convert json -o - "$info" | jq -e '(.UIBackgroundModes // []) | index("remote-notification") != null' >/dev/null; then
+    echo "Unexpected remote-notification background mode in Release iPhone Info.plist" >&2
+    exit 1
+  fi
 }
 
 run_mac() {

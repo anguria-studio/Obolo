@@ -777,6 +777,7 @@
 				481B76558D05C117D27DA4FB /* Sources */,
 				54C592792BFD285D11C4189C /* Resources */,
 				0883ED4CA9F9490A0561B02B /* Frameworks */,
+				FB0532E7F1457C495F019652 /* Strip dev-only remote-notification mode in Release */,
 			);
 			buildRules = (
 			);
@@ -904,6 +905,28 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		FB0532E7F1457C495F019652 /* Strip dev-only remote-notification mode in Release */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Strip dev-only remote-notification mode in Release";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"$CONFIGURATION\" = \"Release\" ]; then\n  plist=\"$TARGET_BUILD_DIR/$INFOPLIST_PATH\"\n  python3 - \"$plist\" <<'PY'\nimport plistlib, sys\npath = sys.argv[1]\nwith open(path, \"rb\") as f:\n    data = plistlib.load(f)\nmodes = data.get(\"UIBackgroundModes\")\nif isinstance(modes, list) and \"remote-notification\" in modes:\n    data[\"UIBackgroundModes\"] = [m for m in modes if m != \"remote-notification\"]\n    with open(path, \"wb\") as f:\n        plistlib.dump(data, f)\nPY\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		481B76558D05C117D27DA4FB /* Sources */ = {

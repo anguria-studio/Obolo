@@ -45,7 +45,7 @@ jobs:
                 ;;
               Import/*|Tools/*|MailPreview/*|MacImport/*|MailPreviewTests/*|project-mail-preview.yml|project-direct.yml|project-store.yml|scripts/*)
                 ;;
-              docs/*|design/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
+              docs/*|design/*|TestFlight/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
                 ;;
               *)
                 # Unknown top-level path: run verification rather than risk skipping a needed check.
@@ -134,6 +134,12 @@ jobs:
               (.SWIFT_ACTIVE_COMPILATION_CONDITIONS | split(" ") | index("OBOLO_PHONE_DEV") == null)
               and ((.CODE_SIGN_ENTITLEMENTS // "") == "")'
           plutil -lint "$RUNNER_TEMP/phone/Build/Products/Release-iphoneos/Obolo.app/PrivacyInfo.xcprivacy"
+          info="$RUNNER_TEMP/phone/Build/Products/Release-iphoneos/Obolo.app/Info.plist"
+          test "$(plutil -extract ITSAppUsesNonExemptEncryption raw -o - "$info")" = false
+          if plutil -convert json -o - "$info" | jq -e '(.UIBackgroundModes // []) | index("remote-notification") != null' >/dev/null; then
+            echo "Unexpected remote-notification background mode in Release iPhone Info.plist" >&2
+            exit 1
+          fi
 
       - name: Test the iPhone app on a simulator
         run: |

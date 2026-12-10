@@ -72,6 +72,7 @@ targets:
         CFBundleDisplayName: Obolo
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIAppFonts:
@@ -117,6 +118,24 @@ targets:
       configs:
         Debug:
           CODE_SIGN_ENTITLEMENTS: Configuration/Phone.entitlements
+    postBuildScripts:
+      - name: Strip dev-only remote-notification mode in Release
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CONFIGURATION" = "Release" ]; then
+            plist="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+            python3 - "$plist" <<'PY'
+          import plistlib, sys
+          path = sys.argv[1]
+          with open(path, "rb") as f:
+              data = plistlib.load(f)
+          modes = data.get("UIBackgroundModes")
+          if isinstance(modes, list) and "remote-notification" in modes:
+              data["UIBackgroundModes"] = [m for m in modes if m != "remote-notification"]
+              with open(path, "wb") as f:
+                  plistlib.dump(data, f)
+          PY
+          fi
 
   OboloiPhoneTests:
     templates:
