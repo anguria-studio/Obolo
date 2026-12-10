@@ -5,10 +5,9 @@ if [ "${CI_XCODEBUILD_EXIT_CODE:-1}" != "0" ]; then
     exit 0
 fi
 
-cd "$CI_PRIMARY_REPOSITORY_PATH"
-
 case "${CI_XCODEBUILD_ACTION:-}" in
     archive)
+        cd "$CI_PRIMARY_REPOSITORY_PATH"
         if [ -n "${CI_ARCHIVE_PATH:-}" ]; then
             ./scripts/check-iphone-release.sh --project --app "$CI_ARCHIVE_PATH/Products/Applications/Obolo.app"
         else
@@ -17,6 +16,7 @@ case "${CI_XCODEBUILD_ACTION:-}" in
         ;;
     build)
         if [ "${CI_XCODE_SCHEME:-}" = "OboloiPhone" ]; then
+            cd "$CI_PRIMARY_REPOSITORY_PATH"
             ./scripts/check-iphone-release.sh --project
             release_derived="$(mktemp -d "${TMPDIR:-/tmp}/obolo-iphone-release-XXXXXX")"
             trap 'rm -rf "$release_derived"' EXIT

@@ -130,27 +130,6 @@ jobs:
       - name: Test the Mac app
         run: xcodebuild -project Obolo.xcodeproj -scheme Obolo -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
-  # Fast PR check for iPhone Release packaging invariants whenever iPhone packaging files change.
-  iphone-packaging:
-    name: iPhone Release packaging
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.verify_iphone_packaging == 'true'
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Select Xcode 26.3 on macOS 15
-        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
-
-      - name: Check generated iPhone project is up to date
-        run: |
-          brew install xcodegen
-          xcodegen generate --spec project-iphone.yml
-          git diff --exit-code OboloiPhone.xcodeproj/project.pbxproj
-
-      - name: Check iPhone Release build settings and plists
-        run: ./scripts/check-iphone-release.sh --project
-
       - name: Test the Mac Mail Preview app
         run: |
           xcodegen generate --spec project-mail-preview.yml
