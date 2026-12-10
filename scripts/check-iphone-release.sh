@@ -91,14 +91,25 @@ if [[ -n "$APP_PATH" ]]; then
     echo "Unexpected swift-nio-ssl_NIOSSL.bundle in Release app (breaks ITSAppUsesNonExemptEncryption = false)" >&2
     exit 1
   fi
-  if nm "$APP_PATH/Obolo" 2>/dev/null | grep -qiE 'CNIOBoringSSL|NIOSSL'; then
-    echo "Unexpected BoringSSL / NIOSSL symbols in Release Obolo binary" >&2
+  if [[ ! -f "$APP_PATH/Obolo" ]]; then
+    echo "Missing Release binary at $APP_PATH/Obolo" >&2
     exit 1
   fi
-  if strings "$APP_PATH/Obolo" | grep -qiE 'CNIOBoringSSL|BoringSSL'; then
-    echo "Unexpected BoringSSL strings in Release Obolo binary" >&2
-    exit 1
-  fi
+  python3 - "$APP_PATH/Obolo" <<'PY'
+import re, subprocess, sys
+
+binary = sys.argv[1]
+for cmd, pattern, label in (
+    (["nm", binary], re.compile(rb"CNIOBoringSSL|NIOSSL", re.IGNORECASE), "BoringSSL / NIOSSL symbols"),
+    (["strings", binary], re.compile(rb"CNIOBoringSSL|BoringSSL", re.IGNORECASE), "BoringSSL strings"),
+):
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        err = result.stderr.decode("utf-8", errors="replace").strip()
+        sys.exit(f"{cmd[0]} failed on {binary}: {err or result.returncode}")
+    if pattern.search(result.stdout):
+        sys.exit(f"Unexpected {label} in Release Obolo binary")
+PY
 
   python3 - "$APP_PATH/Info.plist" <<'PY'
 import plistlib, sys
