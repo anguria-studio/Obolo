@@ -1,5 +1,4 @@
 import Foundation
-import IMAPCommands
 import NIOCore
 import NIOIMAP
 import OSLog
@@ -33,16 +32,18 @@ actor IMAPAccountSession {
     var isGmail: Bool { capabilities.contains("x-gm-ext-1") }
     var hasExtendedSearch: Bool { capabilities.contains("esearch") }
 
-    /// The configuration for this account: TLS always, never the library's wire tracing.
-    nonisolated static func configuration(for account: EmailAccount) -> IMAPConnection.Configuration {
+    /// The configuration for this account: TLS always, never wire tracing.
+    nonisolated static func configuration(for account: EmailAccount) -> IMAPConnectionConfiguration {
         #if DEBUG
         if let path = account.localTestSocket {
-            return IMAPConnection.Configuration(endpoint: .unixDomainSocket(path: path), useTLS: false, logging: .noLogging)
+            return IMAPConnectionConfiguration(endpoint: .unixDomainSocket(path: path), useTLS: false)
         }
         #endif
         let port: UInt16 = (1...65535).contains(account.port) ? UInt16(account.port) : 993
-        return IMAPConnection.Configuration(hostname: account.host.trimmingCharacters(in: .whitespacesAndNewlines), port: port,
-                                            useTLS: true, logging: .noLogging)
+        return IMAPConnectionConfiguration(
+            endpoint: .host(account.host.trimmingCharacters(in: .whitespacesAndNewlines), port: port),
+            useTLS: true
+        )
     }
 
     // MARK: Serial use

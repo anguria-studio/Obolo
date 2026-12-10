@@ -1,5 +1,5 @@
 {
-  "originHash" : "dc9734d28a628be87d42431bb36f69c2f54e16d882e90d4f4259923f091fa37f",
+  "originHash" : "9a5d1d31461f037bb306ffbf87796d5d68ab4d0f583930530204697869b74130",
   "pins" : [
     {
       "identity" : "swift-algorithms",
@@ -134,6 +134,15 @@
       "state" : {
         "revision" : "e6f8ff479955f619238063b7897269997e739fa6",
         "version" : "2.37.8"
+      }
+    },
+    {
+      "identity" : "swift-nio-transport-services",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-nio-transport-services",
+      "state" : {
+        "revision" : "67787bb645a5e67d2edcdfbe48a216cc549222d5",
+        "version" : "1.28.0"
       }
     },
     {

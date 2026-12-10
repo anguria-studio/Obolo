@@ -70,6 +70,9 @@ assert debug_modes == ["fetch", "processing", "remote-notification"], (
 assert release_modes == ["fetch", "processing"], (
     f"Unexpected Release UIBackgroundModes: {release_modes!r}"
 )
+assert release_plist.get("ITSAppUsesNonExemptEncryption") is False, (
+    f"Expected ITSAppUsesNonExemptEncryption = false, got {release_plist.get('ITSAppUsesNonExemptEncryption')!r}"
+)
 
 debug_without_modes = {k: v for k, v in debug_plist.items() if k != "UIBackgroundModes"}
 release_without_modes = {k: v for k, v in release_plist.items() if k != "UIBackgroundModes"}
@@ -84,6 +87,30 @@ if [[ -n "$APP_PATH" ]]; then
   plutil -lint "$APP_PATH/PrivacyInfo.xcprivacy"
   plutil -lint "$APP_PATH/Info.plist"
 
+  if [[ -e "$APP_PATH/swift-nio-ssl_NIOSSL.bundle" ]]; then
+    echo "Unexpected swift-nio-ssl_NIOSSL.bundle in Release app (breaks ITSAppUsesNonExemptEncryption = false)" >&2
+    exit 1
+  fi
+  if [[ ! -f "$APP_PATH/Obolo" ]]; then
+    echo "Missing Release binary at $APP_PATH/Obolo" >&2
+    exit 1
+  fi
+  python3 - "$APP_PATH/Obolo" <<'PY'
+import re, subprocess, sys
+
+binary = sys.argv[1]
+for cmd, pattern, label in (
+    (["nm", binary], re.compile(rb"CNIOBoringSSL|NIOSSL", re.IGNORECASE), "BoringSSL / NIOSSL symbols"),
+    (["strings", binary], re.compile(rb"CNIOBoringSSL|BoringSSL", re.IGNORECASE), "BoringSSL strings"),
+):
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        err = result.stderr.decode("utf-8", errors="replace").strip()
+        sys.exit(f"{cmd[0]} failed on {binary}: {err or result.returncode}")
+    if pattern.search(result.stdout):
+        sys.exit(f"Unexpected {label} in Release Obolo binary")
+PY
+
   python3 - "$APP_PATH/Info.plist" <<'PY'
 import plistlib, sys
 
@@ -92,6 +119,9 @@ with open(sys.argv[1], "rb") as f:
 
 assert info.get("CFBundleIdentifier") == "studio.anguria.obolo.iphone", (
     f"Unexpected CFBundleIdentifier: {info.get('CFBundleIdentifier')!r}"
+)
+assert info.get("ITSAppUsesNonExemptEncryption") is False, (
+    f"Expected Release app ITSAppUsesNonExemptEncryption = false, got {info.get('ITSAppUsesNonExemptEncryption')!r}"
 )
 
 modes = info.get("UIBackgroundModes")
