@@ -183,7 +183,7 @@ jobs:
 
       - name: Build the iPhone validation app
         run: |
-          xcodegen generate --spec project-phone-validation.yml
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-phone-validation.yml
           xcodebuild -project OboloPhoneValidation.xcodeproj -scheme OboloPhoneValidation \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 
