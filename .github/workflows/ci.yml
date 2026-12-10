@@ -42,7 +42,7 @@ jobs:
           while IFS= read -r file; do
             [[ -z "$file" ]] && continue
             case "$file" in
-              project-iphone.yml|Configuration/Phone*|OboloiPhone.xcodeproj/*|iPhone/PrivacyInfo.xcprivacy|ci_scripts/*|scripts/check-iphone-release.sh|.github/workflows/ci.yml)
+              project-iphone.yml|Configuration/Phone*|OboloiPhone.xcodeproj/*|iPhone/PrivacyInfo.xcprivacy|ci_scripts/*|scripts/check-iphone-release.sh|scripts/install-xcodegen.sh|.github/workflows/ci.yml)
                 verify_iphone_packaging=true ;;
             esac
             case "$file" in
@@ -101,8 +101,8 @@ jobs:
 
       - name: Check generated iPhone project is up to date
         run: |
-          brew install xcodegen
-          xcodegen generate --spec project-iphone.yml
+          ./scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-iphone.yml
           git diff --exit-code OboloiPhone.xcodeproj/project.pbxproj
 
       - name: Check iPhone Release build settings and plists
@@ -148,10 +148,11 @@ jobs:
         run: xcodebuild -scheme OboloCore -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: ./scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen"
 
       - name: Generate the iPhone project
-        run: xcodegen generate --spec project-iphone.yml
+        run: |
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-iphone.yml
 
       - name: Build the Release iPhone app
         run: |

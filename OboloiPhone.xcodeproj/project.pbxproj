@@ -868,6 +868,7 @@
 				FDB84DDFA6837E9470EC95EC /* XCLocalSwiftPackageReference "Import" */,
 			);
 			preferredProjectObjectVersion = 77;
+			productRefGroup = 42CF695283E0868FE3530215 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
