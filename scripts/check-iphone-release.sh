@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+CHECK_PROJECT=false
+APP_PATH=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project)
+      CHECK_PROJECT=true
+      shift
+      ;;
+    --app)
+      APP_PATH="${2:?missing path after --app}"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: scripts/check-iphone-release.sh [--project] [--app path/to/Obolo.app]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "$CHECK_PROJECT" == false && -z "$APP_PATH" ]]; then
+  CHECK_PROJECT=true
+fi
+
+if [[ "$CHECK_PROJECT" == true ]]; then
+  echo "==> Checking OboloiPhone Release and Debug build settings"
+  xcodebuild -project OboloiPhone.xcodeproj -target OboloiPhone -configuration Release -showBuildSettings -json |
+    jq -e 'first(.[] | select(.target == "OboloiPhone") | .buildSettings) |
+      (.SWIFT_ACTIVE_COMPILATION_CONDITIONS | split(" ") | index("OBOLO_PHONE_DEV") == null)
+      and ((.CODE_SIGN_ENTITLEMENTS // "") == "")
+      and (.INFOPLIST_FILE == "Configuration/Phone-Release-Info.plist")
+      and (.PRODUCT_BUNDLE_IDENTIFIER == "studio.anguria.obolo.iphone")' >/dev/null
+
+  xcodebuild -project OboloiPhone.xcodeproj -target OboloiPhone -configuration Debug -showBuildSettings -json |
+    jq -e 'first(.[] | select(.target == "OboloiPhone") | .buildSettings) |
+      (.SWIFT_ACTIVE_COMPILATION_CONDITIONS | split(" ") | index("OBOLO_PHONE_DEV") != null)
+      and (.CODE_SIGN_ENTITLEMENTS == "Configuration/Phone.entitlements")
+      and (.INFOPLIST_FILE == "Configuration/Phone-Debug-Info.plist")
+      and (.PRODUCT_BUNDLE_IDENTIFIER == "studio.anguria.obolo.iphone")' >/dev/null
+
+  echo "==> Checking source plists and PrivacyInfo.xcprivacy"
+  plutil -lint iPhone/PrivacyInfo.xcprivacy
+  plutil -lint Configuration/Phone-Debug-Info.plist
+  plutil -lint Configuration/Phone-Release-Info.plist
+
+  python3 - Configuration/Phone-Debug-Info.plist Configuration/Phone-Release-Info.plist <<'PY'
+import plistlib, sys
+
+debug_path, release_path = sys.argv[1], sys.argv[2]
+with open(debug_path, "rb") as f:
+    debug_plist = plistlib.load(f)
+with open(release_path, "rb") as f:
+    release_plist = plistlib.load(f)
+
+debug_modes = debug_plist.get("UIBackgroundModes")
+release_modes = release_plist.get("UIBackgroundModes")
+assert debug_modes == ["fetch", "processing", "remote-notification"], (
+    f"Unexpected Debug UIBackgroundModes: {debug_modes!r}"
+)
+assert release_modes == ["fetch", "processing"], (
+    f"Unexpected Release UIBackgroundModes: {release_modes!r}"
+)
+
+debug_without_modes = {k: v for k, v in debug_plist.items() if k != "UIBackgroundModes"}
+release_without_modes = {k: v for k, v in release_plist.items() if k != "UIBackgroundModes"}
+assert debug_without_modes == release_without_modes, (
+    "Debug and Release Info.plist files diverged outside UIBackgroundModes"
+)
+PY
+fi
+
+if [[ -n "$APP_PATH" ]]; then
+  echo "==> Checking built Release app bundle at $APP_PATH"
+  plutil -lint "$APP_PATH/PrivacyInfo.xcprivacy"
+  plutil -lint "$APP_PATH/Info.plist"
+
+  python3 - "$APP_PATH/Info.plist" <<'PY'
+import plistlib, sys
+
+with open(sys.argv[1], "rb") as f:
+    info = plistlib.load(f)
+
+assert info.get("CFBundleIdentifier") == "studio.anguria.obolo.iphone", (
+    f"Unexpected CFBundleIdentifier: {info.get('CFBundleIdentifier')!r}"
+)
+
+modes = info.get("UIBackgroundModes")
+assert modes == ["fetch", "processing"], (
+    f"Unexpected Release app UIBackgroundModes: {modes!r}"
+)
+
+tasks = info.get("BGTaskSchedulerPermittedIdentifiers") or []
+for required in (
+    "studio.anguria.obolo.iphone.reminders",
+    "studio.anguria.obolo.iphone.import-scan.*",
+):
+    assert required in tasks, f"Missing BGTaskSchedulerPermittedIdentifiers entry: {required}"
+
+icon_name = (
+    (info.get("CFBundleIcons") or {})
+    .get("CFBundlePrimaryIcon", {})
+    .get("CFBundleIconName")
+)
+assert icon_name == "AppIcon", f"Unexpected primary AppIcon name: {icon_name!r}"
+PY
+fi
