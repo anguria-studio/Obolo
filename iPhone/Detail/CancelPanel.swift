@@ -43,7 +43,7 @@ struct CancelSheet: View {
                 .padding(.top, 6)
                 .phoneCard()
                 .padding(.top, 14)
-            Text("It stops counting after this date. Its history stays.")
+            Text("Billing stops today. The date sets when access ends. Your payment history stays.")
                 .font(PhoneDS.font(.mono, 12))
                 .tracking(0.24)
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
@@ -70,6 +70,7 @@ struct CancelSheet: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .phoneSheet(height: height ?? 480)
         .accessibilityAction(.escape, onKeep)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cancel-sheet")
     }
 }

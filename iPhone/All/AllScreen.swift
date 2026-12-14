@@ -7,6 +7,7 @@ struct AllScreen: View {
     @Binding var sortPanel: MenuPanelRequest?
     let onDetail: (Subscription.ID) -> Void
     let onAdd: () -> Void
+    let onReactivate: (Subscription.ID) -> Void
 
     @AppStorage("allSorting") private var sorting = AllSorting()
     @State private var filter = PhoneAllFilter.active
@@ -267,7 +268,8 @@ struct AllScreen: View {
         case .cancel:
             cancelling = CancelRoute(id: row.id, name: row.name, end: model.defaultEnd(for: row.id))
         case .reactivate:
-            change(row.id, leaves: !isSearching) { try await model.reactivate(row.id) }
+            closeSwipe()
+            onReactivate(row.id)
         case .delete:
             deleting = row.subscription
         }
@@ -281,8 +283,8 @@ struct AllScreen: View {
         openFrame = .null
     }
 
-    /// Writes a change to one card. One that takes it off this list (a delete; a cancel or a
-    /// reactivate outside a search) goes at once, the way a list removes a row, and comes back
+    /// Writes a change to one card. One that takes it off this list (a delete; a cancel
+    /// outside a search) goes at once, the way a list removes a row, and comes back
     /// if the write fails.
     private func change(_ id: Subscription.ID, leaves: Bool, _ write: @escaping () async throws -> Void) {
         withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.3)) {

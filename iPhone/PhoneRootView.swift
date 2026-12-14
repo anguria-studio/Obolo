@@ -69,7 +69,7 @@ struct PhoneRootView: View {
             .accessibilityIdentifier("tab-calendar")
 
             Tab(value: Section.all) {
-                AllScreen(model: model, sortPanel: $sortPanel, onDetail: showDetail, onAdd: presentAdd)
+                AllScreen(model: model, sortPanel: $sortPanel, onDetail: showDetail, onAdd: presentAdd, onReactivate: reactivate)
             } label: {
                 tabLabel("All", symbol: "list.bullet")
             }
@@ -97,8 +97,8 @@ struct PhoneRootView: View {
                 SubscriptionFormSheet(model: model, original: nil, draft: draft) { saved in
                     if stage == .home { justAddedToHome = [saved.id] }
                 }
-            case .fix(let original, let draft):
-                SubscriptionFormSheet(model: model, original: original, draft: draft, marksMissing: true)
+            case .edit(let original, let draft, let marksMissing):
+                SubscriptionFormSheet(model: model, original: original, draft: draft, marksMissing: marksMissing)
             case .detail(let id):
                 DetailSheet(model: model, id: id) { $sheet.trackingDismissal($isDismissing).wrappedValue = nil }
             case .settings(let path):
@@ -342,7 +342,7 @@ struct PhoneRootView: View {
         if isDismissing { return .dismissing }
         if monthPanel != nil || attentionPanel != nil || sortPanel != nil { return .panelOrSettings }
         switch sheet?.page {
-        case .add, .fix: return .form
+        case .add, .edit: return .form
         case .detail(let id): return .detail(id)
         case .settings, .importing: return .panelOrSettings
         case nil: return .none
@@ -370,7 +370,7 @@ struct PhoneRootView: View {
     private struct Sheet: Identifiable {
         enum Page {
             case add(SubscriptionDraft)
-            case fix(Subscription, SubscriptionDraft)
+            case edit(Subscription, SubscriptionDraft, marksMissing: Bool)
             case detail(Subscription.ID)
             case settings([SettingsSheet.Page])
             case importing
@@ -382,7 +382,7 @@ struct PhoneRootView: View {
         var coversHomeBuild: Bool {
             switch page {
             case .add, .settings, .importing: true
-            case .detail, .fix: false
+            case .detail, .edit: false
             }
         }
     }
@@ -399,7 +399,12 @@ struct PhoneRootView: View {
 
     private func fix(_ id: Subscription.ID) {
         guard let subscription = model.subscription(id) else { return }
-        show(.fix(subscription, model.editDraft(subscription)))
+        show(.edit(subscription, model.editDraft(subscription), marksMissing: true))
+    }
+
+    private func reactivate(_ id: Subscription.ID) {
+        guard let subscription = model.subscription(id), !subscription.status.isBilling else { return }
+        show(.edit(subscription, model.editDraft(model.reactivated(subscription)), marksMissing: false))
     }
 }
 

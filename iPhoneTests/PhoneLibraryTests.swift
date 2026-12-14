@@ -65,6 +65,7 @@ struct PhoneLibraryTests {
         // Back again: charging, with no end.
         let back = model.reactivated(stored)
         #expect(back.status == .active && back.billingStoppedOn == nil && back.endsOn == nil && back.anchorDate == plan.anchorDate)
+        #expect(model.paymentsToRestore(model.editDraft(back), replacing: stored) == 0)
         _ = try await model.save(model.editDraft(back), replacing: stored)
         #expect(model.subscription(plan.id)?.status == .active && model.subscription(plan.id)?.billingStoppedOn == nil)
         var undated = stored
@@ -72,21 +73,31 @@ struct PhoneLibraryTests {
         #expect(model.reactivated(undated).anchorDate == day(15))
     }
 
-    @Test("Reactivating from a swipe writes the editor's rules with no question")
-    func reactivates() async throws {
+    @Test("Reactivation is a draft and flags payments during a cancellation before saving")
+    func reactivationHistory() async throws {
         let (model, store, root) = try await filled()
         defer { try? FileManager.default.removeItem(at: root) }
         let plan = try #require(model.document.subscriptions.first)
-        try await model.cancel(plan.id, endsOn: day(27))
-        let cancelled = try #require(model.subscription(plan.id))
-        try await model.reactivate(plan.id)
-        let stored = try #require(try await store.load().subscription(id: plan.id))
-        #expect(stored == model.reactivated(cancelled))
-        #expect(stored.status == .active && stored.billingStoppedOn == nil && stored.endsOn == nil)
-        #expect(stored.anchorDate == plan.anchorDate && stored.price == plan.price && stored.priceChanges == plan.priceChanges)
-        #expect(model.subscription(plan.id) == stored)
-        #expect(model.ledger.summary(id: plan.id)?.status.isBilling == true)
-        await #expect(throws: PhoneLibrary.WriteError.missingSubscription) { try await model.reactivate(UUID()) }
+        var cancelled = model.editDraft(plan)
+        cancelled.priceChanges = []
+        cancelled.anchorDate = try #require(BillingDay(isoDate: "2026-01-01"))
+        cancelled.status = .cancelled
+        cancelled.hasBillingStop = true
+        cancelled.billingStopDate = try #require(BillingDay(isoDate: "2026-03-01"))
+        let stopped = try await model.save(cancelled, replacing: plan)
+
+        var draft = model.editDraft(model.reactivated(stopped))
+        // March through September 1 inclusive. The test clock is September 15.
+        #expect(model.paymentsToRestore(draft, replacing: stopped) == 7)
+        #expect(model.ledger.summary(id: plan.id)?.paidSoFar?.count == 2)
+        #expect(try await store.load().subscription(id: plan.id) == stopped)
+        var unknown = stopped
+        unknown.billingStoppedOn = nil
+        #expect(model.paymentsToRestore(draft, replacing: unknown) == 9)
+        draft.anchorDate = day(15)
+        #expect(model.paymentsToRestore(draft, replacing: stopped) == 0)
+        draft.hasAnchor = false
+        #expect(model.paymentsToRestore(draft, replacing: stopped) == 0)
     }
 
     @Test("Deleting removes the row and then its logo; sync sees it as deleted")
