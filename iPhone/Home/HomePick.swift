@@ -110,22 +110,27 @@ struct HomeMonths: Equatable {
 
     func month(current: SharedMonth) -> SharedMonth { picked ?? current }
 
-    /// The year Months draws, given what it has lit.
+    /// A lit current month follows the clock across a month or year boundary.
+    func displayedPick(_ pick: HomePick, current: SharedMonth) -> HomePick {
+        if case .month = pick { return .month(month(current: current)) }
+        return pick
+    }
+
+    /// The plot, readout and year buttons use the same resolved month.
     func year(pick: HomePick, current: SharedMonth) -> Int {
-        shownYear.year(pick: pick, shared: month(current: current).year)
+        shownYear.year(pick: displayedPick(pick, current: current), shared: month(current: current).year)
     }
 
     /// The dropdown chose `month` (or "This month"). On Months its column lights, so
     /// Months shows its year; elsewhere Months will follow it.
     mutating func choose(_ month: SharedMonth, current: SharedMonth, onMonths: Bool) {
         picked = month == current ? nil : month
-        if onMonths { shownYear.lit(month) } else { shownYear.follow() }
+        if onMonths, let picked { shownYear.lit(picked) } else { shownYear.follow() }
     }
 
     /// A column tapped or scrubbed on Months.
     mutating func light(_ month: SharedMonth, current: SharedMonth) {
-        picked = month == current ? nil : month
-        shownYear.lit(month)
+        choose(month, current: current, onMonths: true)
     }
 
     /// A year button: that year at rest. The dropdown's month stays.

@@ -5,7 +5,7 @@ import SwiftUI
 /// with the library, calendar, day or picked month.
 @MainActor
 final class HomeMemo {
-    private struct LedgerKey: Equatable {
+    struct LedgerKey: Equatable {
         let document: StoreDocument
         let today: Date
         let calendar: Calendar.Identifier
@@ -13,7 +13,7 @@ final class HomeMemo {
 
         init(_ ledger: Ledger) {
             document = ledger.document
-            today = ledger.today
+            today = ledger.calendar.startOfDay(for: ledger.today)
             calendar = ledger.calendar.identifier
             timeZone = ledger.calendar.timeZone.identifier
         }
@@ -21,10 +21,6 @@ final class HomeMemo {
 
     private var figuresKey: (LedgerKey, Date?)?
     private var cachedFigures: HomeFigures?
-    private var yearKey: (LedgerKey, Int)?
-    private var cachedPlot: HomeMonthsChart.Plot?
-    private var axisKey: LedgerKey?
-    private var cachedAxis: Decimal = 0
     private var slabKey: HomeBreakdown?
     private var cachedSlabs: [SlabModel] = []
     private var rulerKey: HomeBreakdown?
@@ -43,20 +39,15 @@ final class HomeMemo {
         return figures
     }
 
-    func months(_ ledger: Ledger, year: Int) -> HomeMonthsChart.Plot {
-        let input = LedgerKey(ledger)
-        if let key = yearKey, let cachedPlot, key.0 == input, key.1 == year {
-            return cachedPlot
-        }
-        // One axis per library state, whichever year is shown.
-        if axisKey != input {
-            axisKey = input
-            cachedAxis = MonthsYear.axisMaximum(ledger: ledger)
-        }
-        let plot = HomeMonthsChart.Plot(year: MonthsYear(ledger: ledger, year: year), axisMaximum: cachedAxis, calendar: ledger.calendar)
-        yearKey = (input, year)
-        cachedPlot = plot
-        return plot
+    struct MonthsRequest: Equatable {
+        let input: LedgerKey
+        let year: Int
+    }
+
+    struct Months {
+        let request: MonthsRequest
+        let axis: MonthsYear.Axis
+        let plot: HomeMonthsChart.Plot
     }
 
     func slabs(_ breakdown: HomeBreakdown) -> [SlabModel] {

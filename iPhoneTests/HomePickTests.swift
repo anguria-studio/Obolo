@@ -239,5 +239,10 @@ struct HomePickTests {
         #expect(months.picked == nil)
         let january = SharedMonth(year: 2027, index: 0)
         #expect(months.month(current: january) == january)
+        #expect(months.displayedPick(.month(december), current: january) == .month(january))
+        #expect(months.year(pick: .month(december), current: january) == 2027)
+        #expect(months.year(pick: .none, current: january) == 2027)
+        #expect(months.stepYear(-1, from: 2027, years: 2025...2028) == 2026)
+        #expect(months.year(pick: .none, current: january) == 2026)
     }
 }

@@ -204,7 +204,7 @@ struct HomeFiguresTests {
         let own = [last, this].map { MonthsGeometry.scale(maximum: NSDecimalNumber(decimal: max($0.maximum, $0.average)).doubleValue) }
         #expect(own[0].top != own[1].top)
         // …but the axis is scaled to the tallest of them all, so it stays put.
-        let axis = MonthsYear.axisMaximum(ledger: Self.ledger)
+        let axis = try MonthsYear.Axis(ledger: Self.ledger).maximum
         #expect(axis == this.maximum)
         let scale = MonthsGeometry.scale(maximum: NSDecimalNumber(decimal: axis).doubleValue)
         #expect(scale.guides == [50, 100, 150])
@@ -213,6 +213,23 @@ struct HomeFiguresTests {
             MonthsGeometry.y(NSDecimalNumber(decimal: MonthsYear(ledger: Self.ledger, year: $0).average).doubleValue, top: scale.top)
         }
         #expect(Set(y).count == 1)
+    }
+
+    @Test("The shared scale includes a past peak and survives paging to the forecast")
+    func pastPeak() async throws {
+        var old = Self.subscription("Old plan", "750", anchor: Self.day(2016, 1, 1), category: "Software")
+        old.status = .cancelled
+        old.billingStoppedOn = BillingDay(Self.day(2016, 2, 1), calendar: Self.calendar)
+        var document = Self.ledger.document
+        document.upsert(old)
+        let ledger = Ledger(document: document, today: Self.today, calendar: Self.calendar)
+        let (axis, year) = try await MonthsYear.load(ledger: ledger, year: 2026, cachedAxis: nil)
+        #expect(axis.maximum == 750)
+        #expect(year.average == ledger.plottedMonths.average)
+        let (reused, forecast) = try await MonthsYear.load(ledger: ledger, year: 2027, cachedAxis: axis)
+        #expect(reused.maximum == axis.maximum)
+        #expect(forecast.average == year.average)
+        #expect(forecast.year == 2027)
     }
 
     @Test("A year button shows that year at rest, and clearing a pick keeps it")

@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 enum HomeReadout {
     static func content(
-        chart: HomeChart, pick: HomePick, figures: HomeFigures, monthsYear: MonthsYear, locale: Locale
+        chart: HomeChart, pick: HomePick, figures: HomeFigures, monthsYear: MonthsYear?, locale: Locale
     ) -> ReadoutContent {
         let calendar = figures.calendar
         let currency = figures.currency
@@ -30,7 +30,7 @@ enum HomeReadout {
                 accessibilityText: categorySpoken(slice, piece: piece, currency: currency, locale: locale)
             )
         }
-        if chart == .months, case .month(let month) = pick, let index = monthsYear.columnIndex(for: month) {
+        if chart == .months, let monthsYear, case .month(let month) = pick, let index = monthsYear.columnIndex(for: month) {
             let column = monthsYear.columns[index]
             let name = HomeText.monthAndYear(column.start, calendar: calendar, locale: locale)
             var line: [ReadoutContent.Segment]
@@ -57,7 +57,7 @@ enum HomeReadout {
                 accessibilityText: "\(name), \(column.count) \(HomeText.payments(column.count)), \(HomeText.spokenAmount(column.charged, currency: currency, locale: locale))."
             )
         }
-        if chart == .months {
+        if chart == .months, let monthsYear {
             return ReadoutContent(
                 label: .plain("Per month · average"),
                 labelKey: "rest",

@@ -163,7 +163,7 @@ struct SharedMonth: Equatable {
 }
 
 /// One year of the Months chart: twelve columns of what each month charges.
-struct MonthsYear {
+struct MonthsYear: Sendable {
     struct Column: Identifiable {
         let start: Date
         let charged: Decimal
@@ -182,16 +182,18 @@ struct MonthsYear {
     let average: Decimal
     let columns: [Column]
 
-    init(ledger: Ledger, year: Int) {
+    private static func buckets(_ ledger: Ledger, year: Int) -> ArraySlice<SpendTimeline.Bucket> {
         let calendar = ledger.calendar
-        self.year = year
         let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)) ?? ledger.today
         let end = calendar.date(byAdding: .year, value: 1, to: start) ?? start
-        let timeline = ledger.timeline(from: start, to: end, interval: .month)
-        // The Mac's average, whichever year this is.
-        let plotted = ledger.plottedMonths
-        average = plotted.average
-        columns = timeline.buckets.prefix(MonthsGeometry.columns).map { bucket in
+        return ledger.timeline(from: start, to: end, interval: .month).buckets.prefix(MonthsGeometry.columns)
+    }
+
+    init(ledger: Ledger, year: Int, average: Decimal? = nil) {
+        self.year = year
+        let mean = average ?? ledger.plottedMonths.average
+        self.average = mean
+        columns = Self.buckets(ledger, year: year).map { bucket in
             Column(
                 start: bucket.start,
                 charged: bucket.charged,
@@ -199,7 +201,7 @@ struct MonthsYear {
                 phase: bucket.phase,
                 isBeforeRecord: bucket.isBeforeRecord,
                 largest: ledger.largestCharge(from: bucket.start, to: bucket.end),
-                isPeak: plotted.isPeak(bucket)
+                isPeak: !bucket.isBeforeRecord && PlottedMonths.isPeak(bucket.charged, average: mean)
             )
         }
     }
@@ -211,13 +213,32 @@ struct MonthsYear {
     /// The tallest column, for the axis.
     var maximum: Decimal { columns.filter { !$0.isBeforeRecord }.map(\.charged).max() ?? 0 }
 
-    /// What Months' axis is scaled to, the same in every year the buttons reach: the
-    /// tallest month (before-record months left out) or average of any of them.
-    static func axisMaximum(ledger: Ledger) -> Decimal {
-        years(ledger: ledger).map { year in
-            let shown = MonthsYear(ledger: ledger, year: year)
-            return max(shown.maximum, shown.average)
-        }.max() ?? 0
+    /// Compute the same scale for every year. Only the displayed year needs the
+    /// individual charge lookups. A year at a time stays within the timeline limit.
+    struct Axis: Sendable {
+        let average: Decimal
+        let maximum: Decimal
+
+        init(ledger: Ledger) throws {
+            let average = ledger.plottedMonths.average
+            var maximum = average
+            for year in MonthsYear.years(ledger: ledger) {
+                try Task.checkCancellation()
+                for bucket in MonthsYear.buckets(ledger, year: year) where !bucket.isBeforeRecord {
+                    maximum = max(maximum, bucket.charged)
+                }
+            }
+            self.average = average
+            self.maximum = maximum
+        }
+    }
+
+    @concurrent
+    static func load(ledger: Ledger, year: Int, cachedAxis: Axis?) async throws -> (Axis, MonthsYear) {
+        try Task.checkCancellation()
+        let axis = try cachedAxis ?? Axis(ledger: ledger)
+        try Task.checkCancellation()
+        return (axis, MonthsYear(ledger: ledger, year: year, average: axis.average))
     }
 
     /// The years the chart can page through: from the year the record begins (or this

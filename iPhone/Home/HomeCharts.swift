@@ -751,7 +751,7 @@ struct MonthsChart: View, Equatable {
     let columns: [ColumnModel]
     let year: Int
     let average: Double
-    /// What the axis is scaled to: the same for every year (`MonthsYear.axisMaximum`).
+    /// What the axis is scaled to: the same for every year (`MonthsYear.Axis.maximum`).
     let axisMaximum: Double
     /// The active column's total, as written above it.
     let activeText: String

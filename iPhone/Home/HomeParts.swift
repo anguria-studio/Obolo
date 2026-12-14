@@ -333,7 +333,8 @@ struct ChartSwitch: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(chart.spokenTitle)
+                .accessibilityLabel(Text(verbatim: chart.spokenTitle))
+                .accessibilityIdentifier(chart.spokenTitle)
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }

@@ -35,6 +35,7 @@ struct HomeScreen: View {
     /// The pill and card's month, which only the user changes, and Months' year.
     @State private var months = HomeMonths()
     @State private var memo = HomeMemo()
+    @State private var cachedMonths: HomeMemo.Months?
     @State private var haptics = RailHaptics()
     /// Each visit has its own state, including when swiping back during a transition.
     @State private var pageID = 0
@@ -75,15 +76,17 @@ struct HomeScreen: View {
 
     /// A lit current month follows the clock along with the pill and card.
     private var displayedPick: HomePick {
-        if case .month = selection.pick { return .month(pickedMonth ?? currentMonth) }
-        return selection.pick
+        months.displayedPick(selection.pick, current: currentMonth)
     }
 
     var body: some View {
         let figures = memo.figures(model.ledger, month: pickedDate)
-        let plot = memo.months(
-            model.ledger, year: months.year(pick: selection.pick, current: currentMonth)
-        )
+        let request = chart == .months && stage == .home && model.isLoaded ? HomeMemo.MonthsRequest(
+            input: HomeMemo.LedgerKey(model.ledger), year: months.year(pick: selection.pick, current: currentMonth)
+        ) : nil
+        // Keep the current columns in place until the next year can cross-fade in.
+        // Never show a plot from a different library or calendar day.
+        let plot = cachedMonths?.request.input == request?.input ? cachedMonths?.plot : nil
         Group {
             switch stage {
             case .home:
@@ -149,6 +152,16 @@ struct HomeScreen: View {
         // seen growing back as the sheet closes.
         .ignoresSafeArea(.keyboard)
         .background(PhoneDS.Palette.bg100)
+        .task(id: request) { [ledger = model.ledger] in
+            guard let request, cachedMonths?.request != request else { return }
+            let axis = cachedMonths?.request.input == request.input ? cachedMonths?.axis : nil
+            guard let (scale, year) = try? await MonthsYear.load(ledger: ledger, year: request.year, cachedAxis: axis),
+                  !Task.isCancelled else { return }
+            cachedMonths = HomeMemo.Months(
+                request: request, axis: scale,
+                plot: HomeMonthsChart.Plot(year: year, axisMaximum: scale.maximum, calendar: ledger.calendar)
+            )
+        }
         .onChange(of: chartSwiping) { _, isSwiping in
             if !isSwiping, swipeMode != nil { resetChartSwipe() }
         }
@@ -188,12 +201,16 @@ struct HomeScreen: View {
     }
 
     @ViewBuilder
-    private func content(_ figures: HomeFigures, plot: HomeMonthsChart.Plot, width: CGFloat, chartHeight: CGFloat) -> some View {
-        Readout(
-            content: HomeReadout.content(chart: chart, pick: displayedPick, figures: figures, monthsYear: plot.year, locale: locale),
-            movingBack: selection.movingBack,
-            reduceMotion: reduceMotion
-        )
+    private func content(_ figures: HomeFigures, plot: HomeMonthsChart.Plot?, width: CGFloat, chartHeight: CGFloat) -> some View {
+        if chart == .months, plot == nil {
+            Color.clear.frame(height: Readout.height(textSize))
+        } else {
+            Readout(
+                content: HomeReadout.content(chart: chart, pick: displayedPick, figures: figures, monthsYear: plot?.year, locale: locale),
+                movingBack: selection.movingBack,
+                reduceMotion: reduceMotion
+            )
+        }
         chartArea(figures, plot: plot, pick: displayedPick, width: width, height: chartHeight)
             .padding(.horizontal, -16)
         ChartSwitch(selection: chart, onSelect: go(to:))
@@ -309,7 +326,7 @@ struct HomeScreen: View {
     // MARK: Chart area
 
     private func chartArea(
-        _ figures: HomeFigures, plot: HomeMonthsChart.Plot, pick: HomePick, width: CGFloat, height: CGFloat
+        _ figures: HomeFigures, plot: HomeMonthsChart.Plot?, pick: HomePick, width: CGFloat, height: CGFloat
     ) -> some View {
         // Each chart fits its own design space into the area: Months' is taller.
         let space = chart.spaceHeight
@@ -335,7 +352,14 @@ struct HomeScreen: View {
                         context: context, onSettings: onSettings
                     )
                 case .months:
-                    HomeMonthsChart(figures: figures, plot: plot, years: MonthsYear.years(ledger: model.ledger), context: context)
+                    if let plot {
+                        let ready = plot.year.year == months.year(pick: selection.pick, current: currentMonth)
+                        HomeMonthsChart(figures: figures, plot: plot, years: MonthsYear.years(ledger: model.ledger), context: context)
+                            .allowsHitTesting(ready)
+                            .accessibilityHidden(!ready)
+                    } else {
+                        ProgressView()
+                    }
                 case .subs:
                     HomeSubsChart(
                         figures: figures,
@@ -432,7 +456,7 @@ private extension HomeScreen {
     static let space = "home"
 
     /// A horizontal drag pages charts unless it starts on the chart's scrub area.
-    func chartSwipe(_ figures: HomeFigures, plot: HomeMonthsChart.Plot) -> some Gesture {
+    func chartSwipe(_ figures: HomeFigures, plot: HomeMonthsChart.Plot?) -> some Gesture {
         DragGesture(minimumDistance: 16, coordinateSpace: .named(Self.space))
             .updating($chartSwiping) { _, isSwiping, _ in isSwiping = true }
             .onChanged { value in
@@ -466,10 +490,12 @@ private extension HomeScreen {
     }
 
     /// The gesture and chart share these hit areas in chart coordinates.
-    func swipeAllowed(from start: CGPoint, figures: HomeFigures, plot: HomeMonthsChart.Plot) -> Bool {
+    func swipeAllowed(from start: CGPoint, figures: HomeFigures, plot: HomeMonthsChart.Plot?) -> Bool {
         let point = ChartSpace.point(at: start, in: chartFrame, height: chart.spaceHeight)
         switch chart {
-        case .months: return !plot.hitRects.contains { $0.contains(point) } && !MonthsGeometry.yearRow.contains(point)
+        case .months:
+            guard let plot else { return true }
+            return !plot.hitRects.contains { $0.contains(point) } && !MonthsGeometry.yearRow.contains(point)
         case .category: return figures.breakdown.slices.isEmpty || !RulerGeometry.strip.contains(point)
         case .subs: return figures.railItems.isEmpty || !RailGeometry.ringStrip.contains(point)
         }
