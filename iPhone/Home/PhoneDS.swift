@@ -24,6 +24,7 @@ enum PhoneDS {
         static let positive = Color(PhoneTokens.positive)
         static let warning = Color(PhoneTokens.warning)
         static let danger = Color(PhoneTokens.danger)
+        static let dangerInk = Color(PhoneTokens.dangerInk)
         static let cycleYearly = Color(PhoneTokens.cycleYearly)
         static let letterWhite = Color(PhoneTokens.letterWhite)
         static let letterOnWhite = Color(PhoneTokens.letterOnWhite)

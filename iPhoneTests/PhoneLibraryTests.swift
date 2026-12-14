@@ -72,6 +72,23 @@ struct PhoneLibraryTests {
         #expect(model.reactivated(undated).anchorDate == day(15))
     }
 
+    @Test("Reactivating from a swipe writes the editor's rules with no question")
+    func reactivates() async throws {
+        let (model, store, root) = try await filled()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plan = try #require(model.document.subscriptions.first)
+        try await model.cancel(plan.id, endsOn: day(27))
+        let cancelled = try #require(model.subscription(plan.id))
+        try await model.reactivate(plan.id)
+        let stored = try #require(try await store.load().subscription(id: plan.id))
+        #expect(stored == model.reactivated(cancelled))
+        #expect(stored.status == .active && stored.billingStoppedOn == nil && stored.endsOn == nil)
+        #expect(stored.anchorDate == plan.anchorDate && stored.price == plan.price && stored.priceChanges == plan.priceChanges)
+        #expect(model.subscription(plan.id) == stored)
+        #expect(model.ledger.summary(id: plan.id)?.status.isBilling == true)
+        await #expect(throws: PhoneLibrary.WriteError.missingSubscription) { try await model.reactivate(UUID()) }
+    }
+
     @Test("Deleting removes the row and then its logo; sync sees it as deleted")
     func deletes() async throws {
         let (model, store, root) = try await filled()

@@ -133,7 +133,7 @@ struct CategoryChart: View {
 ///
 /// Drawn in the design's own 300 × 270 coordinate space (viewBox `0 30 300 270`) and
 /// scaled to the 240 × 216 frame, so the numbers below can be checked against the
-/// prototype. Hairline edges in the category colour, faces at 20–38% of it, a floor
+/// prototype. Hairline edges in the category colour, faces at 16–38% of it, a floor
 /// grid in `line`, and one orange call-out.
 struct IsoStack: View {
     struct Entry: Identifiable {
@@ -153,6 +153,9 @@ struct IsoStack: View {
     /// False until the stack has been built: each slab then drops 40 units into place,
     /// biggest first, 180 ms apart, and the call-out fades in once they have landed.
     @State private var built = false
+    /// While the stack builds, how many slabs (from the bottom) have landed; `Int.max`
+    /// outside the build. A roof stays until the slab above has landed on it.
+    @State private var landed = Int.max
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.homeBuildLog) private var buildLog
 
@@ -268,7 +271,12 @@ struct IsoStack: View {
             floor
 
             ForEach(Array(slabs.enumerated()), id: \.element.entry.id) { index, slab in
-                SlabView(color: slab.entry.color, bottom: slab.bottom, height: slab.height)
+                SlabView(
+                    color: slab.entry.color, bottom: slab.bottom, height: slab.height,
+                    showsRoof: Self.showsRoof(index, count: slabs.count, lifted: hoveredIndex, landed: landed),
+                    isBacked: Self.isBacked(index),
+                    reduceMotion: reduceMotion
+                )
                     // Data changes: a slab that grows, shrinks or moves eases into place.
                     .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: slab.height)
                     .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: slab.bottom)
@@ -312,10 +320,54 @@ struct IsoStack: View {
         })
         .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: entries.map(\.id))
         // Builds the first time this window shows the stack (see `HomeBuildLog`).
-        .onAppear { if buildLog.claim(.category) { built = true } }
+        .onAppear {
+            guard buildLog.claim(.category) else { return }
+            // Reduce Motion drops nothing: only the top roof shows from the start.
+            if !reduceMotion { landed = 0 }
+            built = true
+        }
+        .task(id: built) { await countLandings() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
     }
+
+    /// Whether slab `index` (from the bottom) of `count` shows its roof in the light
+    /// theme, with slab `lifted` raised out of the stack (`nil` at rest) and `landed`
+    /// slabs down so far in the build. A roof shows only where nothing sits on it: the
+    /// top slab's always, one whose slab above has not yet landed, and with a slab
+    /// lifted, its own and the one just below it, which the lift opens a gap over.
+    /// Covered roofs would only stack translucent greys; their front edges come from the
+    /// side faces.
+    nonisolated static func showsRoof(_ index: Int, count: Int, lifted: Int?, landed: Int = .max) -> Bool {
+        guard (0..<count).contains(index) else { return false }
+        if index == count - 1 || landed <= index + 1 { return true }
+        guard let lifted, (0..<count).contains(lifted) else { return false }
+        return index == lifted || index == lifted - 1
+    }
+
+    /// When slab `index` counts as landed in the build: 180 ms apart, then 90% through
+    /// its 1 s eased drop (`DSMotion.settle`), 4 units above its place.
+    nonisolated static func landing(_ index: Int) -> Double {
+        0.18 * Double(index) + (1 - pow(0.1, 1.0 / 3))
+    }
+
+    /// Counts the slabs down as they land, so each roof below fades out in turn; at the
+    /// end, or if the stack leaves the screen, the resting rule takes over.
+    private func countLandings() async {
+        guard built, landed != .max else { return }
+        let count = slabs.count, start = Date.now
+        for index in 0..<count {
+            let wait = Self.landing(index) - Date.now.timeIntervalSince(start)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if Task.isCancelled { break }
+            landed = index + 1
+        }
+        landed = .max
+    }
+
+    /// Whether slab `index` gets the light theme's white backing under its colour:
+    /// every slab but the bottom one, through which the floor grid still shows.
+    nonisolated static func isBacked(_ index: Int) -> Bool { index > 0 }
 
     /// The hovered slab rises 8; the ones above it 16, to open a gap.
     private func lift(_ index: Int) -> CGFloat {
@@ -409,11 +461,36 @@ struct IsoStack: View {
 
     // MARK: Slab
 
+    /// A slab's face fills and edge strength in one theme.
+    struct Shading: Equatable {
+        let right: Double
+        let left: Double
+        let top: Double
+        let edge: Double
+
+        static let dark = Shading(right: 0.38, left: 0.2, top: 0.3, edge: 1)
+        /// Lighter washes and softer edges, so the light theme's slabs read as frosted
+        /// vellum rather than grey.
+        static let light = Shading(right: 0.34, left: 0.24, top: 0.16, edge: 0.8)
+        /// The white (`bg200`) under a backed slab's colour in the light theme.
+        static let backing = 0.78
+    }
+
     /// Animatable, so a change in a category's share reshapes the slab smoothly.
+    ///
+    /// In the light theme only, a covered roof is not drawn, and every slab but the
+    /// bottom one has a white backing under its colour. The dark theme draws every face
+    /// of every slab, unbacked.
     private struct SlabView: View, Animatable {
         let color: Color
         var bottom: CGFloat
         var height: CGFloat
+        /// Light theme: whether nothing sits on the roof, so it is drawn.
+        let showsRoof: Bool
+        /// Light theme: whether the faces have the white backing.
+        let isBacked: Bool
+        let reduceMotion: Bool
+        @Environment(\.colorScheme) private var colorScheme
 
         nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> {
             get { AnimatablePair(bottom, height) }
@@ -429,10 +506,17 @@ struct IsoStack: View {
             let outline = [CGPoint(x: c, y: b), CGPoint(x: c + w, y: b - d), CGPoint(x: c + w, y: b - d - h),
                            CGPoint(x: c, y: b - h - 2 * d), CGPoint(x: c - w, y: b - d - h), CGPoint(x: c - w, y: b - d)]
 
-            ZStack {
-                face(right, opacity: 0.38)
-                face(left, opacity: 0.2)
-                face(top, opacity: 0.3)
+            Group {
+                if colorScheme == .light {
+                    lightSlab(right: right, left: left, top: top)
+                } else {
+                    let shading = Shading.dark
+                    ZStack {
+                        face(right, opacity: shading.right)
+                        face(left, opacity: shading.left)
+                        face(top, opacity: shading.top)
+                    }
+                }
             }
             .frame(width: 240, height: 216, alignment: .topLeading)
             .contentShape(polygon(outline))
@@ -450,6 +534,41 @@ struct IsoStack: View {
             return ZStack {
                 path.fill(color.opacity(opacity))
                 path.stroke(color, style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+            }
+        }
+
+        /// The light theme's slab: backed washes, then every edge as one layer, so an
+        /// edge two faces share is no darker than the rest. The roof, fill and edges,
+        /// fades in as a lift uncovers it and out as the slab lands.
+        private func lightSlab(right: [CGPoint], left: [CGPoint], top: [CGPoint]) -> some View {
+            let shading = Shading.light
+            let roof: Double = showsRoof ? 1 : 0
+            let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.3)
+            let line = StrokeStyle(lineWidth: 1, lineJoin: .round)
+            return ZStack {
+                wash(right, opacity: shading.right)
+                wash(left, opacity: shading.left)
+                wash(top, opacity: shading.top)
+                    .opacity(roof)
+                    .animation(fade, value: showsRoof)
+                ZStack {
+                    polygon(right).stroke(color, style: line)
+                    polygon(left).stroke(color, style: line)
+                    polygon(top).stroke(color, style: line)
+                        .opacity(roof)
+                        .animation(fade, value: showsRoof)
+                }
+                .compositingGroup()
+                .opacity(shading.edge)
+            }
+        }
+
+        /// A light face's fill: the white backing, if it has one, under the colour.
+        private func wash(_ points: [CGPoint], opacity: Double) -> some View {
+            let path = polygon(points)
+            return ZStack {
+                if isBacked { path.fill(DS.Palette.bg200.opacity(Shading.backing)) }
+                path.fill(color.opacity(opacity))
             }
         }
     }

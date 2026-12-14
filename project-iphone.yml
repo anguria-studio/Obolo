@@ -104,6 +104,7 @@ targets:
       - path: iPhone/Home/Onboarding.swift
       - path: iPhone/All/AllModel.swift
       - path: iPhone/All/AllHeaderSlide.swift
+      - path: iPhone/All/CardSwipe.swift
       - path: iPhone/Calendar/CalendarModel.swift
       - path: iPhone/Detail/DetailFigures.swift
       - path: iPhone/Form/FormRules.swift

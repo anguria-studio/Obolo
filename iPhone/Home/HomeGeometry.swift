@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// The iPhone Home charts' geometry, in the design's own 402 × 354 pt chart space.
+/// The iPhone Home charts' geometry, in the design's own 402 × 354 pt chart space
+/// (Months: 402 × 380, for its row of year buttons).
 ///
 /// Every number here comes from the approved boards (`PhoneRailLive`, `PhoneRailMonths`,
 /// `PhoneRailRing`), so a view can be checked against them point by point. Nothing in
@@ -9,15 +10,19 @@ import Foundation
 enum ChartSpace {
     static let width: CGFloat = 402
     static let height: CGFloat = 354
+    /// Months is 26 pt taller: its year buttons sit under the month letters.
+    static let monthsHeight: CGFloat = 380
+    /// The chart area is as tall on every chart, so nothing under it moves between them.
+    static let tallest: CGFloat = monthsHeight
 
-    /// How much the chart is scaled to fit `size`.
-    static func scale(in size: CGSize) -> CGFloat {
+    /// How much a chart `height` tall is scaled to fit `size`.
+    static func scale(in size: CGSize, height: CGFloat = ChartSpace.height) -> CGFloat {
         min(size.width / width, size.height / height)
     }
 
-    /// The chart-space point under `point`, for a chart fitted and centred in `frame`.
-    static func point(at point: CGPoint, in frame: CGRect) -> CGPoint {
-        let scale = max(0.01, scale(in: frame.size))
+    /// The chart-space point under `point`, for a chart `height` tall fitted and centred in `frame`.
+    static func point(at point: CGPoint, in frame: CGRect, height: CGFloat = ChartSpace.height) -> CGPoint {
+        let scale = max(0.01, scale(in: frame.size, height: height))
         return CGPoint(
             x: (point.x - frame.midX) / scale + width / 2,
             y: (point.y - frame.midY) / scale + height / 2
@@ -30,9 +35,9 @@ enum ChartSpace {
 /// The vertical scrub rail: one tick per subscription, grouped by category, with a
 /// fisheye that opens around the thumb.
 struct RailGeometry: Equatable {
-    /// The top and bottom tick, in chart space: the cube's top and floor.
-    static let top: CGFloat = 144
-    static let bottom: CGFloat = 332
+    /// The top and bottom tick, in chart space: centred on the ring's centre (y 186).
+    static let top: CGFloat = 92
+    static let bottom: CGFloat = 280
     /// Where the ticks end, on the right.
     static let x: CGFloat = 384
     /// A tick of the category picked by its arc on the ring.
@@ -229,6 +234,33 @@ enum CubeGeometry {
     typealias Opacities = (right: Double, left: Double, top: Double)
     /// A slab's faces, closed.
     static let wholeOpacity: Opacities = (0.38, 0.2, 0.3)
+    /// The light theme's closed slab: lighter washes over a white backing, so the stack
+    /// reads as frosted vellum rather than grey.
+    static let lightWholeOpacity: Opacities = (0.34, 0.24, 0.16)
+    /// The light theme's slab edges; the dark theme's are solid.
+    static let lightEdgeOpacity = 0.8
+    /// The light theme's white (`bg200`) under a backed slab's colour.
+    static let backingOpacity = 0.78
+
+    static func wholeOpacity(isLight: Bool) -> Opacities { isLight ? lightWholeOpacity : wholeOpacity }
+    static func edgeOpacity(isLight: Bool) -> Double { isLight ? lightEdgeOpacity : 1 }
+
+    /// Whether slab `index` (from the bottom) of `count` shows its roof in the light
+    /// theme, with slab `lifted` slid out of the stack (`nil` with none). A roof shows
+    /// only where nothing sits on it: the top slab's always, one whose slab above has not
+    /// yet landed during the launch build (`aboveLanded` false), and with a slab out, its
+    /// own and the one just below it, which it uncovers. Covered roofs would only stack
+    /// translucent greys; their front edges come from the side faces.
+    static func showsRoof(_ index: Int, count: Int, lifted: Int?, aboveLanded: Bool = true) -> Bool {
+        guard (0..<count).contains(index) else { return false }
+        if index == count - 1 || !aboveLanded { return true }
+        guard let lifted, (0..<count).contains(lifted) else { return false }
+        return index == lifted || index == lifted - 1
+    }
+
+    /// Whether slab `index` gets the light theme's white backing: every slab but the
+    /// bottom one, through which the floor grid still shows.
+    static func isBacked(_ index: Int) -> Bool { index > 0 }
     /// An open slab's pieces, picked as a whole.
     static let openOpacity: Opacities = (0.52, 0.34, 0.44)
     /// With one piece lit: that piece, and the others.
@@ -241,29 +273,40 @@ enum CubeGeometry {
     }
 
     /// A piece's faces on their way from the whole slab's (at `parts` 0) to its own.
-    static func pieceOpacity(_ own: Opacities, parts: Double) -> Opacities {
+    static func pieceOpacity(_ own: Opacities, parts: Double, whole: Opacities = wholeOpacity) -> Opacities {
         func mix(_ whole: Double, _ own: Double) -> Double { whole + (own - whole) * parts }
-        return (
-            mix(wholeOpacity.right, own.right), mix(wholeOpacity.left, own.left), mix(wholeOpacity.top, own.top)
-        )
+        return (mix(whole.right, own.right), mix(whole.left, own.left), mix(whole.top, own.top))
     }
 
     /// A piece's edges: the ones it shares with the whole slab's outline (`outer`), and
     /// the ones only its neighbours would touch (`inner`).
+    ///
+    /// With `roof` false, the roof's two back edges are left out: `roofEdges` has them.
     static func pieceEdges(
-        u0: CGFloat, u1: CGFloat, z0: CGFloat, z1: CGFloat, isFirst: Bool, isLast: Bool
+        u0: CGFloat, u1: CGFloat, z0: CGFloat, z1: CGFloat, isFirst: Bool, isLast: Bool, roof: Bool = true
     ) -> (outer: [(CGPoint, CGPoint)], inner: [(CGPoint, CGPoint)]) {
         let a = side
-        let start = [(iso(u0, a, z0), iso(u0, a, z1)), (iso(u0, 0, z1), iso(u0, a, z1))]
+        let back = roofEdges(u0: u0, u1: u1, z1: z1, isFirst: isFirst)
+        let start = [(iso(u0, a, z0), iso(u0, a, z1))] + (roof ? [(iso(u0, 0, z1), iso(u0, a, z1))] : [])
         let end = [
             (iso(u1, a, z0), iso(u1, a, z1)), (iso(u1, 0, z1), iso(u1, a, z1)),
             (iso(u1, 0, z0), iso(u1, a, z0)), (iso(u1, 0, z0), iso(u1, 0, z1)),
         ]
-        var outer = [(iso(u0, a, z0), iso(u1, a, z0)), (iso(u0, a, z1), iso(u1, a, z1)), (iso(u0, 0, z1), iso(u1, 0, z1))]
+        var outer = [(iso(u0, a, z0), iso(u1, a, z0)), (iso(u0, a, z1), iso(u1, a, z1))] + (roof ? [back.outer[0]] : [])
         var inner: [(CGPoint, CGPoint)] = []
         if isFirst { outer += start } else { inner += start }
         if isLast { outer += end } else { inner += end }
         return (outer, inner)
+    }
+
+    /// A piece's roof's back edges, which only the roof draws: along v = 0, always on the
+    /// slab's outline, and along u = u0, on it for the first piece only.
+    static func roofEdges(
+        u0: CGFloat, u1: CGFloat, z1: CGFloat, isFirst: Bool
+    ) -> (outer: [(CGPoint, CGPoint)], inner: [(CGPoint, CGPoint)]) {
+        let backRight = (iso(u0, 0, z1), iso(u1, 0, z1))
+        let backLeft = (iso(u0, 0, z1), iso(u0, side, z1))
+        return isFirst ? ([backRight, backLeft], []) : ([backRight], [backLeft])
     }
 
     /// The three visible faces of a box spanning `u0…u1` across the footprint and
@@ -516,19 +559,27 @@ enum MonthsGeometry {
     static let hitSlack: CGFloat = 8
     static let minimumHit: CGFloat = 44
 
+    /// The month letters' centre line.
+    static let letterY: CGFloat = 326
+    /// The year row under the letters: the buttons' centre line, their 30 pt pills and
+    /// 44 pt touch band, from the left content edge to the right one.
+    static let yearRowY: CGFloat = 358
+    static let yearPillHeight: CGFloat = 30
+    static let yearRow = CGRect(x: 16, y: yearRowY - minimumHit / 2, width: ChartSpace.width - 32, height: minimumHit)
+
     /// What the Months chart owns, one rectangle a month: the column (from 8 pt above
-    /// its top, and never less than 44 pt tall) down through its letter and the footer.
-    /// A month with no column (`nil` in `tops`) still has its letter and footer.
-    /// Everything else is empty chart space. The gesture's shape and the swipe between
-    /// charts both read this, so a touch belongs to exactly one of them.
+    /// its top, and never less than 44 pt tall) down through its letter, to the year row.
+    /// A month with no column (`nil` in `tops`) still has its letter.
+    /// Everything else is empty chart space or the year row. The gesture's shape and the
+    /// swipe between charts both read this, so a touch belongs to exactly one of them.
     static func hitRects(tops: [CGFloat?]) -> [CGRect] {
         tops.prefix(columns).enumerated().map { index, top in
             let upper = top.map { min($0 - hitSlack, baseline - minimumHit) } ?? baseline
-            return CGRect(x: left + CGFloat(index) * pitch, y: upper, width: pitch, height: ChartSpace.height - upper)
+            return CGRect(x: left + CGFloat(index) * pitch, y: upper, width: pitch, height: yearRow.minY - upper)
         }
     }
 
-    /// The month whose column, letter or footer holds (`x`, `y`), if any.
+    /// The month whose column or letter holds (`x`, `y`), if any.
     static func columnHit(x: CGFloat, y: CGFloat, tops: [CGFloat?]) -> Int? {
         hitRects(tops: tops).firstIndex { $0.contains(CGPoint(x: x, y: y)) }
     }

@@ -301,6 +301,17 @@ final class PhoneLibrary {
         }
     }
 
+    /// Brings a stopped subscription back with no question, as the Mac's form does when its
+    /// Reactivate has nothing earlier to put back: by `reactivated(_:)`'s rules.
+    func reactivate(_ id: Subscription.ID) async throws {
+        try await queuedWrite { latest in
+            var next = latest
+            guard let subscription = next.subscription(id: id) else { throw WriteError.missingSubscription }
+            next.upsert(reactivated(subscription))
+            try await commit(next)
+        }
+    }
+
     /// Removes a subscription, and its logo after it. Sync needs nothing more: it finds a
     /// deletion by the row's absence.
     func delete(_ id: Subscription.ID) async throws {

@@ -26,6 +26,14 @@ struct AllScreen: View {
     @State private var position = ScrollPosition(edge: .top)
     /// Read only by the header itself, so that following a finger redraws nothing else.
     @State private var headerState = AllHeaderState()
+    /// The one card swiped open, and where it is on the screen.
+    @State private var openCard: Subscription.ID?
+    @State private var openFrame: CGRect = .null
+    /// Cards on their way out of the list while their write is done.
+    @State private var leaving: Set<Subscription.ID> = []
+    @State private var cancelling: CancelRoute?
+    @State private var deleting: Subscription?
+    @State private var problem: String?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
@@ -38,7 +46,7 @@ struct AllScreen: View {
     private var searchHeight: CGFloat { searchRoom - 12 }
 
     var body: some View {
-        let contents = AllContents(ledger: model.ledger, filter: filter, sorting: sorting, query: searched)
+        let contents = AllContents(ledger: model.ledger, filter: filter, sorting: sorting, query: searched, hiding: leaving)
         Group {
             if !model.isLoaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -63,6 +71,25 @@ struct AllScreen: View {
         #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refreshLedger() }
+        }
+        .sheet(item: $cancelling, onDismiss: closeSwipe) { route in
+            CancelSheet(name: route.name, end: route.end, calendar: model.calendar, onKeep: { cancelling = nil }) { end in
+                cancelling = nil
+                change(route.id, leaves: !isSearching) { try await model.cancel(route.id, endsOn: end) }
+            }
+        }
+        .alert(Text(verbatim: DeleteQuestion.title(deleting?.name)), isPresented: isPresented($deleting), presenting: deleting) { subscription in
+            Button("Keep", role: .cancel) { closeSwipe() }
+            Button("Delete", role: .destructive) {
+                change(subscription.id, leaves: true) { try await model.delete(subscription.id) }
+            }
+        } message: { _ in
+            Text(DeleteQuestion.message)
+        }
+        .alert("Couldn’t save", isPresented: isPresented($problem)) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(problem ?? "")
         }
     }
 
@@ -132,6 +159,7 @@ struct AllScreen: View {
             scrolled(to: new.y)
         }
         .onScrollPhaseChange { old, phase in
+            if phase == .interacting { closeSwipe() }
             if phase == .idle { headerState.settle() }
             // Let go past the mark: the list comes to rest under the field, in the one motion it
             // springs back with. Let go short of it: the field goes with the list.
@@ -153,7 +181,15 @@ struct AllScreen: View {
 
         }
         .onChange(of: showsSearch || sortPanel != nil || isVoiceOverOn, initial: true) { _, pinned in headerState.pin(pinned) }
+        // A tap anywhere but on the open card closes it.
+        .simultaneousGesture(
+            SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
+                if !openFrame.contains(tap.location) { closeSwipe() }
+            },
+            including: openCard == nil ? .subviews : .all
+        )
         .onChange(of: key) { _, _ in
+            closeSwipe()
             headerState.show()
             position.scrollTo(edge: .top)
         }
@@ -184,16 +220,95 @@ struct AllScreen: View {
                             .padding(.top, group.id == contents.groups.first?.id ? 2 : 12)
                     }
                     ForEach(group.rows) { row in
-                        AllCard(
-                            row: row,
-                            text: AllCardText(row, sort: sorting.sort, ledger: model.ledger),
-                            showsCategory: group.category == nil,
-                            onOpen: { onDetail(row.id) }
-                        )
+                        swipeRow(row, showsCategory: group.category == nil)
                     }
                 }
             }
         }
+    }
+
+    // MARK: Swipe
+
+    /// A card, and what a swipe to the left uncovers behind it.
+    private func swipeRow(_ row: SubscriptionSummary, showsCategory: Bool) -> some View {
+        let actions = AllSwipeAction.actions(isBilling: row.status.isBilling)
+        // As it was drawn: a tap that closes the open card must not then open this one.
+        let isAnyOpen = openCard != nil
+        return AllSwipeRow(
+            actions: actions,
+            isOpen: openCard == row.id,
+            onBegin: { if openCard != row.id { closeSwipe() } },
+            onRest: { rest in
+                switch rest {
+                case .closed: if openCard == row.id { openCard = nil }
+                case .open: openCard = row.id
+                case .full:
+                    openCard = row.id
+                    perform(.delete, on: row)
+                }
+            },
+            onAction: { perform($0, on: row) },
+            onFrame: { openFrame = $0 }
+        ) {
+            AllCard(
+                row: row,
+                text: AllCardText(row, sort: sorting.sort, ledger: model.ledger),
+                showsCategory: showsCategory,
+                onOpen: { if isAnyOpen { closeSwipe() } else { onDetail(row.id) } }
+            )
+            .accessibilityAction(named: Text(actions[0].spokenTitle)) { perform(actions[0], on: row) }
+            .accessibilityAction(named: Text(actions[1].spokenTitle)) { perform(actions[1], on: row) }
+        }
+        .transition(.opacity)
+    }
+
+    private func perform(_ action: AllSwipeAction, on row: SubscriptionSummary) {
+        switch action {
+        case .cancel:
+            cancelling = CancelRoute(id: row.id, name: row.name, end: model.defaultEnd(for: row.id))
+        case .reactivate:
+            change(row.id, leaves: !isSearching) { try await model.reactivate(row.id) }
+        case .delete:
+            deleting = row.subscription
+        }
+    }
+
+    private func closeSwipe() {
+        guard openCard != nil else { return }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.32, dampingFraction: 0.86)) {
+            openCard = nil
+        }
+        openFrame = .null
+    }
+
+    /// Writes a change to one card. One that takes it off this list (a delete; a cancel or a
+    /// reactivate outside a search) goes at once, the way a list removes a row, and comes back
+    /// if the write fails.
+    private func change(_ id: Subscription.ID, leaves: Bool, _ write: @escaping () async throws -> Void) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.3)) {
+            openCard = nil
+            if leaves { leaving.insert(id) }
+        }
+        openFrame = .null
+        Task {
+            do {
+                try await write()
+                leaving.remove(id)
+            } catch {
+                withAnimation(.smooth(duration: 0.3)) { _ = leaving.remove(id) }
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    private func isPresented<Value>(_ value: Binding<Value?>) -> Binding<Bool> {
+        Binding { value.wrappedValue != nil } set: { if !$0 { value.wrappedValue = nil } }
+    }
+
+    private struct CancelRoute: Identifiable {
+        let id: Subscription.ID
+        let name: String
+        let end: BillingDay
     }
 
     // MARK: Header

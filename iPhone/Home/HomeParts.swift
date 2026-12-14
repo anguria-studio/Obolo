@@ -286,6 +286,9 @@ enum HomeChart: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// The height of the chart's own design space.
+    var spaceHeight: CGFloat { self == .months ? ChartSpace.monthsHeight : ChartSpace.height }
+
     var title: LocalizedStringKey {
         switch self {
         case .category: "Category"
@@ -345,7 +348,7 @@ struct ChartSwitch: View {
 // MARK: - Month card
 
 /// NOVEMBER · 6 PAYMENTS, what the month charges, a strip of 48 ticks (paid in orange)
-/// and paid / to come. Payments own runs of ticks by amount; a run's first tick is taller.
+/// and paid / to come. Payments own runs of ticks by amount; every tick is 22 pt, as on the Mac.
 struct MonthCard: View, Equatable {
     let figures: MonthCardFigures
     let textSize: DynamicTypeSize
@@ -373,7 +376,7 @@ struct MonthCard: View, Equatable {
             )
                 // Another month is another strip, with a fill of its own.
                 .id(figures.monthStart)
-            .padding(.top, 14)
+            .padding(.top, 12)
             .padding(.bottom, 12)
 
             cardLine {
@@ -446,7 +449,6 @@ struct MonthCardFigures: Equatable {
     struct Tick: Equatable {
         /// Its place among the paid ticks; `nil` for one still to come.
         let paidOrdinal: Int?
-        let isRunStart: Bool
     }
 
     let monthStart: Date
@@ -475,14 +477,10 @@ struct MonthCardFigures: Equatable {
         excluded = progress.excludedCount
         let owners = figures.cardOwners
         var paidSoFar = 0
-        ticks = owners.indices.map { index in
-            let owner = owners[index]
+        ticks = owners.map { owner in
             let isPaid = owner.map { progress.payments.indices.contains($0) && progress.payments[$0].isPaid } ?? false
             defer { if isPaid { paidSoFar += 1 } }
-            return Tick(
-                paidOrdinal: isPaid ? paidSoFar : nil,
-                isRunStart: owner != nil && (index == 0 || owners[index - 1] != owner)
-            )
+            return Tick(paidOrdinal: isPaid ? paidSoFar : nil)
         }
         spoken = "\(name), \(count) \(HomeText.payments(count)), \(HomeText.spokenAmount(progress.total, currency: currency, locale: locale)). "
             + "\(HomeText.spokenAmount(progress.paid, currency: currency, locale: locale)) paid, "

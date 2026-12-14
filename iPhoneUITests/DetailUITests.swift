@@ -278,7 +278,8 @@ final class DetailUITests: XCTestCase {
         let alert = app.alerts["Delete Dollar plan?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 2))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'can’t be undone'")).firstMatch.exists)
-        alert.buttons["Cancel"].tap()
+        alert.buttons["Keep"].tap()
+        XCTAssertFalse(alert.buttons["Cancel"].exists)
         XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["detail-name"].exists)
         more(app, "Delete…")

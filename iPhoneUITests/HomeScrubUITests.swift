@@ -40,7 +40,7 @@ enum TestDay {
 /// the finger lifts, Months scrubs that stay, taps outside that dismiss, and swipes
 /// between the charts. Each held gesture can be caught from outside with `xcrun simctl io booted screenshot`.
 ///
-/// Touches use the chart’s 402 × 354 design space. The library is the `board` fixture
+/// Touches use the chart’s 402 × 354 design space (402 × 380 on Months). The library is the `board` fixture
 /// (14 subscriptions; AI tools is the biggest category, Chat Assistant its biggest item).
 @MainActor
 final class HomeScrubUITests: XCTestCase {
@@ -488,10 +488,10 @@ final class HomeScrubUITests: XCTestCase {
         expectReadout(app, startsWith: TestDay.full(7))
         expectMonth(app, 7)
 
-        // Empty space above the columns dismisses, back to this month.
+        // Empty space above the columns unlights it; pill and card keep August.
         point(app, x: 148, chartY: 60).tap()
         expectReadout(app, startsWith: "Per month")
-        expectMonth(app, TestDay.month)
+        expectMonth(app, 7)
 
         // A scrub from January to June, held, then lifted: June stays, on the pill too.
         point(app, x: 64, chartY: 250).press(
@@ -503,10 +503,10 @@ final class HomeScrubUITests: XCTestCase {
         expectReadout(app, startsWith: TestDay.full(5))
         expectMonth(app, 5)
 
-        // A drag along the letters and footer scrubs too.
-        point(app, x: 92, chartY: 345).press(
+        // A drag along the letters scrubs too.
+        point(app, x: 92, chartY: 328).press(
             forDuration: 0.1,
-            thenDragTo: point(app, x: 148, chartY: 345),
+            thenDragTo: point(app, x: 148, chartY: 328),
             withVelocity: .slow,
             thenHoldForDuration: 0.5
         )
@@ -514,24 +514,41 @@ final class HomeScrubUITests: XCTestCase {
         point(app, x: 204, chartY: 250).tap()
         expectReadout(app, startsWith: TestDay.full(5))
 
-        // A quick flick to the right pages back a year and keeps June, lit.
+        // A quick flick to the right only scrubs: the year stays.
         flickBack(app)
-        expectReadout(app, startsWith: TestDay.full(5, TestDay.year - 1))
-        expectMonth(app, 5, TestDay.year - 1)
-        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("\(TestDay.year - 1)"))
+        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("\(TestDay.year)"))
+        point(app, x: 204, chartY: 250).tap()
+        expectReadout(app, startsWith: TestDay.full(5))
+
+        // The previous year button shows last year at rest: nothing is lit, and pill
+        // and card keep June.
+        let previous = app.buttons["home-months-previous-year"]
+        let next = app.buttons["home-months-next-year"]
+        XCTAssertEqual(previous.label, "Previous year, \(TestDay.year - 1)")
+        previous.tap()
+        expectReadout(app, startsWith: "Per month")
+        expectMonth(app, 5)
+        let months = app.descendants(matching: .any)["home-months"]
+        XCTAssertTrue(months.label.hasSuffix("\(TestDay.year - 1)"))
+        XCTAssertTrue(months.waitForValue("None selected"))
         XCTAssertTrue(app.buttons["Months"].firstMatch.isSelected)
 
-        // A tap on the card returns everything to this month.
+        // A month lit there, then cleared: the year and the month stay.
+        point(app, x: 204, chartY: 250).tap()
+        expectReadout(app, startsWith: TestDay.full(5, TestDay.year - 1))
         tapOutside(app)
         expectReadout(app, startsWith: "Per month")
-        expectMonth(app, TestDay.month)
-        XCTAssertTrue(app.descendants(matching: .any)["home-months"].label.hasSuffix("\(TestDay.year)"))
+        expectMonth(app, 5, TestDay.year - 1)
+        XCTAssertTrue(months.label.hasSuffix("\(TestDay.year - 1)"))
 
-        // With nothing lit, a flick pages from this month's place, a year back.
-        flickBack(app)
-        expectReadout(app, startsWith: TestDay.full(TestDay.month, TestDay.year - 1))
-        expectMonth(app, TestDay.month, TestDay.year - 1)
-        tapOutside(app)
+        // Next goes on past this year to next year's forecast, and stops there.
+        next.tap()
+        XCTAssertTrue(months.label.hasSuffix("\(TestDay.year)"))
+        XCTAssertEqual(next.label, "Next year, \(TestDay.year + 1)")
+        next.tap()
+        XCTAssertTrue(months.label.hasSuffix("\(TestDay.year + 1)"))
+        XCTAssertFalse(next.isEnabled)
+        previous.tap()
 
         // The pill picks a month too, and lights its column.
         pickFromPill(app, TestDay.full(8))
@@ -584,7 +601,7 @@ final class HomeScrubUITests: XCTestCase {
 
         app.buttons["Months"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Months"].firstMatch.waitForSelected())
-        point(app, x: 204, chartY: 345).tap()
+        point(app, x: 204, chartY: 328).tap()
         expectReadout(app, startsWith: TestDay.full(5))
         expectMonth(app, 5)
 
@@ -599,8 +616,9 @@ final class HomeScrubUITests: XCTestCase {
         expectReadout(app, startsWith: "Per month")
         expectMonth(app, 5)
 
+        // A tap outside keeps it too.
         tapOutside(app)
-        expectMonth(app, TestDay.month)
+        expectMonth(app, 5)
     }
 
     /// A fast sideways drag at `chartY`.
@@ -627,9 +645,9 @@ final class HomeScrubUITests: XCTestCase {
         expectMonth(app, 7)
         expectReadout(app, startsWith: "Per month")
 
-        // There, a tap outside returns to this month.
+        // There, a tap outside keeps it: only the pill changes the month.
         tapOutside(app)
-        expectMonth(app, TestDay.month)
+        expectMonth(app, 7)
     }
 
     func testMonthPanel() {
@@ -727,7 +745,7 @@ final class HomeScrubUITests: XCTestCase {
         choice.tap()
     }
 
-    /// A quick flick to the right across the columns: back a year.
+    /// A quick flick to the right across the columns.
     private func flickBack(_ app: XCUIApplication) {
         point(app, x: 90, chartY: 250).press(
             forDuration: 0.05,

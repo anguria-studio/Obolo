@@ -66,4 +66,28 @@ struct HomeBuildTests {
         let before = HomeBuild.monthsTotal(columns: 12, currentIndex: 22)
         #expect(abs(before - (0.12 + 0.045 * 22 + 0.7)) < 0.000_1)
     }
+
+    @Test("Light cube while building: every roof shows until the slab above lands on it")
+    func roofsWhileBuilding() {
+        func shown(at elapsed: Double, count: Int = 4) -> [Int] {
+            let build = BuildClock(elapsed: elapsed, settle: 0)
+            return (0..<count).filter {
+                CubeGeometry.showsRoof($0, count: count, lifted: nil, aboveLanded: HomeBuild.hasLanded($0 + 1, build: build))
+            }
+        }
+        // At the start nothing has landed: every roof is on.
+        #expect(shown(at: 0) == [0, 1, 2, 3])
+        // Slab 1 starts at 0.18 s and has landed (90% of its eased drop) by about 0.72 s.
+        #expect(shown(at: 0.6) == [0, 1, 2, 3])
+        #expect(shown(at: 0.75) == [1, 2, 3])
+        // Each covered in turn; once built, the resting rule: the top alone.
+        // Slab 3 starts at 0.54 s and lands at about 1.08 s.
+        #expect(shown(at: 0.18 * 3 + 0.5) == [2, 3])
+        #expect(shown(at: 0.18 * 3 + 0.6) == [3])
+        #expect(shown(at: 5) == [3])
+        // Built, settled by a touch, or with Reduce Motion (no build): the top alone.
+        #expect((0..<4).filter {
+            CubeGeometry.showsRoof($0, count: 4, lifted: nil, aboveLanded: HomeBuild.hasLanded($0 + 1, build: .done))
+        } == [3])
+    }
 }

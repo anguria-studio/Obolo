@@ -211,6 +211,15 @@ struct MonthsYear {
     /// The tallest column, for the axis.
     var maximum: Decimal { columns.filter { !$0.isBeforeRecord }.map(\.charged).max() ?? 0 }
 
+    /// What Months' axis is scaled to, the same in every year the buttons reach: the
+    /// tallest month (before-record months left out) or average of any of them.
+    static func axisMaximum(ledger: Ledger) -> Decimal {
+        years(ledger: ledger).map { year in
+            let shown = MonthsYear(ledger: ledger, year: year)
+            return max(shown.maximum, shown.average)
+        }.max() ?? 0
+    }
+
     /// The years the chart can page through: from the year the record begins (or this
     /// year) to next year.
     static func years(ledger: Ledger) -> ClosedRange<Int> {

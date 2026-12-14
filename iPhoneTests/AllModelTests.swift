@@ -257,4 +257,18 @@ struct AllModelTests {
         let ledger = Self.ledger([Self.one("E", "Music", "3", cycle: .quarterly, isEstimate: true)])
         #expect(text("E", in: ledger).spoken.contains("about 3,00 euro every 3 months"))
     }
+
+    @Test("A card on its way out is left out of the list, its totals and its counts")
+    func hiding() {
+        let claude = Self.library.summaries.first { $0.name == "Claude" }!.id
+        let old = Self.library.summaries.first { $0.name == "Old" }!.id
+        let shown = AllContents(ledger: Self.library, filter: .active, sorting: AllSorting(.name))
+        let hidden = AllContents(ledger: Self.library, filter: .active, sorting: AllSorting(.name), hiding: [claude, old])
+        #expect(hidden.groups.flatMap { $0.rows.map(\.name) } == ["Apple", "Basic-Fit", "ChatGPT", "Francs", "Undated"])
+        #expect(hidden.activeCount == shown.activeCount - 1 && hidden.inactiveCount == shown.inactiveCount - 1)
+        #expect(hidden.monthly.total == shown.monthly.total.map { $0 - 20 })
+        // In a search too.
+        let found = AllContents(ledger: Self.library, filter: .active, sorting: AllSorting(.name), query: "cl", hiding: [claude])
+        #expect(found.isEmpty)
+    }
 }

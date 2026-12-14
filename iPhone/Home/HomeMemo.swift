@@ -23,6 +23,8 @@ final class HomeMemo {
     private var cachedFigures: HomeFigures?
     private var yearKey: (LedgerKey, Int)?
     private var cachedPlot: HomeMonthsChart.Plot?
+    private var axisKey: LedgerKey?
+    private var cachedAxis: Decimal = 0
     private var slabKey: HomeBreakdown?
     private var cachedSlabs: [SlabModel] = []
     private var rulerKey: HomeBreakdown?
@@ -46,7 +48,12 @@ final class HomeMemo {
         if let key = yearKey, let cachedPlot, key.0 == input, key.1 == year {
             return cachedPlot
         }
-        let plot = HomeMonthsChart.Plot(year: MonthsYear(ledger: ledger, year: year), calendar: ledger.calendar)
+        // One axis per library state, whichever year is shown.
+        if axisKey != input {
+            axisKey = input
+            cachedAxis = MonthsYear.axisMaximum(ledger: ledger)
+        }
+        let plot = HomeMonthsChart.Plot(year: MonthsYear(ledger: ledger, year: year), axisMaximum: cachedAxis, calendar: ledger.calendar)
         yearKey = (input, year)
         cachedPlot = plot
         return plot

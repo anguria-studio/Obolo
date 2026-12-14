@@ -1,19 +1,23 @@
 import OboloCore
 import SwiftUI
 
-/// Months owns the column scrub and the flick between years.
+/// Months owns the column scrub and the year buttons under the letters. A drag only
+/// scrubs months: years change with the buttons alone, and show the year at rest.
 struct HomeMonthsChart: View {
     struct Plot {
         let year: MonthsYear
         let columns: [MonthsChart.ColumnModel]
         let average: Double
+        /// The axis's maximum, across every year the buttons reach.
+        let axisMaximum: Double
         let hitRects: [CGRect]
 
-        init(year: MonthsYear, calendar: Calendar) {
+        init(year: MonthsYear, axisMaximum: Decimal, calendar: Calendar) {
             self.year = year
             columns = MonthsChart.columns(year, calendar: calendar)
             average = NSDecimalNumber(decimal: year.average).doubleValue
-            hitRects = MonthsGeometry.hitRects(tops: MonthsChart.tops(columns, average: average))
+            self.axisMaximum = NSDecimalNumber(decimal: axisMaximum).doubleValue
+            hitRects = MonthsGeometry.hitRects(tops: MonthsChart.tops(columns, axisMaximum: self.axisMaximum))
         }
     }
 
@@ -22,21 +26,10 @@ struct HomeMonthsChart: View {
     let years: ClosedRange<Int>
     let context: HomeChartContext
 
-    @State private var overshooting = false
-    @State private var touch: Touch?
+    @State private var isScrubbing = false
     @GestureState private var touching = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
-
-    private struct Touch {
-        let startMonth: Int
-        let startTime: Date
-    }
-
-    private var sharedMonth: SharedMonth {
-        if case .month(let month) = context.currentPick() { return month }
-        return SharedMonth(figures.month, calendar: figures.calendar)
-    }
 
     private func activeIndex(for pick: HomePick) -> Int? {
         guard case .month(let month) = pick else { return nil }
@@ -60,10 +53,10 @@ struct HomeMonthsChart: View {
                     columns: plot.columns,
                     year: year.year,
                     average: plot.average,
-                    averageText: year.average.formatted(.number.locale(locale).precision(.fractionLength(2))),
+                    axisMaximum: plot.axisMaximum,
                     activeText: column.map { $0.charged.formatted(.number.locale(locale).precision(.fractionLength(2))) } ?? "",
                     selected: active,
-                    isScrubbing: touch != nil,
+                    isScrubbing: isScrubbing,
                     reduceMotion: reduceMotion,
                     build: build,
                     currentIndex: currentIndex
@@ -95,9 +88,16 @@ struct HomeMonthsChart: View {
                     finishScrub()
                     selectMonth(next, year: year.year)
                 }
-                .accessibilityAction(named: "Previous year") { accessiblePage(-1) }
-                .accessibilityAction(named: "Next year") { accessiblePage(1) }
                 .accessibilityIdentifier("home-months")
+
+            MonthsYearRow(
+                year: year.year,
+                hasPrevious: hasYear(-1),
+                hasNext: hasYear(1),
+                onStep: step
+            )
+            .frame(width: MonthsGeometry.yearRow.width, height: MonthsGeometry.yearRow.height)
+            .position(x: MonthsGeometry.yearRow.midX, y: MonthsGeometry.yearRow.midY)
         }
         .animation(.easeOut(duration: 0.25), value: year.year)
         .onChange(of: touching) { _, isTouching in
@@ -109,33 +109,22 @@ struct HomeMonthsChart: View {
         .onDisappear(perform: finishScrub)
     }
 
+    /// Past the first or last column the drag holds that month: it never pages a year.
     private func monthsChanged(_ value: DragGesture.Value) {
-        if touch == nil {
+        if !isScrubbing {
             context.send(.settle)
-            touch = Touch(startMonth: sharedMonth.index, startTime: value.time)
+            isScrubbing = true
         }
         selectMonth(MonthsGeometry.column(at: value.location.x), year: plot.year.year)
-        let pastEdge = value.location.x < MonthsGeometry.left || value.location.x > MonthsGeometry.right
-        if pastEdge, !overshooting { context.haptics.edge() }
-        overshooting = pastEdge
     }
 
-    /// The month stays lit. A fast release instead pages a year and keeps the month
-    /// that was shared when the touch began.
-    private func monthsEnded(_ value: DragGesture.Value) {
-        guard let touch else { return }
+    /// The month stays lit, however fast the finger left.
+    private func monthsEnded(_: DragGesture.Value) {
         finishScrub()
-        let moved = value.translation.width
-        let flick = value.predictedEndTranslation.width - moved
-        let quick = abs(moved) > 100 && value.time.timeIntervalSince(touch.startTime) < 0.3
-        let isFlick = abs(flick) > 120 || abs(value.velocity.width) > 500 || quick
-        guard abs(moved) > 30, isFlick, abs(moved) > abs(value.translation.height) else { return }
-        page(moved > 0 ? -1 : 1, keeping: touch.startMonth)
     }
 
     private func finishScrub() {
-        touch = nil
-        overshooting = false
+        isScrubbing = false
     }
 
     private func selectMonth(_ index: Int, year: Int) {
@@ -147,20 +136,17 @@ struct HomeMonthsChart: View {
         context.send(.pick(.month(month), movingBack: previous == index ? nil : previous.map { index < $0 } ?? false))
     }
 
-    private func accessiblePage(_ step: Int) {
-        context.send(.settle)
-        finishScrub()
-        page(step, keeping: sharedMonth.index)
+    /// Back as far as the first year with payments; forward to next year's forecast.
+    private func hasYear(_ step: Int) -> Bool {
+        MonthsShownYear.canStep(step, from: plot.year.year, years: years)
     }
 
-    private func page(_ step: Int, keeping index: Int) {
-        let next = plot.year.year + step
-        guard years.contains(next) else {
-            context.haptics.edge()
-            return
-        }
-        context.haptics.lock()
-        context.send(.pick(.month(SharedMonth(year: next, index: index)), movingBack: step < 0))
+    /// A year button: that year at rest, with no month lit.
+    private func step(_ step: Int) {
+        guard hasYear(step) else { return }
+        finishScrub()
+        context.haptics.tick()
+        context.send(.year(plot.year.year + step))
     }
 
     private func monthsSpoken(_ column: MonthsYear.Column?) -> String {
@@ -173,5 +159,69 @@ struct HomeMonthsChart: View {
             text += ", biggest \(largest.name), \(HomeText.spokenAmount(largest.amount, currency: figures.currency, locale: locale))"
         }
         return text
+    }
+}
+
+/// The row under the month letters: "‹ 2025" at the left edge, the shown year in the
+/// middle, "2027 ›" at the right edge. A pill hugs its label; its touch area is 44 pt.
+struct MonthsYearRow: View {
+    let year: Int
+    let hasPrevious: Bool
+    let hasNext: Bool
+    let onStep: (Int) -> Void
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                pill(-1, isOn: hasPrevious)
+                Spacer(minLength: 8)
+                pill(1, isOn: hasNext)
+            }
+            Text(verbatim: String(year))
+                .font(PhoneDS.font(.monoMedium, 12))
+                .foregroundStyle(PhoneDS.Palette.ink)
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
+        .lineLimit(1)
+        .dynamicTypeSize(...PhoneTextScale.chartCap)
+        // Between and around the pills is still the row: a tap there keeps the pick.
+        .contentShape(Rectangle())
+        .onTapGesture {}
+    }
+
+    private func pill(_ step: Int, isOn: Bool) -> some View {
+        let target = String(year + step)
+        let isBack = step < 0
+        let color = isOn ? PhoneDS.Palette.ink : PhoneDS.Palette.inkDisabled
+        return Button { onStep(step) } label: {
+            HStack(spacing: 4) {
+                if isBack { chevron(isBack) }
+                Text(verbatim: target)
+                    .font(PhoneDS.font(.monoMedium, 11))
+                    .tracking(11 * 0.08)
+                if !isBack { chevron(isBack) }
+            }
+            .foregroundStyle(color)
+            .padding(.leading, isBack ? 8 : 12)
+            .padding(.trailing, isBack ? 12 : 8)
+            .frame(height: MonthsGeometry.yearPillHeight)
+            .overlay(
+                RoundedRectangle(cornerRadius: MonthsGeometry.yearPillHeight / 2)
+                    .strokeBorder(isOn ? PhoneDS.Palette.lineStrong : PhoneDS.Palette.line, lineWidth: 1)
+            )
+            .frame(height: MonthsGeometry.minimumHit)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isOn)
+        .accessibilityLabel(Text(verbatim: "\(isBack ? "Previous year" : "Next year"), \(target)"))
+        .accessibilityIdentifier(isBack ? "home-months-previous-year" : "home-months-next-year")
+    }
+
+    private func chevron(_ isBack: Bool) -> some View {
+        Image(systemName: isBack ? "chevron.left" : "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .accessibilityHidden(true)
     }
 }

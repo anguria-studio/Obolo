@@ -32,8 +32,8 @@ struct HomeScreen: View {
     @State private var selection = HomeSelection()
     /// Subscriptions currently highlighted by the post-add ring celebration.
     @State private var celebratingIDs: [Subscription.ID] = []
-    /// The pill and card keep their month between charts; `nil` follows today.
-    @State private var pickedMonth: SharedMonth?
+    /// The pill and card's month, which only the user changes, and Months' year.
+    @State private var months = HomeMonths()
     @State private var memo = HomeMemo()
     @State private var haptics = RailHaptics()
     /// Each visit has its own state, including when swiping back during a transition.
@@ -62,13 +62,15 @@ struct HomeScreen: View {
     /// Room kept between the card and the tab bar. The bar's own height comes from the
     /// bottom safe area, which the tab view sets.
     static let bottomReserve: CGFloat = 12
-    private static let cardHeight: CGFloat = 128
+    /// The month card at the default text size: 12 pt either side of its 22 pt strip.
+    private static let cardHeight: CGFloat = 118
     private static let minimumChartHeight: CGFloat = 200
     private static let switchHeight: CGFloat = 6 + 38 + 12
 
     private var isSeen: Bool { isOnScreen && !isCovered }
     private var calendar: Calendar { model.calendar }
     private var currentMonth: SharedMonth { SharedMonth(model.ledger.today, calendar: calendar) }
+    private var pickedMonth: SharedMonth? { months.picked }
     private var pickedDate: Date? { pickedMonth?.start(in: calendar) }
 
     /// A lit current month follows the clock along with the pill and card.
@@ -79,14 +81,16 @@ struct HomeScreen: View {
 
     var body: some View {
         let figures = memo.figures(model.ledger, month: pickedDate)
-        let plot = memo.months(model.ledger, year: calendar.component(.year, from: figures.month))
+        let plot = memo.months(
+            model.ledger, year: months.year(pick: selection.pick, current: currentMonth)
+        )
         Group {
             switch stage {
             case .home:
                 GeometryReader { proxy in
                     let fixed = 44 + Readout.height(textSize) + Self.switchHeight + max(Self.cardHeight, monthCardHeight) + Self.bottomReserve
                     let chartRoom = proxy.size.height - fixed
-                    let chartHeight = min(ChartSpace.height, max(Self.minimumChartHeight, chartRoom))
+                    let chartHeight = min(ChartSpace.tallest, max(Self.minimumChartHeight, chartRoom))
                     let home = VStack(spacing: 0) {
                         HomeTopBar(
                             monthTitle: HomeText.monthAndYear(figures.month, calendar: calendar, abbreviated: true, locale: locale),
@@ -125,6 +129,8 @@ struct HomeScreen: View {
                     .onTapGesture { dismissSelection() }
                     .simultaneousGesture(chartSwipe(figures, plot: plot))
                     .onDisappear {
+                        // Back on Home, Months follows the shared month again.
+                        months.leaveHome()
                         requestedChart = chart
                         resetChartSwipe()
                     }
@@ -295,7 +301,7 @@ struct HomeScreen: View {
             }
             updateSelection(HomeSelection(pick: .month(month), movingBack: movingBack))
         } else {
-            pickedMonth = month == currentMonth ? nil : month
+            months.choose(month, current: currentMonth, onMonths: false)
         }
         filledMonth = month
     }
@@ -305,7 +311,9 @@ struct HomeScreen: View {
     private func chartArea(
         _ figures: HomeFigures, plot: HomeMonthsChart.Plot, pick: HomePick, width: CGFloat, height: CGFloat
     ) -> some View {
-        let scale = ChartSpace.scale(in: CGSize(width: width, height: height))
+        // Each chart fits its own design space into the area: Months' is taller.
+        let space = chart.spaceHeight
+        let scale = ChartSpace.scale(in: CGSize(width: width, height: height), height: space)
         let page = pageID
         let context = HomeChartContext(
             pick: pick,
@@ -338,12 +346,12 @@ struct HomeScreen: View {
                     )
                 }
             }
+            .frame(width: ChartSpace.width, height: space)
+            .scaleEffect(scale)
             .id(page)
             .transition(pageTransition)
         }
-        .frame(width: ChartSpace.width, height: ChartSpace.height)
-        .offset(x: swipe / max(scale, 0.01))
-        .scaleEffect(scale)
+        .offset(x: swipe)
         .frame(width: width, height: height)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home-chart")
@@ -367,6 +375,8 @@ struct HomeScreen: View {
             settle()
         case .dismiss:
             dismissSelection()
+        case .year(let year):
+            showYear(year)
         case .pick(let pick, let movingBack):
             let next: HomePick
             switch pick {
@@ -385,22 +395,27 @@ struct HomeScreen: View {
     private func updateSelection(_ next: HomeSelection) {
         selection = next
         if case .month(let month) = next.pick {
-            pickedMonth = month == currentMonth ? nil : month
+            months.light(month, current: currentMonth)
             filledMonth = nil
         }
     }
 
+    /// A year button: that year at rest. Any lit month goes out; the pill and card keep
+    /// their month.
+    private func showYear(_ year: Int) {
+        let shown = months.year(pick: selection.pick, current: currentMonth)
+        guard months.stepYear(year - shown, from: shown, years: MonthsYear.years(ledger: model.ledger)) != nil else { return }
+        settle()
+        selection = HomeSelection(pick: .none, movingBack: year < shown)
+    }
+
     private func settle() { settles += 1 }
 
-    /// Dismiss the chart pick. On Months, the pill and card also return to today.
+    /// Dismiss the chart pick. The pill and card keep their month, on every chart.
     private func dismissSelection() {
         if !celebratingIDs.isEmpty { celebratingIDs = [] }
         settle()
         selection = HomeSelection()
-        if chart == .months {
-            pickedMonth = nil
-            filledMonth = nil
-        }
     }
 
     private func show(_ next: HomeChart) {
@@ -452,9 +467,9 @@ private extension HomeScreen {
 
     /// The gesture and chart share these hit areas in chart coordinates.
     func swipeAllowed(from start: CGPoint, figures: HomeFigures, plot: HomeMonthsChart.Plot) -> Bool {
-        let point = ChartSpace.point(at: start, in: chartFrame)
+        let point = ChartSpace.point(at: start, in: chartFrame, height: chart.spaceHeight)
         switch chart {
-        case .months: return !plot.hitRects.contains { $0.contains(point) }
+        case .months: return !plot.hitRects.contains { $0.contains(point) } && !MonthsGeometry.yearRow.contains(point)
         case .category: return figures.breakdown.slices.isEmpty || !RulerGeometry.strip.contains(point)
         case .subs: return figures.railItems.isEmpty || !RailGeometry.ringStrip.contains(point)
         }
@@ -492,6 +507,8 @@ private struct HomeSelection {
 enum HomeChartEvent {
     case settle
     case dismiss
+    /// Months' year buttons: show `year` with nothing lit.
+    case year(Int)
     /// An omitted direction starts from rest. An explicit nil keeps the current direction.
     case pick(HomePick, movingBack: Bool? = false)
 }
