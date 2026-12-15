@@ -380,13 +380,12 @@ struct IsoScene {
     /// One 1 × N tray of year cells for a plan billed once a year or less often, the
     /// last eight years, oldest on the left. Each cell holds its payments side by
     /// side, 9 in from the edges, 16 tall plus up to 30 more for the
-    /// dearest year, so it never grows past a small cube. A year with no payment (every
+    /// dearest payment, so it never grows past a small cube. A year with no payment (every
     /// two years) is an empty cell.
     static func yearStrip(_ history: DetailHistory) -> IsoScene {
         let cell = stripCell, inset: CGFloat = 9
         let years = Array(history.years.suffix(maxColumns))
-        func total(_ year: Int) -> Decimal { history.items(in: year).reduce(Decimal(0)) { $0 + $1.amount } }
-        let largest = years.map(total).max() ?? 0
+        let largest = years.flatMap { history.items(in: $0) }.map(\.amount).max() ?? 0
 
         var scene = IsoScene()
         scene.outlines.append(Outline(rect: CGRect(x: 0, y: 0, width: CGFloat(years.count) * cell, height: cell)))

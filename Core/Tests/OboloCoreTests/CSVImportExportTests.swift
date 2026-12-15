@@ -339,6 +339,23 @@ struct CSVImportExportTests {
         }
     }
 
+    @Test("CSV rate dates neither create a payment nor move an existing payment")
+    func importedRateDates() throws {
+        let csv = """
+        Name,Price,Current price since,First payment
+        No date,20,2026-05-12,
+        Existing date,20,2026-05-12,2026-01-03
+        """
+        let preview = try CSVImporter.preview(
+            data: Data(csv.utf8), document: .initial(), calendar: calendar, locale: Fixed.locale, now: Fixed.today
+        )
+        let plans = preview.rows.compactMap(\.subscription)
+        try #require(plans.count == 2)
+        #expect(plans.allSatisfy { $0.currentPriceSince == Fixed.billingDay(2026, 5, 12) })
+        #expect(plans[0].billingPeriodStarts.isEmpty)
+        #expect(plans[1].billingPeriodStarts == [Fixed.billingDay(2026, 1, 3)])
+    }
+
     @Test("Planned price periods survive CSV export and import")
     func plannedPricesRoundTrip() throws {
         var plan = Fixed.subscription("Plan", price: "18", anchor: Fixed.day(2026, 1, 5))

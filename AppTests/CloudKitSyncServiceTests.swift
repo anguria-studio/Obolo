@@ -1258,12 +1258,69 @@ struct CloudKitSyncServiceTests {
         #expect(rewritten.recordID == record.recordID)
     }
 
+    @Test("An older decoder cannot trim an intermediate planned price, and an upgrade can replay it")
+    func scheduledPricesAreProtected() throws {
+        let directory = temporaryDirectory()
+        var plan = syncedSubscription(name: "Cloud plan")
+        plan.currentPriceSince = BillingDay(isoDate: "2027-03-01")
+        plan.priceChanges = [
+            PriceChange(effectiveFrom: BillingDay(isoDate: "2025-09-01")!, price: 2, currency: "EUR"),
+            PriceChange(effectiveFrom: BillingDay(isoDate: "2027-01-01")!, price: 3, currency: "EUR")
+        ]
+        let value = SyncRecord.subscription(plan)
+        let record = try CloudKitRecordCodec.makeRecord(
+            for: value, systemFields: nil, iconsDirectory: directory, now: Date(timeIntervalSince1970: 1_770_000_000)
+        )
+        let payload = try #require(record[CloudKitRecordCodec.payloadKey] as? Data)
+        // This is the exact decode path in the previous release.
+        #expect(throws: DecodingError.self) { try CloudSyncCoding.makeDecoder().decode(SyncRecord.self, from: payload) }
+        #expect(try CloudKitRecordCodec.decode(record).record == value)
+
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.initialMergeCompleted = true
+        state.zoneCreated = true
+        state.enqueue(SyncChangeSet(changes: [.save(value)]))
+        state.unreadRecords = [record.recordID.recordName: .init(
+            payload: payload, systemFields: CloudKitRecordCodec.systemFields(for: record), iconData: nil
+        )]
+        #expect(state.changesToSend.isEmpty)
+        let recovered = state.readUnreadRecords()
+        #expect(recovered)
+        #expect(state.pendingRemoteDocument?.subscriptions == [plan])
+
+        // Once all history has taken effect, the ordinary wire format is safe.
+        let later = try CloudKitRecordCodec.makeRecord(
+            for: value, systemFields: nil, iconsDirectory: directory, now: Date(timeIntervalSince1970: 1_820_000_000)
+        )
+        let ordinary = try #require(later[CloudKitRecordCodec.payloadKey] as? Data)
+        #expect(try CloudSyncCoding.makeDecoder().decode(SyncRecord.self, from: ordinary) == value)
+    }
+
+    @Test("Prototype sync files with no billing overrides still load", arguments: [false, true])
+    func prototypeWithoutOverrides(staged: Bool) throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CloudSyncStateStore(url: directory.appending(path: AppPaths.cloudSyncStateFileName))
+        var state = CloudSyncStateFile(baseDocument: emptyDocument(schemaVersion: 1))
+        state.version = 3
+        if staged {
+            state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(syncedSubscription(name: "Video")))]))
+            state.pendingRemoteDocument?.schemaVersion = 2
+        }
+        try store.save(state)
+        let loaded = try #require(try store.load())
+        #expect(loaded.version == CloudSyncStateFile.currentVersion)
+        #expect(loaded.baseDocument == state.baseDocument)
+        #expect(loaded.pendingRemoteDocument == state.pendingRemoteDocument)
+        #expect(loaded.pendingRemoteRecordIDs == state.pendingRemoteRecordIDs)
+    }
+
     @Test("A cached prototype batch is readable and saves in the original state format", arguments: [false, true])
     func stateStoreReadsPrototypeState(nested: Bool) throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = CloudSyncStateStore(url: directory.appending(path: AppPaths.cloudSyncStateFileName))
-        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        var state = CloudSyncStateFile(baseDocument: emptyDocument(schemaVersion: 1))
         state.version = 3
         var subscription = syncedSubscription(name: "Cloud plan")
         subscription.currentPriceSince = BillingDay(isoDate: "2026-07-15")

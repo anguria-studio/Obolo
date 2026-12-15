@@ -24,7 +24,7 @@ public struct Subscription: Identifiable, Codable, Hashable, Sendable {
     public var priceChanges: [PriceChange] {
         didSet { priceChanges.sort { $0.effectiveFrom < $1.effectiveFrom } }
     }
-    /// The day the latest recorded price and its schedule start.
+    /// The latest rate start. With no price history this is descriptive only.
     ///
     /// `nil` means "since the first payment". See `currentPriceStart` for the day.
     public var currentPriceSince: BillingDay?
@@ -191,11 +191,10 @@ public struct Subscription: Identifiable, Codable, Hashable, Sendable {
               let startingDay = priceChanges.first?.effectiveFrom,
               startingDay <= currentPriceSince
         else { return cutoff }
-        if startingDay <= max(anchorDate ?? cutoff, cutoff) { return currentPriceSince }
-        // An older draft with no original payment could place its starting price on
-        // the same date as the first dated change.
-        let firstChange = min(priceChanges.dropFirst().first?.effectiveFrom ?? currentPriceSince, currentPriceSince)
-        return anchorDate == nil && startingDay == firstChange ? currentPriceSince : cutoff
+        // With no anchor the first stored price is only the baseline. There
+        // are no settled payments before the first actual change to rewrite.
+        if let anchorDate, startingDay > max(anchorDate, cutoff) { return cutoff }
+        return currentPriceSince
     }
 
     /// The price rise this subscription has been told about but has not reached yet, or
@@ -379,7 +378,9 @@ extension Subscription {
     /// effective dates can establish a schedule even without the original start.
     public var billingPeriodStarts: [BillingDay] {
         var days = anchorDate.map { [$0] } ?? []
-        guard let latest = currentPriceStart else { return days }
+        // A single observed rate may have a "since" date from CSV or Mail.
+        // Only a timeline with a previous price establishes a change of billing day.
+        guard !priceChanges.isEmpty, let latest = currentPriceStart else { return days }
         let changes = priceChanges.dropFirst()
         for change in changes where change.effectiveFrom < latest {
             if let last = days.last, change.effectiveFrom <= last { continue }

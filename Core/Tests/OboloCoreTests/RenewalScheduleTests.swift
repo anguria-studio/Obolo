@@ -30,6 +30,7 @@ struct RenewalScheduleTests {
     @Test("A price change on a clamped day keeps the original month end")
     func clampedPriceChange() {
         var plan = Fixed.subscription("Plan", anchor: Fixed.day(2026, 1, 31))
+        plan.priceChanges = [PriceChange(effectiveFrom: Fixed.billingDay(2026, 1, 31), price: 5, currency: "EUR")]
         plan.currentPriceSince = Fixed.billingDay(2026, 2, 28)
         #expect(plan.billingPeriodStarts.count == 2)
         #expect(plan.scheduleAnchors(calendar: calendar) == [Fixed.day(2026, 1, 31)])

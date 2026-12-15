@@ -589,6 +589,7 @@ struct SubscriptionFormSheet: View {
                 }
             }
             dayRow("First payment", .firstPayment).id(Mark.firstPayment)
+            if draft.showsStandalonePriceDate { dayRow("Price since", .priceSince) }
             if draft.priceChanges.isEmpty { addChangeRow }
         }
     }

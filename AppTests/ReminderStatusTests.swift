@@ -28,6 +28,15 @@ struct ReminderStatusTests {
         return NotificationScheduler.requests(for: Ledger(document: document, today: today, calendar: calendar)).count
     }
 
+    @Test("An imported rate date alone schedules no reminder")
+    func rateDateWithoutPayment() {
+        let plan = Subscription(
+            name: "Music", categoryID: OboloCore.Category.unknown.id, price: 10, currency: "EUR",
+            currentPriceSince: BillingDay(isoDate: "2026-05-04"), cycle: .monthly, reminderLeadDays: 2
+        )
+        #expect(requests(for: plan, today: day(2026, 8, 1)) == 0)
+    }
+
     @Test("A reminder uses the announced price and its From date instead of the old billing day")
     func reminderUsesPriceChangeDate() throws {
         let first = BillingDay(isoDate: "2026-08-30")!
