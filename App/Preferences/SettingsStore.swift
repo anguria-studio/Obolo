@@ -50,7 +50,27 @@ final class SettingsStore {
     /// change does not bounce straight back to it.
     @ObservationIgnored private var isApplyingDocument = false
 
-    init(_ settings: Settings = Settings(), managesLoginItem: Bool = true) {
+    // These network permissions are local to this Mac. A library restore or
+    // switching from the Direct build to the Store build cannot enable them.
+    #if OBOLO_DIRECT
+    @ObservationIgnored private let defaults: UserDefaults
+    var prefetchServiceLogos: Bool {
+        didSet { defaults.set(prefetchServiceLogos, forKey: "prefetchServiceLogos") }
+    }
+    var fetchImportLogos: Bool {
+        didSet { defaults.set(fetchImportLogos, forKey: "fetchImportLogos") }
+    }
+    #else
+    let prefetchServiceLogos = false
+    let fetchImportLogos = false
+    #endif
+
+    init(_ settings: Settings = Settings(), managesLoginItem: Bool = true, defaults: UserDefaults = .standard) {
+        #if OBOLO_DIRECT
+        self.defaults = defaults
+        self.prefetchServiceLogos = defaults.object(forKey: "prefetchServiceLogos") as? Bool ?? true
+        self.fetchImportLogos = defaults.bool(forKey: "fetchImportLogos")
+        #endif
         self.settings = settings
         self.managesLoginItem = managesLoginItem
     }

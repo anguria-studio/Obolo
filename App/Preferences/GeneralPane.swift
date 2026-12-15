@@ -35,7 +35,8 @@ struct GeneralPane: View {
 
     private var logos: some View {
         PrefSection("Logos") {
-            // This Mac's consent for logo requests. Everything below waits on it.
+            // This Mac's consent for logo requests. Everything below waits on it, the
+            // direct edition's catalog, import and Google rows included.
             PrefToggleRow(
                 "Fetch logos from websites",
                 "Obolo downloads each subscription’s icon from its website. Turn off to make no requests.",
@@ -49,6 +50,24 @@ struct GeneralPane: View {
             }
             .disabled(!model.canFetchLogos)
             #if OBOLO_DIRECT
+            PrefToggleRow(
+                "Prefetch catalog logos",
+                "Opening New Subscription or Import downloads icons from the public service list, even if you cancel.",
+                isOn: $settings.prefetchServiceLogos
+            )
+            .disabled(!model.canFetchLogos)
+            .onChange(of: settings.prefetchServiceLogos) { _, enabled in
+                if enabled { model.mailImport.startServiceLogos(model) }
+            }
+            PrefToggleRow(
+                "Fetch logos for import results",
+                "Contact suggested merchants’ and email providers’ websites before you add a subscription. Google lookup also applies if enabled.",
+                isOn: $settings.fetchImportLogos
+            )
+            .disabled(!model.canFetchLogos)
+            .onChange(of: settings.fetchImportLogos) { _, enabled in
+                if !enabled { model.mailImport.logos.cancel() }
+            }
             PrefToggleRow(
                 "Look up missing logos with Google",
                 "If a website’s icon is missing or too small, Obolo sends its domain to Google to look for a better copy.",

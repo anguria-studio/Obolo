@@ -1,5 +1,4 @@
 import Foundation
-import FoundationModels
 import NaturalLanguage
 import OboloCore
 import Synchronization

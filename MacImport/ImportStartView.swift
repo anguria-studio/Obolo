@@ -120,7 +120,7 @@ struct ImportStartView: View {
 
     private var privacyNote: some View {
         VStack(spacing: 2) {
-            Text(EmailSetupPresentation.privacyNote)
+            Text("Obolo reads email over read-only IMAP and analyzes mail and files on this Mac. It keeps results and short excerpts, never whole emails or files.")
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button("What Obolo looks for") { showsExplanation.toggle() }
@@ -147,6 +147,11 @@ struct ImportExplanation: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("What Obolo looks for").dsStyle(.heading).foregroundStyle(DS.Palette.ink)
             Text(MailFinderPresentation.mailSourceDescription)
+            #if OBOLO_DIRECT
+            Text("By default, Obolo downloads icons for its public catalog. Looking up websites from your results is a separate option in Settings → General. Google icon lookup can apply to both.")
+            #else
+            Text("Import uses cached icons. To request a website icon, open the subscription’s icon picker and choose Fetch.")
+            #endif
             Text("Obolo lists billing emails, reads their headers and groups similar emails from one sender. It opens a sample of each group on this Mac, including readable PDFs, and applies what it found to the rest. A subscription is suggested from each merchant’s whole history: regular charges, stated terms, cancellations and refunds. Open a suggestion to see the emails behind it.")
             if !modelAvailable {
                 Text("Apple Intelligence is unavailable. Receipts and membership terms that Obolo can read with rules are still included.")

@@ -87,6 +87,32 @@ import Testing
         #expect(P.blocker(Self.newDraft(firstPayment: Self.day(2026, 3, 10)), earlierUnpicked: false) == "Price is required")
     }
 
+    @Test func aNewOldestPriceMustPredateEveryChange() {
+        let original = Self.newDraft(price: "15", firstPayment: Self.day(2026, 7, 12))
+        var draft = P.addingEarlierPrice(to: original).draft
+        draft.priceText = Self.eur("10")
+        for day in [Self.day(2026, 10, 12), Self.day(2026, 7, 12)] {
+            draft.anchorDate = day
+            #expect(P.blocker(draft, earlierUnpicked: false) == P.dateOutOfOrder)
+            #expect(P.buttons(draft, earlierUnpicked: false, kind: .add) == nil)
+        }
+        draft.anchorDate = Self.day(2026, 6, 12)
+        #expect(P.blocker(draft, earlierUnpicked: false) == nil)
+        #expect(draft.subscription()?.currentPriceSince == Self.day(2026, 7, 12))
+        #expect(draft.subscription()?.priceChanges.first?.effectiveFrom == Self.day(2026, 6, 12))
+    }
+
+    @Test func anUnchangedHistoryBeforeTrackingStartedStillAllowsEditing() {
+        let saved = Subscription(name: "Plan", categoryID: UUID(), price: 15, currency: "EUR",
+                                 priceChanges: [PriceChange(effectiveFrom: Self.day(2026, 1, 1), price: 10, currency: "EUR")],
+                                 currentPriceSince: Self.day(2026, 4, 1), cycle: .monthly, anchorDate: Self.day(2026, 5, 1))
+        var draft = SubscriptionDraft(saved, isNew: false, calendar: Self.calendar)
+        draft.notes = "Keep the old dates"
+        #expect(P.blocker(draft, earlierUnpicked: false, original: saved) == nil)
+        draft.anchorDate = Self.day(2026, 6, 1)
+        #expect(P.blocker(draft, earlierUnpicked: false, original: saved) == P.dateOutOfOrder)
+    }
+
     // MARK: Several prices
 
     @Test func severalPricesListNewestFirstInEveryOrderOfEntry() throws {

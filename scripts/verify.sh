@@ -45,11 +45,11 @@ run_mac() {
 }
 
 run_import() {
-  echo "==> Generating OboloMailPreview.xcodeproj"
-  xcodegen generate --spec project-mail-preview.yml
+  echo "==> Generating Obolo.xcodeproj"
+  xcodegen generate
 
-  echo "==> Running Obolo Mail Preview tests"
-  xcodebuild -project OboloMailPreview.xcodeproj -scheme "Obolo Mail Preview" \
+  echo "==> Running Obolo Import Tests"
+  xcodebuild -project Obolo.xcodeproj -scheme "Obolo Import Tests" \
     -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 }
 

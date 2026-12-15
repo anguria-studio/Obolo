@@ -2,9 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 // MARK: - Service hooks
 
@@ -218,10 +216,8 @@ final class AppModel {
 
     var section: Section = .overview {
         didSet {
-            #if OBOLO_MAIL_PREVIEW
             // Asking for a section, even the one behind Import, is asking to leave Import.
             isShowingImport = false
-            #endif
             guard section != oldValue else { return }
             // Navigation is not a request to open anything. Drop both kinds of subject so
             // a remembered selection cannot open a subscription's detail merely because
@@ -251,13 +247,10 @@ final class AppModel {
     /// A row and its detail are one interaction: selecting a row opens its detail on
     /// the first click, and clearing the selection closes it.
     func selectSubscriptionRow(_ id: Subscription.ID?) {
-        #if OBOLO_MAIL_PREVIEW
         if id != nil { isShowingImport = false }
-        #endif
         selectedID = id
     }
 
-    #if OBOLO_MAIL_PREVIEW
     // MARK: Import
 
     /// Import is on screen in place of the section, as a subscription's detail is. The
@@ -278,7 +271,6 @@ final class AppModel {
     func closeImport() {
         isShowingImport = false
     }
-    #endif
 
     func openHomeSubscriptionDetail(_ id: Subscription.ID) {
         guard section == .overview, subscription(id) != nil else { return }
@@ -552,14 +544,21 @@ final class AppModel {
 
     /// Turns Fetch logos on or off for this Mac. Turning it on fetches the missing logos
     /// once, as Settings' "Fetch logos" does; turning it off stops asking but keeps the
-    /// logos already here. A pass already running finishes the requests it has started.
-    /// Returns that one pass, for a test to wait on; `nil` when nothing was turned on.
+    /// logos already here. A pass already running finishes the requests it has started;
+    /// Import's own logo requests stop. Returns the library pass, for a test to wait on;
+    /// `nil` when nothing was turned on.
     @discardableResult
     func setFetchLogos(_ isOn: Bool) -> Task<Void, Never>? {
         let wasOn = canFetchLogos
         deviceState.fetchLogos = isOn
         scheduleDeviceStateSave()
-        guard isOn, !wasOn else { return nil }
+        guard isOn else {
+            if wasOn { mailImport.logos.cancel() }
+            return nil
+        }
+        guard !wasOn else { return nil }
+        // The catalog prefetch, when its own setting allows it, as on opening Import.
+        mailImport.startServiceLogos(self)
         return Task { await fetchMissingLogos() }
     }
 
@@ -2456,8 +2455,11 @@ final class AppModel {
     }
 }
 
-#if OBOLO_MAIL_PREVIEW
 extension AppModel: MailImportHost {
+    // Both wait on Fetch logos too: with it off, Import neither asks nor records a
+    // site as having nothing (`fetchImportLogo` would answer `nil` regardless).
+    var allowsCatalogPrefetch: Bool { canFetchLogos && settings.prefetchServiceLogos }
+    var allowsImportLogoRequests: Bool { canFetchLogos && settings.fetchImportLogos }
     var importLibrary: [Subscription] { document.subscriptions }
     var importBaseCurrency: String { document.settings.baseCurrency }
     var importCategories: [OboloCore.Category] { document.categories }
@@ -2481,4 +2483,3 @@ extension AppModel: MailImportHost {
         return MailFinderLogoData(logo: fetched.logo, dark: fetched.dark)
     }
 }
-#endif

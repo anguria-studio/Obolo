@@ -205,9 +205,11 @@ public struct ServiceFill: Equatable, Sendable {
             draft.categoryID = categoryID
             fill.filled[.category] = categoryID.uuidString
         }
-        if let manage = service.manageURL, isOpen(.manageURL, in: current) {
-            draft.manageURLText = manage
-            fill.filled[.manageURL] = manage
+        if isOpen(.manageURL, in: current) {
+            // A replacement service may have no account page. Only clear a link
+            // the list supplied, never a prefill or a value the user edited.
+            draft.manageURLText = service.manageURL ?? opened.manageURL
+            fill.filled[.manageURL] = service.manageURL
         }
         return (draft, fill)
     }

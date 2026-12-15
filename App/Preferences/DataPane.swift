@@ -2,9 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 /// Preferences → Data: getting the list in, getting it out, and where it lives.
 ///
@@ -27,24 +25,17 @@ struct DataPane: View {
     /// A conflict whose iCloud rate needs the currency it was typed in.
     @State private var quotingConflict: SyncConflict?
     @State private var cloudSyncActionInProgress = false
-    #if OBOLO_MAIL_PREVIEW
     @Environment(\.openWindow) private var openWindow
     /// The saved email account whose Remove… asks for confirmation.
     @State private var removingAccount: SavedEmailAccount?
-    #endif
 
     var body: some View {
         PrefPage(tab: .data) {
-            #if OBOLO_MAIL_PREVIEW
             // Import and Export lead, as the Settings board draws them; iCloud, Backup and
             // the store keep their places after them.
             importSection
             exportSection
             cloudSync
-            #else
-            cloudSync
-            csv
-            #endif
             backup
             store
         }
@@ -154,31 +145,6 @@ struct DataPane: View {
         }
     }
 
-    // MARK: - CSV
-
-    private var csv: some View {
-        PrefSection("Spreadsheet") {
-            PrefRow(
-                "Import CSV",
-                "Obolo reads your own export or an export from this app. You see each row before Obolo adds it."
-            ) {
-                Button("Import") { ImportCoordinator.chooseAndPreview(model: model) }
-                    .prefButton()
-            }
-
-            PrefRow(
-                "Export CSV",
-                "Obolo exports each field, including the fields that a spreadsheet has no column for."
-            ) {
-                Button("Export") { exportCSV() }
-                    .prefButton()
-            }
-        } footer: {
-            PrefFootnote("You can also drop a CSV anywhere on the Obolo window.")
-        }
-    }
-
-    #if OBOLO_MAIL_PREVIEW
     // MARK: - Import and Export
 
     private var importSection: some View {
@@ -276,7 +242,6 @@ struct DataPane: View {
         }
         model.openImport()
     }
-    #endif
 
     // MARK: - Backup
 

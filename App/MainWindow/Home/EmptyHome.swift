@@ -3,9 +3,7 @@ import EventKit
 import SwiftUI
 import UserNotifications
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 /// Home before the first subscription.
 ///
@@ -158,16 +156,10 @@ struct EmptyStateActions: View {
             Button("Add subscription") { model.presentAdd() }
                 .buttonStyle(DSPrimaryButtonStyle(height: 32))
                 .dsFocusRing(Capsule())
-            #if OBOLO_MAIL_PREVIEW
             // Import: email and files, the existing CSV import from File and Settings.
             Button("Import…") { model.openImport() }
                 .buttonStyle(DSSecondaryButtonStyle(height: 32))
                 .dsFocusRing(Capsule())
-            #else
-            Button("Import CSV") { ImportCoordinator.chooseAndPreview(model: model) }
-                .buttonStyle(DSSecondaryButtonStyle(height: 32))
-                .dsFocusRing(Capsule())
-            #endif
         }
         .fixedSize()
     }

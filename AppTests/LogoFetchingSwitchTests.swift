@@ -72,6 +72,18 @@ struct LogoFetchingSwitchTests {
         #expect(model.subscription(setup.missingID)?.icon == .initial)
     }
 
+    @Test("While off, Import's catalog prefetch and result lookups are not allowed either")
+    func offBlocksImportLookups() {
+        let setup = makeSetup(fetchesByDefault: false)
+        defer { setup.cleanUp() }
+        #expect(!setup.model.allowsCatalogPrefetch)
+        #expect(!setup.model.allowsImportLogoRequests)
+        // On, each follows its own setting again.
+        setup.model.setFetchLogos(true)?.cancel()
+        #expect(setup.model.allowsCatalogPrefetch == setup.model.settings.prefetchServiceLogos)
+        #expect(setup.model.allowsImportLogoRequests == setup.model.settings.fetchImportLogos)
+    }
+
     @Test("Turned off after being on, it stops asking")
     func turnedOffStopsAsking() async {
         let setup = makeSetup(fetchesByDefault: true)

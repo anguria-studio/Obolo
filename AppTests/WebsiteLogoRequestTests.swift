@@ -4,6 +4,30 @@ import Testing
 
 @Suite("Website logo requests")
 struct WebsiteLogoRequestTests {
+    @Test("Direct defaults to public catalog logos only and Store ignores Direct preferences")
+    @MainActor func importLogoPermissions() throws {
+        let suite = "OboloLogoTests-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(managesLoginItem: false, defaults: defaults)
+        #expect(!settings.fetchImportLogos)
+        #if OBOLO_DIRECT
+        #expect(settings.prefetchServiceLogos)
+        settings.prefetchServiceLogos = false
+        settings.fetchImportLogos = true
+        let reopened = SettingsStore(managesLoginItem: false, defaults: defaults)
+        #expect(!reopened.prefetchServiceLogos)
+        #expect(reopened.fetchImportLogos)
+        #else
+        #expect(!settings.prefetchServiceLogos)
+        defaults.set(true, forKey: "prefetchServiceLogos")
+        defaults.set(true, forKey: "fetchImportLogos")
+        let reopened = SettingsStore(managesLoginItem: false, defaults: defaults)
+        #expect(!reopened.prefetchServiceLogos)
+        #expect(!reopened.fetchImportLogos)
+        #endif
+    }
+
     @Test("A logo lookup follows the site's icon link and respects the distribution's fallback")
     func requestDestinations() async {
         let configuration = URLSessionConfiguration.ephemeral

@@ -1,8 +1,6 @@
 import AppKit
 import UserNotifications
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 /// What happens when a reminder is shown, and when it is clicked.
 ///
@@ -62,13 +60,11 @@ final class NotificationResponder: NSObject, UNUserNotificationCenterDelegate, @
         actionIdentifier: String,
         userInfo: [AnyHashable: Any]
     ) -> OboloIntentRoute? {
-        #if OBOLO_MAIL_PREVIEW
         // Import's "Email read": the main window on Import.
         if actionIdentifier == UNNotificationDefaultActionIdentifier,
            userInfo[MailFinderPresentation.endNoticeKey] != nil {
             return .importMail
         }
-        #endif
         guard
             actionIdentifier == UNNotificationDefaultActionIdentifier,
             let raw = userInfo["subscriptionID"] as? String,

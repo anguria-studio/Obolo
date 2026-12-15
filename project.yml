@@ -15,6 +15,11 @@ configFiles:
 packages:
   OboloCore:
     path: Core
+  OboloImport:
+    path: Import
+  swift-nio-imap:
+    url: https://github.com/apple/swift-nio-imap
+    exactVersion: 0.5.0
 
 targets:
   Obolo:
@@ -46,9 +51,15 @@ targets:
     sources:
       - path: App
       - path: Shared
+      - path: MacImport
+        excludes: ["*.entitlements", "*.applescript"]
+      - path: licenses/SwiftNIO-IMAP.txt
+        buildPhase: resources
     dependencies:
       - package: OboloCore
         product: OboloCore
+      - package: OboloImport
+        product: OboloImport
       - sdk: CloudKit.framework
     settings:
       base:
@@ -86,9 +97,13 @@ targets:
           - Resources/AppIcon.icon
       - path: AppTests
       - path: Shared
+      - path: MacImport
+        excludes: ["*.entitlements", "*.applescript"]
     dependencies:
       - package: OboloCore
         product: OboloCore
+      - package: OboloImport
+        product: OboloImport
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.tests
@@ -98,6 +113,32 @@ targets:
         TEST_HOST: ""
         BUNDLE_LOADER: ""
         ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS: YES
+
+  MailPreviewTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - MailPreviewTests
+      # The logo fetcher and its offline blank-icon test; `MailPreviewTests/LogoJudgeForTests.swift`
+      # stands in for the app's platform judge.
+      - Shared/LogoFetcher.swift
+      - AppTests/LogoBlankIconTests.swift
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+      - package: OboloImport
+        product: OboloImport
+      - package: swift-nio-imap
+        product: IMAPCommands
+      - package: swift-nio-imap
+        product: NIOIMAP
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.import.tests
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: ""
 
 schemes:
   Obolo:
@@ -112,3 +153,12 @@ schemes:
         - OboloTests
     archive:
       config: Release
+
+  Obolo Import Tests:
+    build:
+      targets:
+        MailPreviewTests: [test]
+    test:
+      config: Debug
+      targets:
+        - MailPreviewTests

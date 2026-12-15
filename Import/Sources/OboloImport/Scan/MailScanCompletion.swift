@@ -755,15 +755,18 @@ extension MailScan {
             }
         }
         #endif
-        switch error {
-        case LanguageModelSession.GenerationError.exceededContextWindowSize: return "Too long for the model"
-        case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: return "Language unsupported by the model"
-        case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal: return "Declined by the model"
-        case LanguageModelSession.GenerationError.rateLimited: return "Model temporarily busy"
-        case LanguageModelSession.GenerationError.decodingFailure: return "Model response could not be read"
-        case LanguageModelSession.GenerationError.assetsUnavailable: return "On-device model unavailable"
-        default: return "Processing error"
+        if #available(macOS 26.0, iOS 26.0, *) {
+            switch error {
+            case LanguageModelSession.GenerationError.exceededContextWindowSize: return "Too long for the model"
+            case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale: return "Language unsupported by the model"
+            case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal: return "Declined by the model"
+            case LanguageModelSession.GenerationError.rateLimited: return "Model temporarily busy"
+            case LanguageModelSession.GenerationError.decodingFailure: return "Model response could not be read"
+            case LanguageModelSession.GenerationError.assetsUnavailable: return "On-device model unavailable"
+            default: break
+            }
         }
+        return "Processing error"
     }
 
     static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview", category: "MailScan")

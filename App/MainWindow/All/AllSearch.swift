@@ -1,9 +1,7 @@
 import AppKit
 import SwiftUI
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 /// The All screen's search, opened from the lens in the bottom bar or with ⌘F.
 ///
@@ -37,23 +35,15 @@ extension FocusedValues {
 /// first. From Home or Calendar it moves to All and opens the search there.
 struct SearchCommands: Commands {
     @FocusedValue(\.openSearch) private var openSearch
-    #if OBOLO_MAIL_PREVIEW
     /// Set while Import's results are on screen: ⌘F searches them instead of the library.
     /// Still off while a sheet is open, as `openSearch` is then.
     @FocusedValue(\.openImportSearch) private var openImportSearch
-    #endif
 
     var body: some Commands {
         CommandGroup(before: .textEditing) {
-            #if OBOLO_MAIL_PREVIEW
             Button("Find") { if openSearch != nil { (openImportSearch ?? openSearch)?() } }
                 .keyboardShortcut("f")
                 .disabled(openSearch == nil)
-            #else
-            Button("Find") { openSearch?() }
-                .keyboardShortcut("f")
-                .disabled(openSearch == nil)
-            #endif
         }
     }
 }
