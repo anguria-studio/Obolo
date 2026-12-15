@@ -26,11 +26,13 @@ struct ImportScreen: View {
                 ImportFooter(model: model)
             }
         }
-        // As soon as the scan surfaces a merchant's website, suggested or dismissed.
-        .onChange(of: mailImport.logoRequests(model), initial: true) { _, _ in mailImport.fetchLogos(model) }
-        // The accounts' provider logos: on first show, and as an account is saved or read.
-        .onChange(of: mailImport.accountLogoRequests(done: mailImport.accountLogos.held), initial: true) { _, _ in
-            mailImport.fetchAccountLogos(model)
+        // Observe the preference too, so opting in can populate existing results.
+        .onChange(of: model.allowsImportLogoRequests ? mailImport.logoRequests(model) : nil, initial: true) { _, requests in
+            if requests != nil { mailImport.fetchLogos(model) }
+        }
+        .onChange(of: model.allowsImportLogoRequests ? mailImport.accountLogoRequests(done: mailImport.accountLogos.held) : nil,
+                  initial: true) { _, requests in
+            if requests != nil { mailImport.fetchAccountLogos(model) }
         }
         // Looked at, a scan's results are seen: the bottom bar's done chip goes. On appear,
         // and when the window comes forward again (un-minimised, uncovered, the app back in

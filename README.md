@@ -56,7 +56,7 @@ Obolo saves your library on your Mac. It requires no Obolo account and collects 
 | Feature | How it uses your data |
 | --- | --- |
 | iCloud sync | Opt in to sync subscriptions, categories, manual exchange rates, subscription logo images and selected settings through your private iCloud database. Turning off sync keeps both copies. |
-| Service logos | Obolo can contact a subscription’s website and its icon hosts. Only the direct-download edition offers a Google fallback for missing or small icons. You can turn it off in Settings. |
+| Service logos | GitHub and Homebrew builds prefetch public catalog icons by default. Import result lookups are opt-in. Settings → General controls both and the Google fallback. The Mac App Store build skips all three. |
 | Exchange rates | Automatic updates send currency codes to Frankfurter. You can also enter rates by hand. |
 | Export and backup | Export a CSV for a spreadsheet. A JSON backup includes subscriptions, categories, rates and settings. Logo images live separately. |
 | App updates | The direct-download edition checks GitHub for new versions automatically and asks before installing. In Settings → Updates, you can turn automatic checks off or choose **Check Now**. The Mac App Store handles updates for its edition. |

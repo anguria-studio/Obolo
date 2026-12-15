@@ -406,14 +406,22 @@ import Testing
         #expect(second.draft.categoryID == Self.cloud)
     }
 
-    @Test func aServiceWithNoAccountPageLeavesTheListsEarlierOne() {
+    @Test func aServiceWithNoAccountPageClearsOnlyAnAutofilledLink() {
         let draft = Self.newDraft()
         let first = ServiceFill(newSheet: draft, prefill: nil)
             .applying(Self.service("Netflix"), categoryID: Self.streaming, to: draft, setsName: true)
         let second = first.fill.applying(Self.service("Dribbble Pro"), categoryID: Category.seeded[2].id,
                                          to: first.draft, setsName: true)
-        #expect(second.draft.manageURLText == "https://www.netflix.com/account")
+        #expect(second.draft.manageURLText.isEmpty)
         #expect(second.draft.websiteText == "dribbble.com")
+
+        let third = second.fill.applying(Self.service("Dropbox"), categoryID: Self.cloud, to: second.draft, setsName: true)
+        #expect(third.draft.manageURLText == "https://www.dropbox.com/account/plan")
+
+        var edited = first.draft
+        edited.manageURLText = "https://example.com/my-plan"
+        let custom = first.fill.applying(Self.service("Dribbble Pro"), categoryID: Category.fallbackID, to: edited, setsName: true)
+        #expect(custom.draft.manageURLText == edited.manageURLText)
     }
 
     @Test func aNameTypedOutKeepsItsSpelling() {

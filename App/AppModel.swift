@@ -2396,6 +2396,8 @@ final class AppModel {
 }
 
 extension AppModel: MailImportHost {
+    var allowsCatalogPrefetch: Bool { settings.prefetchServiceLogos }
+    var allowsImportLogoRequests: Bool { settings.fetchImportLogos }
     var importLibrary: [Subscription] { document.subscriptions }
     var importBaseCurrency: String { document.settings.baseCurrency }
     var importCategories: [OboloCore.Category] { document.categories }

@@ -1,4 +1,5 @@
 import Foundation
+import OboloCore
 
 /// Parses bank and credit card CSV statements into dated transactions without requiring
 /// bank-specific templates. Handles UTF-8 / UTF-16 / Windows-1252 encodings, comma / semicolon /
@@ -407,11 +408,16 @@ enum StatementCSVParser {
         return best?.layout
     }
 
+    private static let nameHeaders = Set(CSVField.name.aliases)
+    private static let cycleHeaders = Set(CSVField.cycle.aliases)
+
     private static func matchColumns(_ rawHeaders: [String]) -> (Columns, Int, ExtractedCurrency?)? {
         let headers = rawHeaders.map(normalizedHeader)
 
-        // Never treat an Obolo / third-party subscription-list CSV as a bank statement.
-        if headers.contains(where: { $0 == "billing cycle" || $0 == "cycle" || $0 == "cadence" || $0 == "billing period" }) {
+        // The extra cycle aliases include "Period", which can also be bank
+        // metadata. Require a subscription name column for those aliases.
+        if headers.contains(where: { $0 == "billing cycle" || $0 == "cycle" || $0 == "cadence" || $0 == "billing period" })
+            || (!nameHeaders.isDisjoint(with: headers) && !cycleHeaders.isDisjoint(with: headers)) {
             return nil
         }
 

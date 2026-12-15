@@ -32,12 +32,8 @@
 	<key>com.apple.security.files.bookmarks.app-scope</key>
 	<true/>
 
-	<!-- Two things, and nothing else. Logos: only when the user asks for one, from
-	     the service's own site or from Google's icon service if that fallback is
-	     left on. Exchange rates: the ECB's daily reference rates from
-	     api.frankfurter.dev, at most once a day, for the currency codes this
-	     document actually uses and nothing more. Both can be switched off. There
-	     is no update check and no telemetry. -->
+	<!-- Outbound access for website logos, exchange rates and user-initiated
+	     read-only IMAP scans. See docs/privacy.md for the edition defaults. -->
 	<key>com.apple.security.network.client</key>
 	<true/>
 </dict>

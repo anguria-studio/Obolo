@@ -531,8 +531,14 @@ public final class MailImport {
     public func logoRequests(_ model: any MailImportHost, done: Set<String> = []) -> MailFinderPresentation.LogoRequests {
         let library = library(model)
         let groups = MailFinderPresentation.groups(finder.candidates, library: library, addedHere: Set(added.values))
+        #if os(macOS)
+        // Dismissed merchants have no suggested subscription to illustrate.
+        let dismissed: [DismissedMerchant] = []
+        #else
+        let dismissed = finder.dismissed
+        #endif
         return MailFinderPresentation.logoRequests(suggestions: groups.main + groups.inLibrary.map(\.candidate),
-                                                   dismissed: finder.dismissed, done: done) { [self] merchant, product in
+                                                   dismissed: dismissed, done: done) { [self] merchant, product in
             self.resolvedDomain(for: merchant, product: product)
         }
     }
@@ -580,10 +586,13 @@ public final class MailImport {
     /// Asks for the logos not fetched, failed or in flight yet. Websites whose logo the
     /// service list already keeps are not asked for.
     public func fetchLogos(_ model: any MailImportHost) {
-        guard !finder.isDemo else { return }
+        guard !finder.isDemo, model.allowsImportLogoRequests else { return }
         let requests = logoRequests(model, done: logos.done.union(serviceLogos.held))
         guard !requests.isEmpty else { return }
-        logos.request(requests) { [model] domain in await model.fetchImportLogo(for: domain) }
+        logos.request(requests) { [weak model] domain in
+            guard let model, model.allowsImportLogoRequests, !Task.isCancelled else { return nil }
+            return await model.fetchImportLogo(for: domain)
+        }
     }
 
     /// The account logos still to fetch: the saved accounts' providers, then the source row's.
@@ -596,11 +605,15 @@ public final class MailImport {
     /// Asks once for each account logo not on this Mac yet; a found one is kept on disk
     /// while a saved account uses its provider.
     public func fetchAccountLogos(_ model: any MailImportHost) {
+        guard model.allowsImportLogoRequests else { return }
         let requests = accountLogoRequests(done: accountLogos.done)
         guard !requests.isEmpty else { return }
         accountLogos.request(requests, keep: { [weak self] in
             MailFinderPresentation.keptLogoDomains(self?.setup.accounts ?? [])
-        }) { [model] domain in await model.fetchImportLogo(for: domain) }
+        }) { [weak model] domain in
+            guard let model, model.allowsImportLogoRequests else { return nil }
+            return await model.fetchImportLogo(for: domain)
+        }
     }
 
     // MARK: Service logos
@@ -612,9 +625,16 @@ public final class MailImport {
     /// list's logos not on this Mac yet (or old), two at a time. Never in a demo, and not
     /// before the library is loaded (a later call starts it then).
     public func startServiceLogos(_ model: any MailImportHost) {
-        guard !finder.isDemo, model.isImportLibraryLoaded else { return }
-        serviceLogos.start(domains: services.domains, paused: { [weak self] in self?.readsNow ?? true }) { [model] domain in
-            await model.fetchImportLogo(for: domain)
+        guard !finder.isDemo, model.isImportLibraryLoaded, model.allowsCatalogPrefetch else { return }
+        if serviceLogos.started {
+            serviceLogos.resume()
+            return
+        }
+        serviceLogos.start(domains: services.domains, paused: { [weak self, weak model] in
+            model?.allowsCatalogPrefetch != true || self?.readsNow != false
+        }) { [weak model] domain in
+            guard let model, model.allowsCatalogPrefetch else { return nil }
+            return await model.fetchImportLogo(for: domain)
         }
     }
 }
