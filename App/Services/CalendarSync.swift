@@ -33,15 +33,16 @@ actor CalendarSync: CalendarSyncHook {
 
     /// The sync store belongs to this actor. EventKit reads and writes can block, so
     /// they must not run on the main actor with the interface.
-    private let store = EKEventStore()
+    private let events: any CalendarEventStorage
     private var syncTask: Task<Void, Error>?
 
     /// Weak: `AppModel` owns this service, and this service writes event identifiers
     /// back into it.
     private weak var model: AppModel?
 
-    init(model: AppModel?) {
+    init(model: AppModel?, events: sending any CalendarEventStorage = EventKitCalendarStorage()) {
         self.model = model
+        self.events = events
     }
 
     // MARK: - Access
@@ -121,9 +122,8 @@ actor CalendarSync: CalendarSyncHook {
         let settings = document.settings
         guard settings.calendarSyncEnabled else { throw SyncError.disabled }
         guard let identifier = settings.calendarIdentifier else { throw SyncError.noCalendar }
-        guard Self.authorizationStatus == .fullAccess else { throw SyncError.noAccess }
-        guard let target = store.calendar(withIdentifier: identifier),
-              target.allowsContentModifications else { throw SyncError.unavailableCalendar }
+        guard events.hasAccess else { throw SyncError.noAccess }
+        guard let target = events.writableCalendar(identifier) else { throw SyncError.unavailableCalendar }
 
         let (calendar, today, state, pendingDeletion) = await MainActor.run { [weak model] in
             (model?.calendar ?? .autoupdatingCurrent, model?.today ?? Date(),
@@ -139,11 +139,15 @@ actor CalendarSync: CalendarSyncHook {
         // Known identifiers can be removed even if their series no longer has any
         // occurrence inside the marker sweep window.
         for id in removed {
-            try await syncEvents([], for: id, previously: state.calendarEventSeries(for: id), in: target)
+            try Task.checkCancellation()
+            let remaining = await removeDeletedSeries(for: id)
+            referenced.formUnion(remaining)
         }
 
         for subscription in document.subscriptions {
             try Task.checkCancellation()
+            // A manual resync holds a snapshot while edits can continue.
+            if await model?.keepsCalendarEvents(for: subscription.id) == false { continue }
             let plans = CalendarEventPlan.plans(for: subscription, settings: settings, today: today, calendar: calendar)
             let identifiers = try await syncEvents(
                 plans, for: subscription.id, previously: state.calendarEventSeries(for: subscription.id), in: target
@@ -154,7 +158,11 @@ actor CalendarSync: CalendarSyncHook {
         try Task.checkCancellation()
         // Anything left carrying our marker belongs to a subscription that no longer
         // exists — deleted while the app was closed, or dropped by a restore.
-        try removeOrphans(in: target, keeping: referenced, today: today)
+        for identifier in events.managedEventIdentifiers(in: target, around: today)
+        where !referenced.contains(identifier) {
+            try Task.checkCancellation()
+            try? events.removeChecked(identifier: identifier)
+        }
 
         try Task.checkCancellation()
         await model?.recordCalendarSync(at: Date())
@@ -200,36 +208,116 @@ actor CalendarSync: CalendarSyncHook {
     }
 
     private func clearEvents(from calendarIdentifier: String?) async throws {
-        guard Self.authorizationStatus == .fullAccess else { throw SyncError.noAccess }
+        guard events.hasAccess else { throw SyncError.noAccess }
         guard let model else { return }
         let snapshot = await MainActor.run {
             (model.allCalendarEventIdentifiers, model.today)
         }
         for identifier in snapshot.0 {
             try Task.checkCancellation()
-            try removeChecked(identifier: identifier)
+            try events.removeChecked(identifier: identifier)
         }
         if let calendarIdentifier {
-            guard let target = store.calendar(withIdentifier: calendarIdentifier) else {
+            guard let target = events.writableCalendar(calendarIdentifier) else {
                 throw SyncError.unavailableCalendar
             }
-            for identifier in managedEventIdentifiers(in: target, around: snapshot.1) {
+            for identifier in events.managedEventIdentifiers(in: target, around: snapshot.1) {
                 try Task.checkCancellation()
-                try removeChecked(identifier: identifier)
+                try events.removeChecked(identifier: identifier)
             }
         }
         await model.clearCalendarEventIdentifiers()
         await model.recordCalendarSync(at: nil)
     }
 
-    /// Removes all the events for a deleted subscription, even when sync is off.
-    func removeManagedEvents(identifiers: [String]) async {
-        guard Self.authorizationStatus == .fullAccess else { return }
+    /// Final deletion runs in the same queue as automatic and manual syncs.
+    func removeManagedEvents(for id: Subscription.ID) async {
         try? await enqueue { service in
-            for identifier in identifiers {
-                try? service.removeChecked(identifier: identifier)
-            }
+            guard service.events.hasAccess else { return }
+            _ = await service.removeDeletedSeries(for: id)
         }
+    }
+
+    /// Keep failed IDs on disk and out of the orphan sweep for this pass.
+    private func removeDeletedSeries(for id: Subscription.ID) async -> Set<String> {
+        guard let model else { return [] }
+        let (keep, ids) = await MainActor.run {
+            (model.keepsCalendarEvents(for: id), Set(model.deviceState.calendarEventSeries(for: id).values))
+        }
+        guard !keep else { return ids }
+        let removed = ids.filter { removeIfPossible($0) }
+        if !removed.isEmpty { await model.finishCalendarCleanup(for: id, removed: removed) }
+        return ids.subtracting(removed)
+    }
+
+    /// A user can move an old series to a calendar that later becomes
+    /// read-only. Cleanup must never prevent updates to the remaining series.
+    private func removeIfPossible(_ identifier: String) -> Bool {
+        guard !Task.isCancelled else { return false }
+        do {
+            try events.removeChecked(identifier: identifier)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: One subscription
+
+    private func syncEvents(
+        _ plans: [CalendarEventPlan], for id: Subscription.ID, previously stored: [String: String], in target: EKCalendar
+    ) async throws -> [String] {
+        var identifiers = stored
+        let keys = Set(plans.map(\.key))
+        for (key, identifier) in stored where !keys.contains(key) {
+            if removeIfPossible(identifier) { identifiers[key] = nil }
+        }
+
+        do {
+            for plan in plans {
+                try Task.checkCancellation()
+                identifiers[plan.key] = try events.syncEvent(plan, identifiedBy: stored[plan.key], in: target)
+            }
+        } catch {
+            // Writes already committed before a failure or cancellation must survive a retry.
+            await saveSeries(identifiers, for: id)
+            throw error
+        }
+        if identifiers != stored {
+            await saveSeries(identifiers, for: id)
+        }
+        return Array(identifiers.values)
+    }
+
+    private func saveSeries(_ identifiers: [String: String], for id: Subscription.ID) async {
+        guard let model, await model.recordCalendarEventSeries(identifiers, for: id) == false else { return }
+        // A delete became permanent while EventKit was writing. These new IDs
+        // could be years outside the sweep, so clean them up before leaving the queue.
+        let ids = Set(identifiers.values)
+        let removed = ids.filter { removeIfPossible($0) }
+        await model.finishCalendarCleanup(for: id, removed: removed, retry: ids.subtracting(removed))
+    }
+}
+
+// MARK: - EventKit
+
+/// Owned exclusively by the sync actor. Tests can exercise a full reconciliation
+/// with an in-memory calendar and simulated EventKit failures.
+protocol CalendarEventStorage {
+    var hasAccess: Bool { get }
+    func writableCalendar(_ identifier: String) -> EKCalendar?
+    func removeChecked(identifier: String) throws
+    func syncEvent(_ plan: CalendarEventPlan, identifiedBy identifier: String?, in target: EKCalendar) throws -> String?
+    func managedEventIdentifiers(in target: EKCalendar, around today: Date) -> [String]
+}
+
+private final class EventKitCalendarStorage: CalendarEventStorage {
+    private let store = EKEventStore()
+    var hasAccess: Bool { CalendarSync.authorizationStatus == .fullAccess }
+
+    func writableCalendar(_ identifier: String) -> EKCalendar? {
+        guard let target = store.calendar(withIdentifier: identifier), target.allowsContentModifications else { return nil }
+        return target
     }
 
     /// Resolves by identifier and removes the whole series.
@@ -237,45 +325,14 @@ actor CalendarSync: CalendarSyncHook {
     /// By identifier rather than from an occurrence in hand: `events(matching:)` vends
     /// occurrences, and removing a middle one with `.futureEvents` would leave every
     /// earlier occurrence in place.
-    private func removeChecked(identifier: String) throws {
-        guard let event = store.event(withIdentifier: identifier), Self.hasManagedMarker(in: event.notes) else { return }
+    func removeChecked(identifier: String) throws {
+        guard let event = store.event(withIdentifier: identifier), CalendarSync.hasManagedMarker(in: event.notes) else { return }
         try store.remove(event, span: event.hasRecurrenceRules ? .futureEvents : .thisEvent, commit: true)
     }
 
-    // MARK: One subscription
-
-    @discardableResult
-    private func syncEvents(
-        _ plans: [CalendarEventPlan], for id: Subscription.ID, previously stored: [String: String], in target: EKCalendar
-    ) async throws -> [String] {
-        var identifiers = stored
-        do {
-            let keys = Set(plans.map(\.key))
-            for (key, identifier) in stored where !keys.contains(key) {
-                try Task.checkCancellation()
-                try removeChecked(identifier: identifier)
-                identifiers[key] = nil
-            }
-
-            for plan in plans {
-                try Task.checkCancellation()
-                identifiers[plan.key] = try syncEvent(plan, identifiedBy: stored[plan.key], in: target)
-            }
-        } catch {
-            // Every successful EventKit write already took effect. Keep its identifier
-            // so the next sync can resume without duplicating or losing those events.
-            await model?.recordCalendarEventSeries(identifiers, for: id)
-            throw error
-        }
-        if identifiers != stored {
-            await model?.recordCalendarEventSeries(identifiers, for: id)
-        }
-        return Array(identifiers.values)
-    }
-
-    private func syncEvent(_ plan: CalendarEventPlan, identifiedBy identifier: String?, in target: EKCalendar) throws -> String? {
+    func syncEvent(_ plan: CalendarEventPlan, identifiedBy identifier: String?, in target: EKCalendar) throws -> String? {
         let existing = identifier.flatMap { store.event(withIdentifier: $0) }
-        if let existing, Self.hasManagedMarker(in: existing.notes) {
+        if let existing, CalendarSync.hasManagedMarker(in: existing.notes) {
             if existing.calendar?.calendarIdentifier == target.calendarIdentifier {
                 guard plan.differs(from: existing) else { return existing.eventIdentifier }
                 let wasRecurring = existing.hasRecurrenceRules
@@ -291,15 +348,6 @@ actor CalendarSync: CalendarSyncHook {
         plan.apply(to: event)
         try store.save(event, span: .thisEvent, commit: true)
         return event.eventIdentifier
-    }
-
-    /// Events in our calendar wearing our marker that no live subscription claims.
-    private func removeOrphans(in target: EKCalendar, keeping referenced: Set<String>, today: Date) throws {
-        for identifier in managedEventIdentifiers(in: target, around: today)
-        where !referenced.contains(identifier) {
-            try Task.checkCancellation()
-            try removeChecked(identifier: identifier)
-        }
     }
 
     // MARK: The sweep window
@@ -324,7 +372,7 @@ actor CalendarSync: CalendarSyncHook {
     /// Identifiers rather than events: `events(matching:)` vends one object per
     /// occurrence, and the same series turns up in several chunks. The identifier is what
     /// the removal resolves by anyway.
-    private func managedEventIdentifiers(in target: EKCalendar, around today: Date) -> [String] {
+    func managedEventIdentifiers(in target: EKCalendar, around today: Date) -> [String] {
         let calendar = Calendar(identifier: .gregorian)
         guard
             let windowStart = calendar.date(byAdding: .year, value: -Self.sweepYears, to: today),
@@ -348,7 +396,7 @@ actor CalendarSync: CalendarSyncHook {
             for event in store.events(matching: predicate) {
                 guard
                     let identifier = event.eventIdentifier,
-                    Self.hasManagedMarker(in: event.notes),
+                    CalendarSync.hasManagedMarker(in: event.notes),
                     seen.insert(identifier).inserted
                 else { continue }
                 found.append(identifier)

@@ -7,7 +7,7 @@ import Foundation
 public struct DeviceState: Codable, Hashable, Sendable {
     public var version: Int
     private var calendarEventIdentifiers: [String: String]
-    // Retain the original key for Macs upgrading from the single-series format.
+    // Index additional periods by subscription in memory. See encode(to:) for the disk format.
     private var additionalCalendarEventIdentifiers: [String: [String: String]] = [:]
     public var lastCalendarSyncAt: Date?
     /// Whether this Mac may connect the portable document to the private iCloud
@@ -37,7 +37,7 @@ public struct DeviceState: Codable, Hashable, Sendable {
         self.fetchLogos = fetchLogos
     }
 
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public static func initial() -> DeviceState {
         DeviceState()
@@ -76,6 +76,7 @@ public struct DeviceState: Codable, Hashable, Sendable {
     public mutating func setCalendarEventSeries(_ series: [String: String], for subscriptionID: UUID) {
         var additional = series
         setCalendarEventIdentifier(additional.removeValue(forKey: Self.originalCalendarEventKey), for: subscriptionID)
+        if !additional.isEmpty { version = Self.currentVersion }
         additionalCalendarEventIdentifiers[subscriptionID.uuidString] = additional.isEmpty ? nil : additional
     }
 
@@ -89,17 +90,51 @@ public struct DeviceState: Codable, Hashable, Sendable {
         case lastCalendarSyncAt, cloudSyncEnabled, fetchLogos
     }
 
+    // The v2 reader ignores the version and drops unfamiliar fields on save.
+    // It preserves every entry of the flat dictionary, including UUID:period
+    // keys. The bare UUID still identifies the original series.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        var identifiers = calendarEventIdentifiers
+        for (id, periods) in additionalCalendarEventIdentifiers {
+            for (period, identifier) in periods {
+                identifiers["\(id):\(period)"] = identifier
+            }
+        }
+        try container.encode(version, forKey: .version)
+        try container.encode(identifiers, forKey: .calendarEventIdentifiers)
+        try container.encodeIfPresent(lastCalendarSyncAt, forKey: .lastCalendarSyncAt)
+        try container.encode(cloudSyncEnabled, forKey: .cloudSyncEnabled)
+        try container.encodeIfPresent(fetchLogos, forKey: .fetchLogos)
+    }
+
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? DeviceState.currentVersion
-        calendarEventIdentifiers = try container.decodeIfPresent(
+        guard version <= Self.currentVersion else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .version, in: container, debugDescription: "A newer Obolo wrote the settings for this Mac."
+            )
+        }
+        let identifiers = try container.decodeIfPresent(
             [String: String].self,
             forKey: .calendarEventIdentifiers
         ) ?? [:]
+        // Also accept the nested dictionary written by early multi-series builds.
         additionalCalendarEventIdentifiers = try container.decodeIfPresent(
             [String: [String: String]].self,
             forKey: .additionalCalendarEventIdentifiers
         ) ?? [:]
+        calendarEventIdentifiers = [:]
+        for (key, identifier) in identifiers {
+            if let separator = key.firstIndex(of: ":"), let id = UUID(uuidString: String(key[..<separator])) {
+                let period = String(key[key.index(after: separator)...])
+                additionalCalendarEventIdentifiers[id.uuidString, default: [:]][period] = identifier
+            } else {
+                calendarEventIdentifiers[key] = identifier
+            }
+        }
+        if !additionalCalendarEventIdentifiers.isEmpty { version = Self.currentVersion }
         lastCalendarSyncAt = try container.decodeIfPresent(Date.self, forKey: .lastCalendarSyncAt)
         cloudSyncEnabled = try container.decodeIfPresent(
             Bool.self,

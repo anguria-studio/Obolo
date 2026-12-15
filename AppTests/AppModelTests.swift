@@ -3048,7 +3048,7 @@ struct CalendarEventSchedulingTests {
         #expect(events.allSatisfy { $0.recurrence.frequency == .weekly && $0.recurrence.interval == 4 })
     }
 
-    @Test("Undo keeps all series and a permanent deletion forgets only its own")
+    @Test("Undo preserves all series and a permanent deletion keeps its IDs until cleanup")
     func undoAndDelete() {
         let fixture = TestFixture()
         defer { fixture.remove() }
@@ -3065,8 +3065,12 @@ struct CalendarEventSchedulingTests {
         #expect(model.deviceState.calendarEventSeries(for: first.id) == identifiers)
         model.delete(first.id)
         model.delete(second.id)
-        #expect(model.allCalendarEventIdentifiers == ["c"])
+        #expect(Set(model.allCalendarEventIdentifiers) == ["a", "b", "c"])
+        #expect(!model.recordCalendarEventSeries(["original": "late"], for: first.id))
+        #expect(model.deviceState.calendarEventSeries(for: first.id) == identifiers)
+        #expect(model.recordCalendarEventSeries(["original": "d"], for: second.id))
         model.undoDelete()
+        #expect(model.deviceState.calendarEventIdentifier(for: second.id) == "d")
         model.clearCalendarEventIdentifiers()
         #expect(model.allCalendarEventIdentifiers.isEmpty)
     }

@@ -1091,16 +1091,10 @@ final class AppModel {
         if let filename = undoSnapshot?.subscription.icon.imageFilename {
             logos.delete(filename: filename)
         }
-        // Not gated on `calendarSyncEnabled`. A row that carries an event identifier has
-        // an event out there whatever the switch says now, and the delete alert promises
-        // that Obolo removes it. Best effort: with access revoked there is nothing
-        // this can do, and nothing worth telling the user about a row they just deleted.
-        if let subscriptionID = undoSnapshot?.subscription.id {
-            let eventIDs = Array(deviceState.calendarEventSeries(for: subscriptionID).values)
-            recordCalendarEventSeries([:], for: subscriptionID)
-            if !eventIDs.isEmpty, let calendarService {
-                Task { await calendarService.removeManagedEvents(identifiers: eventIDs) }
-            }
+        // The saved IDs are also our retry list if Obolo quits while cleanup
+        // is queued. Resolve them inside that queue, even when sync is off.
+        if let id = undoSnapshot?.subscription.id, let calendarService {
+            Task { await calendarService.removeManagedEvents(for: id) }
         }
         expireUndo()
     }
@@ -1688,8 +1682,30 @@ final class AppModel {
         scheduleDeviceStateSave()
     }
 
-    /// Saves the identifiers CalendarSync resolved for a row without starting another pass.
-    func recordCalendarEventSeries(_ series: [String: String], for id: Subscription.ID) {
+    /// A manual resync can outlive a deletion. Reject its late writes once
+    /// Undo expires so the service can remove any events it just created.
+    @discardableResult
+    func recordCalendarEventSeries(_ series: [String: String], for id: Subscription.ID) -> Bool {
+        guard series.isEmpty || keepsCalendarEvents(for: id) else { return false }
+        setCalendarSeries(series, for: id)
+        return true
+    }
+
+    func keepsCalendarEvents(for id: Subscription.ID) -> Bool {
+        subscriptionIDPendingDeletion == id || document.subscription(id: id) != nil
+    }
+
+    /// Drop only confirmed removals. If an in-flight write finished after the
+    /// delete and its cleanup failed, retain that ID solely for another removal.
+    func finishCalendarCleanup(for id: Subscription.ID, removed: Set<String>, retry: Set<String> = []) {
+        var remaining = deviceState.calendarEventSeries(for: id).filter { !removed.contains($0.value) }
+        for identifier in retry.subtracting(remaining.values) {
+            remaining["cleanup-\(UUID().uuidString)"] = identifier
+        }
+        setCalendarSeries(remaining, for: id)
+    }
+
+    private func setCalendarSeries(_ series: [String: String], for id: Subscription.ID) {
         guard deviceState.calendarEventSeries(for: id) != series else { return }
         deviceState.setCalendarEventSeries(series, for: id)
         scheduleDeviceStateSave()
