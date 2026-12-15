@@ -764,6 +764,32 @@ final class HomeScrubUITests: XCTestCase {
         )
     }
 
+    func testShortVerticalDriftStillPicksWhereTheTapBegan() {
+        let app = launch()
+        let rail = app.descendants(matching: .any)["home-rail"]
+        XCTAssertTrue(rail.waitForValue("14 subscriptions, none selected"))
+        point(app, x: 80, chartY: 186).press(
+            forDuration: 0.1, thenDragTo: point(app, x: 80, chartY: 201),
+            withVelocity: .slow, thenHoldForDuration: 0.05
+        )
+        XCTAssertTrue(rail.waitUntil(NSPredicate(format: "value BEGINSWITH %@", "Chat Assistant")))
+    }
+
+    func testTiltedRingReadoutDismissesTheRaisedFrontSegment() {
+        let app = launch()
+        let rail = app.descendants(matching: .any)["home-rail"]
+        XCTAssertTrue(rail.waitForValue("14 subscriptions, none selected"))
+        point(app, x: 80, chartY: 186).press(
+            forDuration: 0.1, thenDragTo: point(app, x: 80, chartY: 296),
+            withVelocity: .slow, thenHoldForDuration: 0.1
+        )
+        // This is the front roof in 3D and empty space in 2D.
+        point(app, x: 201, chartY: 227).tap()
+        XCTAssertTrue(rail.waitUntil(NSPredicate(format: "value BEGINSWITH %@", "Chat Assistant")))
+        point(app, x: 201, chartY: 202).tap()
+        XCTAssertTrue(rail.waitForValue("14 subscriptions, none selected"))
+    }
+
     func testSubsTapAndSwipesBetweenCharts() {
         let app = launch()
         let readout = app.descendants(matching: .any)["home-readout"]

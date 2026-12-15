@@ -116,7 +116,7 @@ struct HomeSubsChart: View {
                         ringFinger.touch.moved(from: value.startLocation, to: value.location, at: value.time)
                         guard canTilt else { return }
                         let dx = value.translation.width, dy = value.translation.height
-                        if ringFinger.tiltMode == nil, hypot(dx, dy) >= 12 {
+                        if ringFinger.tiltMode == nil, ringFinger.touch.exceededTapDrift {
                             let wantsTilt = abs(dy) > abs(dx) * 1.25
                             ringFinger.tiltMode = wantsTilt
                             if wantsTilt {
@@ -215,10 +215,11 @@ struct HomeSubsChart: View {
         let model = RingHitModel(
             items: ring.items,
             arcs: ring.arcs,
-            grown: current.tick(in: figures.railItems),
+            grown: current.tick(in: figures.railItems) ?? singleJustAddedTick,
             tilt: RingTilt.clamped(tilt),
             heights: ring.heights,
-            category: current.arc(in: figures.breakdown)
+            category: current.arc(in: figures.breakdown),
+            highlighted: multiJustAddedTicks
         )
         switch model.hit(point) {
         case .item(let index): selectTick(index, geometry: geometry)

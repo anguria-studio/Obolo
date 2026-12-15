@@ -27,6 +27,8 @@ struct ChartTouch: Equatable {
     private var began: Date?
     private var furthest: CGFloat = 0
 
+    var exceededTapDrift: Bool { furthest > Self.maximumDrift }
+
     mutating func moved(from start: CGPoint, to point: CGPoint, at time: Date) {
         if began == nil { began = time }
         furthest = max(furthest, hypot(point.x - start.x, point.y - start.y))
@@ -35,7 +37,7 @@ struct ChartTouch: Equatable {
     mutating func lifted(from start: CGPoint, to point: CGPoint, at time: Date) -> CGPoint? {
         moved(from: start, to: point, at: time)
         defer { self = ChartTouch() }
-        guard let began, time.timeIntervalSince(began) <= Self.maximumDuration, furthest <= Self.maximumDrift else { return nil }
+        guard let began, time.timeIntervalSince(began) <= Self.maximumDuration, !exceededTapDrift else { return nil }
         return start
     }
 }

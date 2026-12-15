@@ -625,8 +625,6 @@ struct RingChart: View, Equatable {
     @ViewBuilder
     private var words: some View {
         let t = clampedTilt
-        let c = RingTilt.centre(tilt)
-        let centerY = c.y + 6 * CGFloat(1 - t) - 2 * CGFloat(t)
         ZStack {
             if let centre, centre.isBatchAdded {
                 VStack(spacing: 4) {
@@ -707,7 +705,7 @@ struct RingChart: View, Equatable {
                 .transition(.opacity)
             }
         }
-        .position(x: c.x, y: centerY)
+        .position(RingTilt.readoutCentre(tilt))
         .animation(.easeOut(duration: 0.15), value: pick)
     }
 }
@@ -896,9 +894,11 @@ private struct RingCanvas: View, Animatable {
             let color = categoryColor(piece.category)
             if is3D {
                 drawPrism(
-                    ctx: &ctx, sub: piece.sub,
-                    rIn: piece.inner, rOut: piece.outer,
-                    z0: 0, z1: RingTilt.categoryHeight,
+                    ctx: &ctx,
+                    prism: RingTilt.Prism(
+                        sub: piece.sub, inner: piece.inner, outer: piece.outer,
+                        base: 0, top: RingTilt.categoryHeight, tilt: tilt
+                    ),
                     color: color, backingColor: backingColor,
                     isLit: false, isDim: !piece.isLit, isCategoryCollar: true
                 )
@@ -921,77 +921,21 @@ private struct RingCanvas: View, Animatable {
     ) {
         let is3D = zScale > 0.015
 
-        struct Piece {
-            let index: Int
-            let item: RingGeometry.Run
-            let sub: RingTilt.SubArc
-            let isLit: Bool
-            let isDim: Bool
-            let isGrown: Bool
-            let lift: CGFloat
-            let height: CGFloat
-        }
-
-        var pieces: [Piece] = []
-        for index in ring.items.indices {
-            let item = ring.items[index]
-            guard item.start < sweepLimit else { continue }
-            let end = min(item.end, sweepLimit)
-            guard end > item.start else { continue }
-            let isHighlighted = selected == nil && category == nil && highlighted.contains(index)
-            let isLit = (category.map { $0 == item.category } ?? (selected == index)) || isHighlighted
-            let isDim = isDimming && !isLit
-            let isGrown = (selected == index || isHighlighted)
-            let lift: CGFloat = if selected == index {
-                RingTilt.pickedLift * CGFloat(liftProgress)
-            } else if isHighlighted {
-                RingTilt.pickedLift * 0.65
-            } else if let category, category == item.category {
-                RingTilt.categoryLift * CGFloat(liftProgress)
-            } else {
-                0
-            }
-            let h = ring.heights.indices.contains(index) ? ring.heights[index] : RingTilt.minimumHeight
-
-            if is3D {
-                for sub in RingTilt.splitArc(start: item.start, end: end) {
-                    pieces.append(Piece(
-                        index: index, item: item, sub: sub,
-                        isLit: isLit, isDim: isDim, isGrown: isGrown, lift: lift, height: h
-                    ))
-                }
-            } else {
-                let sub = RingTilt.SubArc(start: item.start, end: end, hasStartCap: true, hasEndCap: true, depth: 0)
-                pieces.append(Piece(
-                    index: index, item: item, sub: sub,
-                    isLit: isLit, isDim: isDim, isGrown: isGrown, lift: lift, height: h
-                ))
-            }
-        }
-
-        if is3D {
-            // Back-to-front painter's order, with lifted segments drawn last so they float above.
-            pieces.sort { a, b in
-                let aLifted = a.lift > 0.5
-                let bLifted = b.lift > 0.5
-                if aLifted != bLifted { return !aLifted }
-                return a.sub.depth < b.sub.depth
-            }
-        }
-
+        let pieces = RingTilt.pieces(
+            items: ring.items, heights: ring.heights, selected: selected, category: category,
+            highlighted: highlighted, is3D: is3D, sweepLimit: sweepLimit,
+            liftProgress: CGFloat(liftProgress), popIndices: popIndices, popScale: popScale
+        )
         for piece in pieces {
-            let color = categoryColor(piece.item.category)
-            let pop = popIndices.contains(piece.index) ? popScale : 1
-            let grow = piece.isGrown ? (RingGeometry.pickedOuter - RingGeometry.outer) * (selected == piece.index ? CGFloat(liftProgress) : 1) : 0
-            let rIn = RingGeometry.inner * pop
-            let rOut = (RingGeometry.outer + grow) * pop
+            let color = categoryColor(ring.items[piece.index].category)
+            let isDim = isDimming && !piece.isLit
 
             if is3D {
                 // Dashed floor footprint & drop-guides under a lifted 3D segment
                 if piece.lift > 1, zScale > 0.15 {
                     let dropAlpha = Double(min(1, piece.lift / RingTilt.pickedLift)) * Double(min(1, zScale))
-                    let footOut = arcPoints(radius: RingGeometry.outer, from: piece.sub.start, to: piece.sub.end, z: 0)
-                    let footIn = arcPoints(radius: RingGeometry.inner, from: piece.sub.start, to: piece.sub.end, z: 0)
+                    let footOut = RingTilt.arcPoints(radius: RingGeometry.outer, sub: piece.sub, z: 0, tilt: tilt)
+                    let footIn = RingTilt.arcPoints(radius: RingGeometry.inner, sub: piece.sub, z: 0, tilt: tilt)
                     let footPath = polygonPath(footOut + footIn.reversed())
                     ctx.stroke(
                         footPath,
@@ -1001,34 +945,32 @@ private struct RingCanvas: View, Animatable {
                     if piece.sub.hasStartCap {
                         var drop = Path()
                         drop.move(to: RingTilt.project(radius: RingGeometry.outer, degrees: piece.sub.start, z: 0, tilt: tilt))
-                        drop.addLine(to: RingTilt.project(radius: rOut, degrees: piece.sub.start, z: piece.lift, tilt: tilt))
+                        drop.addLine(to: RingTilt.project(radius: piece.outer, degrees: piece.sub.start, z: piece.lift, tilt: tilt))
                         ctx.stroke(drop, with: .color(color.opacity(0.55 * dropAlpha)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
                     }
                     if piece.sub.hasEndCap {
                         var drop = Path()
                         drop.move(to: RingTilt.project(radius: RingGeometry.outer, degrees: piece.sub.end, z: 0, tilt: tilt))
-                        drop.addLine(to: RingTilt.project(radius: rOut, degrees: piece.sub.end, z: piece.lift, tilt: tilt))
+                        drop.addLine(to: RingTilt.project(radius: piece.outer, degrees: piece.sub.end, z: piece.lift, tilt: tilt))
                         ctx.stroke(drop, with: .color(color.opacity(0.55 * dropAlpha)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
                     }
                 }
 
                 drawPrism(
-                    ctx: &ctx, sub: piece.sub,
-                    rIn: rIn, rOut: rOut,
-                    z0: piece.lift, z1: piece.lift + piece.height,
+                    ctx: &ctx, prism: piece.prism(tilt: tilt),
                     color: color, backingColor: backingColor,
-                    isLit: piece.isLit && isDimming, isDim: piece.isDim, isCategoryCollar: false
+                    isLit: piece.isLit && isDimming, isDim: isDim, isCategoryCollar: false
                 )
             } else {
-                let path = flatSectorPath(start: piece.sub.start, end: piece.sub.end, inner: rIn, outer: rOut)
-                let fillOp: Double = if piece.isDim {
+                let path = flatSectorPath(start: piece.sub.start, end: piece.sub.end, inner: piece.inner, outer: piece.outer)
+                let fillOp: Double = if isDim {
                     0.10
                 } else if piece.isLit && isDimming {
                     isLight ? 0.56 : 0.62
                 } else {
                     isLight ? 0.26 : 0.30
                 }
-                let strokeOp: Double = if piece.isDim {
+                let strokeOp: Double = if isDim {
                     0.28
                 } else if piece.isLit && isDimming {
                     1.0
@@ -1036,7 +978,7 @@ private struct RingCanvas: View, Animatable {
                     isLight ? 0.85 : 0.95
                 }
                 let strokeW: CGFloat = (piece.isLit && isDimming) ? 1.5 : 1.0
-                if isLight, !piece.isDim { ctx.fill(path, with: .color(backingColor.opacity(0.72))) }
+                if isLight, !isDim { ctx.fill(path, with: .color(backingColor.opacity(0.72))) }
                 ctx.fill(path, with: .color(color.opacity(fillOp)))
                 ctx.stroke(path, with: .color(color.opacity(strokeOp)), style: StrokeStyle(lineWidth: strokeW, lineJoin: .round))
             }
@@ -1045,9 +987,7 @@ private struct RingCanvas: View, Animatable {
 
     private func drawPrism(
         ctx: inout GraphicsContext,
-        sub: RingTilt.SubArc,
-        rIn: CGFloat, rOut: CGFloat,
-        z0: CGFloat, z1: CGFloat,
+        prism: RingTilt.Prism,
         color: Color, backingColor: Color,
         isLit: Bool, isDim: Bool, isCategoryCollar: Bool
     ) {
@@ -1062,15 +1002,6 @@ private struct RingCanvas: View, Animatable {
             : (isLit ? 0.50 : (isDim ? 0.08 : (isLight ? 0.24 : 0.22)))
         let edgeOp: Double = isLit ? 1.0 : (isDim ? 0.26 : (isLight ? 0.82 : 0.95))
         let lineW: CGFloat = isLit ? 1.35 : 1.0
-
-        let topOut = arcPoints(radius: rOut, from: sub.start, to: sub.end, z: z1)
-        let topIn = arcPoints(radius: rIn, from: sub.start, to: sub.end, z: z1)
-        let botOut = arcPoints(radius: rOut, from: sub.start, to: sub.end, z: z0)
-        let botIn = arcPoints(radius: rIn, from: sub.start, to: sub.end, z: z0)
-        guard let tOutFirst = topOut.first, let tOutLast = topOut.last,
-              let tInFirst = topIn.first, let tInLast = topIn.last,
-              let bOutFirst = botOut.first, let bOutLast = botOut.last,
-              let bInFirst = botIn.first, let bInLast = botIn.last else { return }
 
         func fillFace(_ path: Path, opacity: Double) {
             if isLight, !isDim {
@@ -1087,37 +1018,26 @@ private struct RingCanvas: View, Animatable {
             ctx.stroke(path, with: .color(color.opacity(opacity)), style: StrokeStyle(lineWidth: lineW, lineCap: .round, lineJoin: .round))
         }
 
-        // 1. Inner curved cylinder wall
-        let innerWall = polygonPath(topIn + botIn.reversed())
-        fillFace(innerWall, opacity: sideOp)
-        strokeOpen(botIn, opacity: edgeOp * 0.65)
-        strokeOpen(topIn, opacity: edgeOp * 0.85)
+        fillFace(polygonPath(prism.innerWall), opacity: sideOp)
+        strokeOpen(prism.bottomIn, opacity: edgeOp * 0.65)
+        strokeOpen(prism.topIn, opacity: edgeOp * 0.85)
 
-        // 2. Radial cut end caps (only at real slice boundaries — never at internal depth-sort splits)
-        if sub.hasStartCap {
-            let cap = polygonPath([tInFirst, tOutFirst, bOutFirst, bInFirst])
-            fillFace(cap, opacity: sideOp * 1.15)
-            ctx.stroke(cap, with: .color(color.opacity(edgeOp * 0.9)), style: StrokeStyle(lineWidth: lineW, lineJoin: .round))
-        }
-        if sub.hasEndCap {
-            let cap = polygonPath([tInLast, tOutLast, bOutLast, bInLast])
+        // Real slice boundaries only. Tangent splits have no cap or radial stroke.
+        for points in [prism.startCap, prism.endCap].compactMap({ $0 }) {
+            let cap = polygonPath(points)
             fillFace(cap, opacity: sideOp * 1.15)
             ctx.stroke(cap, with: .color(color.opacity(edgeOp * 0.9)), style: StrokeStyle(lineWidth: lineW, lineJoin: .round))
         }
 
-        // 3. Outer curved cylinder wall
-        let outerWall = polygonPath(topOut + botOut.reversed())
-        fillFace(outerWall, opacity: frontOp)
-        strokeOpen(botOut, opacity: edgeOp * 0.85)
-        strokeOpen(topOut, opacity: edgeOp)
+        fillFace(polygonPath(prism.outerWall), opacity: frontOp)
+        strokeOpen(prism.bottomOut, opacity: edgeOp * 0.85)
+        strokeOpen(prism.topOut, opacity: edgeOp)
 
-        // 4. Top annular face
-        let topFace = polygonPath(topOut + topIn.reversed())
-        fillFace(topFace, opacity: topOp)
-        strokeOpen(topOut, opacity: edgeOp)
-        strokeOpen(topIn, opacity: edgeOp * 0.9)
-        if sub.hasStartCap { strokeOpen([tInFirst, tOutFirst], opacity: edgeOp) }
-        if sub.hasEndCap { strokeOpen([tInLast, tOutLast], opacity: edgeOp) }
+        fillFace(polygonPath(prism.roof), opacity: topOp)
+        strokeOpen(prism.topOut, opacity: edgeOp)
+        strokeOpen(prism.topIn, opacity: edgeOp * 0.9)
+        if let cap = prism.startCap { strokeOpen([cap[0], cap[1]], opacity: edgeOp) }
+        if let cap = prism.endCap { strokeOpen([cap[0], cap[1]], opacity: edgeOp) }
     }
 
     private func flatSectorPath(start: Double, end: Double, inner: CGFloat, outer: CGFloat) -> Path {
@@ -1129,14 +1049,6 @@ private struct RingCanvas: View, Animatable {
         path.addArc(center: centre, radius: inner * rScale, startAngle: to, endAngle: from, clockwise: true)
         path.closeSubpath()
         return path
-    }
-
-    private func arcPoints(radius: CGFloat, from: Double, to: Double, z: CGFloat) -> [CGPoint] {
-        let count = max(3, Int((abs(to - from) / 4).rounded(.up)))
-        return (0...count).map { step in
-            let fraction = Double(step) / Double(count)
-            return RingTilt.project(radius: radius, degrees: from + (to - from) * fraction, z: z, tilt: tilt)
-        }
     }
 
     private func closedEllipsePath(radius: CGFloat, z: CGFloat) -> Path {

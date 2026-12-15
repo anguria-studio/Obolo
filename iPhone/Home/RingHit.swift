@@ -37,6 +37,7 @@ struct RingHitModel: Equatable {
     let heights: [CGFloat]
     /// Picked category arc, if one is lifted in 3D.
     let category: Int?
+    let highlighted: Set<Int>
 
     init(
         items: [RingGeometry.Run],
@@ -44,13 +45,15 @@ struct RingHitModel: Equatable {
         grown: Int? = nil,
         tilt: Double = 0,
         heights: [CGFloat] = [],
-        category: Int? = nil
+        category: Int? = nil,
+        highlighted: Set<Int> = []
     ) {
         self.items = items
         self.grown = grown
         self.tilt = tilt
         self.heights = heights
         self.category = category
+        self.highlighted = highlighted
         shares = Self.shares(arcs)
     }
 
@@ -74,57 +77,25 @@ struct RingHitModel: Equatable {
     }
 
     private func hitTilted(_ point: CGPoint) -> RingHit? {
-        let catLift: CGFloat = category != nil ? RingTilt.categoryLift : 0
-        // Build angular intervals matching itemHit (gaps split half to each neighbour).
-        var ranges: [(start: Double, end: Double)] = []
-        var cursor = 0.0
-        for run in items {
-            ranges.append((cursor, cursor + run.sweep))
-            cursor += run.sweep
+        if grown != nil || category != nil || !highlighted.isEmpty {
+            let centre = RingTilt.readoutCentre(tilt)
+            // A 44 pt high target over the amount, tapered near the exposed side walls.
+            if hypot((point.x - centre.x) / 80, (point.y - centre.y) / 22) <= 1 { return nil }
         }
 
-        // Order front-to-back (exact reverse of painter's order): lifted slices first, then closest depth.
-        let ordered: [(index: Int, lift: CGFloat, height: CGFloat, depth: Double)] = items.indices.map { index in
-            let item = items[index]
-            let h = heights.indices.contains(index) ? heights[index] : RingTilt.minimumHeight
-            let lift: CGFloat = if index == grown {
-                RingTilt.pickedLift
-            } else if let category, category == item.category {
-                catLift
-            } else {
-                0
-            }
-            let mid = (item.start + item.end) / 2
-            let depth = sin((mid - 90) * .pi / 180)
-            return (index, lift, h, depth)
-        }.sorted { a, b in
-            let aLifted = a.lift > 0.5, bLifted = b.lift > 0.5
-            if aLifted != bLifted { return aLifted }
-            return a.depth > b.depth
-        }
-
-        func matchesItem(_ index: Int, atZ z: CGFloat) -> Bool {
-            guard items[index].sweep > 0 else { return false }
-            let polar = RingTilt.unproject(point, atZ: z, tilt: tilt)
-            let maxR = index == grown ? RingGeometry.pickedOuter : RingGeometry.outer
-            guard polar.radius >= RingGeometry.inner, polar.radius <= maxR else { return false }
-            let range = ranges[index]
-            return polar.degrees >= range.start && (polar.degrees < range.end || index == items.count - 1)
-        }
-
-        // 1. Check each prism's top face first (front-to-back).
-        for entry in ordered where matchesItem(entry.index, atZ: entry.lift + entry.height) {
-            return .item(entry.index)
-        }
-        // 2. Check each prism's extruded walls (front-to-back, top down to base).
-        for entry in ordered {
-            for fraction in [0.75, 0.5, 0.25, 0.0] as [CGFloat] {
-                if matchesItem(entry.index, atZ: entry.lift + entry.height * fraction) {
-                    return .item(entry.index)
-                }
+        // Test actual faces before giving half of each gap to its neighbours.
+        // A foreground wall can cover a roof that was painted earlier.
+        for includeGaps in [false, true] {
+            let pieces = RingTilt.pieces(
+                items: items, heights: heights, selected: grown, category: category,
+                highlighted: highlighted, is3D: true, includeGaps: includeGaps
+            )
+            for piece in pieces.reversed() where piece.prism(tilt: tilt).contains(point) {
+                return .item(piece.index)
             }
         }
-        // 3. Check inner category arcs on the floor collar.
+
+        // Keep the enlarged touch bands around the thin category collar.
         for z in [RingTilt.categoryHeight, RingTilt.categoryHeight * 0.5, 0] as [CGFloat] {
             let arcPolar = RingTilt.unproject(point, atZ: z, tilt: tilt)
             if arcPolar.radius >= Self.arcInner, arcPolar.radius < Self.arcOuter {
@@ -146,7 +117,8 @@ struct RingHitModel: Equatable {
         for (index, run) in items.enumerated() {
             defer { cursor += run.sweep }
             guard run.sweep > 0, degrees >= cursor, degrees < cursor + run.sweep || index == items.count - 1 else { continue }
-            return radius <= (index == grown ? RingGeometry.pickedOuter : RingGeometry.outer) ? .item(index) : nil
+            let expanded = index == grown || highlighted.contains(index)
+            return radius <= (expanded ? RingGeometry.pickedOuter : RingGeometry.outer) ? .item(index) : nil
         }
         return nil
     }

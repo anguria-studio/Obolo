@@ -696,6 +696,110 @@ enum RingTilt {
     }
 }
 
+extension RingTilt {
+    /// The readout moves with the ring. Its amount stays a dismissal target even
+    /// when a lifted front wall passes behind the text.
+    static func readoutCentre(_ tilt: Double) -> CGPoint {
+        let c = centre(tilt)
+        return CGPoint(x: c.x, y: c.y + 6 - 8 * CGFloat(clamped(tilt)))
+    }
+
+    struct Piece {
+        let index: Int
+        let sub: SubArc
+        let inner: CGFloat
+        let outer: CGFloat
+        let lift: CGFloat
+        let height: CGFloat
+        let isLit: Bool
+
+        func prism(tilt: Double) -> Prism {
+            Prism(sub: sub, inner: inner, outer: outer, base: lift, top: lift + height, tilt: tilt)
+        }
+    }
+
+    /// The canvas draws these pieces in order. A tap visits them in reverse,
+    /// at their settled positions, including any post-add highlights.
+    static func pieces(
+        items: [RingGeometry.Run], heights: [CGFloat], selected: Int?, category: Int?,
+        highlighted: Set<Int>, is3D: Bool, sweepLimit: Double = 360,
+        liftProgress: CGFloat = 1, popIndices: Set<Int> = [], popScale: CGFloat = 1,
+        includeGaps: Bool = false
+    ) -> [Piece] {
+        var result: [Piece] = []
+        for (index, item) in items.enumerated() {
+            let trim = includeGaps ? (item.sweep - (item.end - item.start)) / 2 : 0
+            let start = item.start - trim, end = min(item.end + trim, sweepLimit)
+            guard end > start else { continue }
+
+            let added = selected == nil && category == nil && highlighted.contains(index)
+            let picked = selected == index
+            let inCategory = category == item.category
+            let lift = picked ? pickedLift * liftProgress
+                : added ? pickedLift * 0.65 : inCategory ? categoryLift * liftProgress : 0
+            let growth: CGFloat = picked ? liftProgress : added ? 1 : 0
+            let pop = popIndices.contains(index) ? popScale : 1
+            let outer = RingGeometry.outer + (RingGeometry.pickedOuter - RingGeometry.outer) * growth
+            let parts = is3D ? splitArc(start: start, end: end)
+                : [SubArc(start: start, end: end, hasStartCap: true, hasEndCap: true, depth: 0)]
+            for sub in parts {
+                result.append(Piece(
+                    index: index, sub: sub, inner: RingGeometry.inner * pop, outer: outer * pop,
+                    lift: lift, height: heights.indices.contains(index) ? heights[index] : minimumHeight,
+                    isLit: picked || added || inCategory
+                ))
+            }
+        }
+        if is3D {
+            result.sort { a, b in
+                let aLifted = a.lift > 0.5, bLifted = b.lift > 0.5
+                if aLifted != bLifted { return !aLifted }
+                return a.sub.depth < b.sub.depth
+            }
+        }
+        return result
+    }
+
+    static func arcPoints(radius: CGFloat, sub: SubArc, z: CGFloat, tilt: Double) -> [CGPoint] {
+        let count = max(3, Int(((sub.end - sub.start) / 4).rounded(.up)))
+        return (0...count).map { step in
+            let angle = sub.start + (sub.end - sub.start) * Double(step) / Double(count)
+            return project(radius: radius, degrees: angle, z: z, tilt: tilt)
+        }
+    }
+
+    /// The same projected polygons feed both Canvas and Core Graphics hit testing.
+    struct Prism {
+        let topOut, topIn, bottomOut, bottomIn: [CGPoint]
+        let startCap, endCap: [CGPoint]?
+
+        init(sub: SubArc, inner: CGFloat, outer: CGFloat, base: CGFloat, top: CGFloat, tilt: Double) {
+            topOut = arcPoints(radius: outer, sub: sub, z: top, tilt: tilt)
+            topIn = arcPoints(radius: inner, sub: sub, z: top, tilt: tilt)
+            bottomOut = arcPoints(radius: outer, sub: sub, z: base, tilt: tilt)
+            bottomIn = arcPoints(radius: inner, sub: sub, z: base, tilt: tilt)
+            let last = topOut.count - 1
+            startCap = sub.hasStartCap ? [topIn[0], topOut[0], bottomOut[0], bottomIn[0]] : nil
+            endCap = sub.hasEndCap ? [topIn[last], topOut[last], bottomOut[last], bottomIn[last]] : nil
+        }
+
+        var roof: [CGPoint] { topOut + topIn.reversed() }
+        var outerWall: [CGPoint] { topOut + bottomOut.reversed() }
+        var innerWall: [CGPoint] { topIn + bottomIn.reversed() }
+
+        func contains(_ point: CGPoint) -> Bool {
+            func hit(_ points: [CGPoint]) -> Bool {
+                let path = CGMutablePath()
+                path.addLines(between: points)
+                path.closeSubpath()
+                return path.contains(point)
+            }
+            return hit(roof) || hit(outerWall) || endCap.map(hit) == true
+                || startCap.map(hit) == true || hit(innerWall)
+        }
+    }
+}
+
 // MARK: - Months
 
 /// Twelve columns along the year, sized by what each month charges.
