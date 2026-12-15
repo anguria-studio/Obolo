@@ -7,6 +7,8 @@ import Foundation
 public struct DeviceState: Codable, Hashable, Sendable {
     public var version: Int
     private var calendarEventIdentifiers: [String: String]
+    // Retain the original key for Macs upgrading from the single-series format.
+    private var additionalCalendarEventIdentifiers: [String: [String: String]] = [:]
     public var lastCalendarSyncAt: Date?
     /// Whether this Mac may connect the portable document to the private iCloud
     /// database. The value is local because each Mac must opt in separately.
@@ -45,8 +47,21 @@ public struct DeviceState: Codable, Hashable, Sendable {
         calendarEventIdentifiers[subscriptionID.uuidString]
     }
 
+    public static let originalCalendarEventKey = "original"
+
+    public func calendarEventSeries(for subscriptionID: UUID) -> [String: String] {
+        var series = additionalCalendarEventIdentifiers[subscriptionID.uuidString] ?? [:]
+        series[Self.originalCalendarEventKey] = calendarEventIdentifier(for: subscriptionID)
+        return series
+    }
+
     public var allCalendarEventIdentifiers: [String] {
-        Array(calendarEventIdentifiers.values)
+        Array(calendarEventIdentifiers.values) + additionalCalendarEventIdentifiers.values.flatMap(\.values)
+    }
+
+    public var subscriptionsWithCalendarEvents: Set<UUID> {
+        Set(calendarEventIdentifiers.keys.compactMap(UUID.init(uuidString:)))
+            .union(additionalCalendarEventIdentifiers.keys.compactMap(UUID.init(uuidString:)))
     }
 
     public mutating func setCalendarEventIdentifier(_ identifier: String?, for subscriptionID: UUID) {
@@ -58,12 +73,20 @@ public struct DeviceState: Codable, Hashable, Sendable {
         }
     }
 
+    public mutating func setCalendarEventSeries(_ series: [String: String], for subscriptionID: UUID) {
+        var additional = series
+        setCalendarEventIdentifier(additional.removeValue(forKey: Self.originalCalendarEventKey), for: subscriptionID)
+        additionalCalendarEventIdentifiers[subscriptionID.uuidString] = additional.isEmpty ? nil : additional
+    }
+
     public mutating func removeAllCalendarEventIdentifiers() {
         calendarEventIdentifiers.removeAll()
+        additionalCalendarEventIdentifiers.removeAll()
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, calendarEventIdentifiers, lastCalendarSyncAt, cloudSyncEnabled, fetchLogos
+        case version, calendarEventIdentifiers, additionalCalendarEventIdentifiers
+        case lastCalendarSyncAt, cloudSyncEnabled, fetchLogos
     }
 
     public init(from decoder: any Decoder) throws {
@@ -72,6 +95,10 @@ public struct DeviceState: Codable, Hashable, Sendable {
         calendarEventIdentifiers = try container.decodeIfPresent(
             [String: String].self,
             forKey: .calendarEventIdentifiers
+        ) ?? [:]
+        additionalCalendarEventIdentifiers = try container.decodeIfPresent(
+            [String: [String: String]].self,
+            forKey: .additionalCalendarEventIdentifiers
         ) ?? [:]
         lastCalendarSyncAt = try container.decodeIfPresent(Date.self, forKey: .lastCalendarSyncAt)
         cloudSyncEnabled = try container.decodeIfPresent(

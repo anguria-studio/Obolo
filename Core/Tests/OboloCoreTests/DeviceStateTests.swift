@@ -33,23 +33,30 @@ struct DeviceStateTests {
             lastCalendarSyncAt: Date(timeIntervalSince1970: 1_700_000_000),
             cloudSyncEnabled: true
         )
-        state.setCalendarEventIdentifier("event-1", for: subscriptionID)
+        state.setCalendarEventSeries([
+            DeviceState.originalCalendarEventKey: "event-1",
+            "2026-03-21": "event-2"
+        ], for: subscriptionID)
         try await store.save(state)
 
         #expect(try await store.load() == state)
+        #expect(Set(state.allCalendarEventIdentifiers) == ["event-1", "event-2"])
+        #expect(state.subscriptionsWithCalendarEvents == [subscriptionID])
     }
 
     @Test("An old device file keeps cloud sync off")
     func oldDeviceStateKeepsCloudSyncOff() throws {
+        let subscriptionID = UUID()
         let data = Data("""
         {
           "version": 1,
-          "calendarEventIdentifiers": {}
+          "calendarEventIdentifiers": { "\(subscriptionID.uuidString)": "event-1" }
         }
         """.utf8)
 
         let state = try JSONDecoder().decode(DeviceState.self, from: data)
 
+        #expect(state.calendarEventSeries(for: subscriptionID) == [DeviceState.originalCalendarEventKey: "event-1"])
         #expect(!state.cloudSyncEnabled)
         // Nobody has chosen Fetch logos yet: the edition's default applies.
         #expect(state.fetchLogos == nil)

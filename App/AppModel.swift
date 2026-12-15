@@ -1069,7 +1069,7 @@ final class AppModel {
         if selectedID == id { selectedID = nil }
         if pendingDelete == id { pendingDelete = nil }
 
-        // After the window the row is gone and the calendar event with it, so the offer
+        // After the window the row is gone and its calendar events with it, so the offer
         // has to expire as well as the snapshot.
         undoHeldRemaining = nil
         scheduleUndoExpiry(after: Self.undoWindow)
@@ -1086,9 +1086,7 @@ final class AppModel {
         documentDidChange()
     }
 
-    /// The delete becoming permanent: only now is the logo file removed, and only now is
-    /// the calendar event. Removing either with the row would mean Undo brought the
-    /// subscription back without its icon, or without the event the user still sees.
+    /// Keep the logo and every calendar series until the Undo window closes.
     private func finaliseDelete() {
         if let filename = undoSnapshot?.subscription.icon.imageFilename {
             logos.delete(filename: filename)
@@ -1098,10 +1096,10 @@ final class AppModel {
         // that Obolo removes it. Best effort: with access revoked there is nothing
         // this can do, and nothing worth telling the user about a row they just deleted.
         if let subscriptionID = undoSnapshot?.subscription.id {
-            let eventID = calendarEventIdentifier(for: subscriptionID)
-            recordCalendarEventIdentifier(nil, for: subscriptionID)
-            if let eventID, let calendarService {
-                Task { await calendarService.removeManagedEvent(identifier: eventID) }
+            let eventIDs = Array(deviceState.calendarEventSeries(for: subscriptionID).values)
+            recordCalendarEventSeries([:], for: subscriptionID)
+            if !eventIDs.isEmpty, let calendarService {
+                Task { await calendarService.removeManagedEvents(identifiers: eventIDs) }
             }
         }
         expireUndo()
@@ -1640,6 +1638,7 @@ final class AppModel {
         let syncStopped = wasSyncing && !newSettings.calendarSyncEnabled
         let calendarMoved = wasSyncing && newSettings.calendarIdentifier != previousCalendarID
         let teardown = (syncStopped || calendarMoved) ? calendarService : nil
+        let previousCalendarTask = calendarTask
 
         // A delayed reconcile still carries the old settings. Stop it before teardown,
         // or it can recreate events after the user turns sync off.
@@ -1656,6 +1655,7 @@ final class AppModel {
         documentDidChange(notifyServices: teardown == nil)
         if let teardown {
             Task {
+                await previousCalendarTask?.value
                 await teardown.removeAllManagedEvents(from: previousCalendarID)
                 notifyServices()
             }
@@ -1688,26 +1688,18 @@ final class AppModel {
         scheduleDeviceStateSave()
     }
 
-    /// Records the event that belongs to one subscription.
-    ///
-    /// CalendarSync has already reconciled this row. The app must save the identifier
-    /// without starting another reconcile.
-    func recordCalendarEventIdentifier(_ identifier: String?, for id: Subscription.ID) {
-        // A non-nil identifier must belong to a live row. Clearing is also valid after
-        // the row was deleted, when the Undo period ends.
-        guard identifier == nil || document.subscription(id: id) != nil else { return }
-        guard deviceState.calendarEventIdentifier(for: id) != identifier else { return }
-        deviceState.setCalendarEventIdentifier(identifier, for: id)
+    /// Saves the identifiers CalendarSync resolved for a row without starting another pass.
+    func recordCalendarEventSeries(_ series: [String: String], for id: Subscription.ID) {
+        guard deviceState.calendarEventSeries(for: id) != series else { return }
+        deviceState.setCalendarEventSeries(series, for: id)
         scheduleDeviceStateSave()
-    }
-
-    func calendarEventIdentifier(for id: Subscription.ID) -> String? {
-        deviceState.calendarEventIdentifier(for: id)
     }
 
     var allCalendarEventIdentifiers: [String] {
         deviceState.allCalendarEventIdentifiers
     }
+
+    var subscriptionIDPendingDeletion: Subscription.ID? { undoSnapshot?.subscription.id }
 
     func updateCategories(_ categories: [OboloCore.Category]) {
         document.categories = categories

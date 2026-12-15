@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 import Foundation
 import OboloCore
 import Testing
@@ -1286,7 +1287,7 @@ struct AppModelTests {
         #expect(await calendarSync.callCount == 0)
     }
 
-    @Test("Recording an event identifier does not start calendar sync")
+    @Test("Recording event series identifiers does not start calendar sync")
     func recordingCalendarIdentifierDoesNotReconcile() async throws {
         let fixture = TestFixture(calendarSyncEnabled: true)
         defer { fixture.remove() }
@@ -1298,15 +1299,16 @@ struct AppModelTests {
         model.add(subscription)
         _ = await calendarSync.nextDocument()
 
-        model.recordCalendarEventIdentifier("event-1", for: subscription.id)
+        let identifiers = [DeviceState.originalCalendarEventKey: "event-1", "2026-09-04": "event-2"]
+        model.recordCalendarEventSeries(identifiers, for: subscription.id)
         try? await Task.sleep(for: .milliseconds(350))
 
-        #expect(model.calendarEventIdentifier(for: subscription.id) == "event-1")
+        #expect(model.deviceState.calendarEventSeries(for: subscription.id) == identifiers)
         #expect(await calendarSync.callCount == 1)
 
         try await model.flushSave()
         let savedState = try await fixture.deviceStateStore.load()
-        #expect(savedState.calendarEventIdentifier(for: subscription.id) == "event-1")
+        #expect(savedState.calendarEventSeries(for: subscription.id) == identifiers)
     }
 
     /// The store as builds before 2026-08-26 wrote it, with this Mac's calendar values
@@ -1344,7 +1346,7 @@ struct AppModelTests {
 
         #expect(model.storeRecovery == nil)
         #expect(model.subscription(subscription.id) == subscription)
-        #expect(model.calendarEventIdentifier(for: subscription.id) == nil)
+        #expect(model.deviceState.calendarEventSeries(for: subscription.id).isEmpty)
         #expect(model.lastCalendarSyncAt == nil)
 
         // The next save writes the document without the old keys.
@@ -1364,7 +1366,8 @@ struct AppModelTests {
         var current = fixture.document
         current.subscriptions = [subscription]
         let model = fixture.makeModel(document: current)
-        model.recordCalendarEventIdentifier("this-mac-event", for: subscription.id)
+        let identifiers = [DeviceState.originalCalendarEventKey: "this-mac-event", "2026-09-04": "this-mac-new-event"]
+        model.recordCalendarEventSeries(identifiers, for: subscription.id)
         model.recordCalendarSync(at: fixture.day(2026, 8, 20))
 
         let backupURL = fixture.directory.appending(path: "other-mac.json")
@@ -1374,7 +1377,7 @@ struct AppModelTests {
         try await model.restore(from: backupURL)
 
         #expect(model.subscription(subscription.id) == subscription)
-        #expect(model.calendarEventIdentifier(for: subscription.id) == "this-mac-event")
+        #expect(model.deviceState.calendarEventSeries(for: subscription.id) == identifiers)
         #expect(model.lastCalendarSyncAt == fixture.day(2026, 8, 20))
     }
 
@@ -2973,5 +2976,184 @@ struct CalendarEventOwnershipTests {
         #expect(!CalendarSync.hasManagedMarker(in: ""))
         #expect(!CalendarSync.hasManagedMarker(in: "Renewals: Netflix and iCloud"))
         #expect(!CalendarSync.hasManagedMarker(in: "Check Obolo for the next payment"))
+    }
+}
+
+@MainActor
+@Suite("Calendar event scheduling")
+struct CalendarEventSchedulingTests {
+    @Test("A February price change keeps the 31st rule and counts only payments at that price")
+    func clampedPricePeriod() throws {
+        let fixture = TestFixture()
+        var plan = fixture.subscription(name: "Month end")
+        let first = try #require(BillingDay(isoDate: "2026-01-31"))
+        let february = try #require(BillingDay(isoDate: "2026-02-28"))
+        plan.anchorDate = first
+        plan.priceChanges = [
+            PriceChange(effectiveFrom: first, price: 8, currency: "EUR"),
+            PriceChange(effectiveFrom: february, price: 10, currency: "EUR")
+        ]
+        plan.currentPriceSince = BillingDay(isoDate: "2026-04-15")
+        let events = CalendarEventPlan.plans(
+            for: plan, settings: fixture.document.settings, today: fixture.now, calendar: fixture.calendar
+        )
+        try #require(events.count == 3)
+        #expect(events.map(\.occurrenceCount) == [1, 2, nil])
+        #expect(events[1].start == fixture.day(2026, 2, 28))
+        #expect(events[1].recurrence.daysOfTheMonth == [28, 29, 30, 31])
+        #expect(events[1].recurrence.setPositions == [-1])
+        #expect(events[2].recurrence.daysOfTheMonth == nil)
+    }
+
+    @Test("A one-payment price period removes the previous repeat rule and stays unchanged on resync")
+    func onePaymentPeriod() throws {
+        let fixture = TestFixture()
+        var plan = fixture.subscription(name: "Introductory price")
+        plan.anchorDate = BillingDay(isoDate: "2026-03-04")
+        plan.currentPriceSince = BillingDay(isoDate: "2026-04-04")
+        // Floating all-day events use the Mac's time zone, even on an unsaved event.
+        var calendar = fixture.calendar
+        calendar.timeZone = .current
+        let events = CalendarEventPlan.plans(
+            for: plan, settings: fixture.document.settings, today: fixture.now, calendar: calendar
+        )
+        try #require(events.count == 2)
+        // Exercise the EventKit representation entirely in memory.
+        let store = EKEventStore()
+        let event = EKEvent(eventStore: store)
+        events[1].apply(to: event)
+        #expect(event.hasRecurrenceRules)
+        #expect(!events[1].differs(from: event))
+        #expect(events[0].differs(from: event))
+        events[0].apply(to: event)
+        #expect(!event.hasRecurrenceRules)
+        #expect(!events[0].differs(from: event))
+    }
+
+    @Test("Four-week plans keep a four-week rule across price changes")
+    func fourWeekPriceChange() throws {
+        let fixture = TestFixture()
+        var plan = fixture.subscription(name: "Four weeks")
+        plan.cycle = .everyFourWeeks
+        plan.anchorDate = BillingDay(isoDate: "2026-01-01")
+        plan.currentPriceSince = BillingDay(isoDate: "2026-02-20")
+        let events = CalendarEventPlan.plans(
+            for: plan, settings: fixture.document.settings, today: fixture.now, calendar: fixture.calendar
+        )
+        #expect(events.map(\.occurrenceCount) == [2, nil])
+        #expect(events.allSatisfy { $0.recurrence.frequency == .weekly && $0.recurrence.interval == 4 })
+    }
+
+    @Test("Undo keeps all series and a permanent deletion forgets only its own")
+    func undoAndDelete() {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let model = fixture.makeModel()
+        let first = model.add(fixture.subscription(name: "First"))
+        let second = model.add(fixture.subscription(name: "Second"))
+        let identifiers = [DeviceState.originalCalendarEventKey: "a", "2026-12-10": "b"]
+        model.recordCalendarEventSeries(identifiers, for: first.id)
+        model.recordCalendarEventSeries([DeviceState.originalCalendarEventKey: "c"], for: second.id)
+        model.delete(first.id)
+        #expect(model.subscriptionIDPendingDeletion == first.id)
+        model.undoDelete()
+        #expect(model.subscriptionIDPendingDeletion == nil)
+        #expect(model.deviceState.calendarEventSeries(for: first.id) == identifiers)
+        model.delete(first.id)
+        model.delete(second.id)
+        #expect(model.allCalendarEventIdentifiers == ["c"])
+        model.undoDelete()
+        model.clearCalendarEventIdentifiers()
+        #expect(model.allCalendarEventIdentifiers.isEmpty)
+    }
+
+    @Test(
+        "A price period starts on its From date while the old series keeps its month-end rule",
+        arguments: [("2026-03-31", -140_400.0), ("2026-03-09", -136_800.0)]
+    )
+    func splitsAnUpcomingSchedule(changeDate: String, newAlarmOffset: TimeInterval) throws {
+        let fixture = TestFixture()
+        var calendar = fixture.calendar
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let first = BillingDay(isoDate: "2026-01-31")!
+        let change = try #require(BillingDay(isoDate: changeDate))
+        var subscription = fixture.subscription(name: "Music")
+        subscription.anchorDate = first
+        subscription.priceChanges = [PriceChange(effectiveFrom: first, price: 10, currency: "EUR")]
+        subscription.price = 15
+        subscription.currency = "USD"
+        subscription.currentPriceSince = change
+        var settings = fixture.document.settings
+        settings.calendarAlertOffsetsDays = [2]
+        settings.notificationTime = DateComponents(hour: 9, minute: 0)
+
+        let plans = CalendarEventPlan.plans(
+            for: subscription, settings: settings,
+            today: BillingDay(isoDate: "2026-03-01")!.startOfDay(in: calendar), calendar: calendar
+        )
+
+        #expect(plans.map(\.start) == [first.startOfDay(in: calendar), change.startOfDay(in: calendar)])
+        #expect(plans.map(\.key) == [DeviceState.originalCalendarEventKey, changeDate])
+        #expect(plans.map(\.occurrenceCount) == [2, nil])
+        #expect(plans.map(\.title) == [
+            "💳 Music · \(MoneyFormatting.amount(10, currency: "EUR"))",
+            "💳 Music · \(MoneyFormatting.amount(15, currency: "USD"))"
+        ])
+        #expect(plans.map(\.alarmOffsets) == [[-140_400], [newAlarmOffset]])
+        #expect(plans.last?.recurrence.daysOfTheMonth == (change.day == 31 ? [28, 29, 30, 31] : nil))
+        let oldPlan = try #require(plans.first)
+        let rule = RecurrenceRule.make(oldPlan.recurrence, occurrenceCount: oldPlan.occurrenceCount)
+        #expect(rule.recurrenceEnd?.occurrenceCount == 2)
+        #expect(rule.daysOfTheMonth == [28, 29, 30, 31])
+        #expect(RecurrenceRule.matches(rule, oldPlan.recurrence, occurrenceCount: 2))
+        #expect(!RecurrenceRule.matches(rule, oldPlan.recurrence, occurrenceCount: nil))
+    }
+
+    @Test("Each previous price period keeps its own event and amount")
+    func keepsEventsForPastPricePeriods() {
+        let fixture = TestFixture()
+        var subscription = fixture.subscription(name: "Music")
+        let first = BillingDay(isoDate: "2026-01-20")!
+        subscription.anchorDate = first
+        subscription.priceChanges = [
+            PriceChange(effectiveFrom: first, price: 8, currency: "EUR"),
+            PriceChange(effectiveFrom: BillingDay(isoDate: "2026-02-01")!, price: 10, currency: "EUR")
+        ]
+        subscription.price = 15
+        subscription.currentPriceSince = BillingDay(isoDate: "2026-02-15")
+
+        let plans = CalendarEventPlan.plans(
+            for: subscription, settings: fixture.document.settings,
+            today: fixture.day(2026, 2, 16), calendar: fixture.calendar
+        )
+
+        #expect(plans.map(\.start) == [fixture.day(2026, 1, 20), fixture.day(2026, 2, 1), fixture.day(2026, 2, 15)])
+        #expect(plans.map(\.occurrenceCount) == [1, 1, nil])
+        #expect(plans.map(\.title) == [8, 10, 15].map {
+            "💳 Music · \(MoneyFormatting.amount(Decimal($0), currency: "EUR"))"
+        })
+        subscription.status = .paused
+        #expect(CalendarEventPlan.plans(
+            for: subscription, settings: fixture.document.settings,
+            today: fixture.day(2026, 2, 16), calendar: fixture.calendar
+        ).isEmpty)
+    }
+
+    @Test("A known price change can start a calendar series when the first payment is unknown")
+    func knownPriceChangeCreatesAnEvent() {
+        let fixture = TestFixture()
+        var subscription = fixture.subscription(name: "Music")
+        subscription.anchorDate = nil
+        subscription.priceChanges = [PriceChange(
+            effectiveFrom: BillingDay(isoDate: "2026-02-01")!, price: 10, currency: "EUR"
+        )]
+        subscription.currentPriceSince = BillingDay(isoDate: "2026-08-26")
+
+        let plans = CalendarEventPlan.plans(
+            for: subscription, settings: fixture.document.settings, today: fixture.now, calendar: fixture.calendar
+        )
+
+        #expect(plans.map(\.start) == [fixture.day(2026, 8, 26)])
+        #expect(plans.first?.occurrenceCount == nil)
     }
 }

@@ -18,7 +18,7 @@ enum RecurrenceRule {
     /// `setPositions` are what carry the month-end clamp, and the short form has no way
     /// to say them. `daysOfTheWeek`, `weeksOfTheYear` and `daysOfTheYear` stay `nil` —
     /// no billing cycle in this app repeats by weekday.
-    static func make(_ plan: RecurrencePlan) -> EKRecurrenceRule {
+    static func make(_ plan: RecurrencePlan, occurrenceCount: Int?) -> EKRecurrenceRule {
         EKRecurrenceRule(
             recurrenceWith: frequency(plan.frequency),
             interval: plan.interval,
@@ -28,7 +28,7 @@ enum RecurrenceRule {
             weeksOfTheYear: nil,
             daysOfTheYear: nil,
             setPositions: numbers(plan.setPositions),
-            end: nil
+            end: occurrenceCount.map { EKRecurrenceEnd(occurrenceCount: $0) }
         )
     }
 
@@ -37,10 +37,10 @@ enum RecurrenceRule {
     /// `false` is drift, and drift is what makes `reconcile` re-apply the plan with
     /// `span: .futureEvents`. An event written by a build that had no month-end clamp
     /// carries a plain "every month" rule and is caught exactly here.
-    static func matches(_ rule: EKRecurrenceRule, _ plan: RecurrencePlan) -> Bool {
+    static func matches(_ rule: EKRecurrenceRule, _ plan: RecurrencePlan, occurrenceCount: Int?) -> Bool {
         guard rule.frequency == frequency(plan.frequency),
               rule.interval == plan.interval,
-              rule.recurrenceEnd == nil,
+              rule.recurrenceEnd?.occurrenceCount == occurrenceCount,
               rule.daysOfTheWeek?.isEmpty != false,
               same(rule.daysOfTheMonth, plan.daysOfTheMonth),
               same(rule.monthsOfTheYear, plan.monthsOfTheYear),
