@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+<defs>
+<linearGradient id="Ceramicg35" gradientUnits="userSpaceOnUse" x1="221.379" y1="221.379" x2="802.621" y2="802.621"><stop offset="0" stop-color="#dad7d1"/><stop offset="1" stop-color="#fcfbf5"/></linearGradient>
+<linearGradient id="Ceramicg36" gradientUnits="userSpaceOnUse" x1="222.086" y1="222.086" x2="801.914" y2="801.914"><stop offset="0" stop-color="#c2beb6"/><stop offset="0.25" stop-color="#ccc9c1"/><stop offset="0.5" stop-color="#e9e8e2"/><stop offset="0.75" stop-color="#fdfcf7"/><stop offset="1" stop-color="#fffef9"/></linearGradient>
+<linearGradient id="Ceramicg37" gradientUnits="userSpaceOnUse" x1="221.379" y1="221.379" x2="802.621" y2="802.621"><stop offset="0" stop-color="#b5b1aa"/><stop offset="0.25" stop-color="#bcb8af"/><stop offset="0.5" stop-color="#e5e2db"/><stop offset="0.75" stop-color="#fdfcf5"/><stop offset="1" stop-color="#fffefa"/></linearGradient>
+<radialGradient id="Ceramicg38" gradientUnits="userSpaceOnUse" cx="512" cy="512" r="411"><stop offset="0" stop-color="#000000" stop-opacity="0.5"/><stop offset="0.944" stop-color="#000000" stop-opacity="0.55"/><stop offset="0.964" stop-color="#000000" stop-opacity="0.23"/><stop offset="0.99" stop-color="#000000" stop-opacity="0.014"/><stop offset="1" stop-color="#000000" stop-opacity="0"/></radialGradient>
+<linearGradient id="Ceramicg39" gradientUnits="userSpaceOnUse" x1="233.4" y1="233.4" x2="790.6" y2="790.6"><stop offset="0" stop-color="#8b8982"/><stop offset="0.5" stop-color="#817e76"/><stop offset="1" stop-color="#383631"/></linearGradient>
+<linearGradient id="Ceramicg40" gradientUnits="userSpaceOnUse" x1="234.814" y1="234.814" x2="789.186" y2="789.186"><stop offset="0" stop-color="#35342f"/><stop offset="0.5" stop-color="#797670"/><stop offset="1" stop-color="#2c2a28"/></linearGradient>
+<linearGradient id="Ceramicg41" gradientUnits="userSpaceOnUse" x1="237.643" y1="237.643" x2="786.357" y2="786.357"><stop offset="0" stop-color="#ffffff"/><stop offset="0.333" stop-color="#e4e4e0"/><stop offset="0.667" stop-color="#777773"/><stop offset="1" stop-color="#b4b2ae"/></linearGradient>
+<linearGradient id="Ceramicg42" gradientUnits="userSpaceOnUse" x1="239.764" y1="239.764" x2="784.236" y2="784.236"><stop offset="0" stop-color="#fcfcfa"/><stop offset="0.5" stop-color="#bbbab8"/><stop offset="1" stop-color="#8d8c89"/></linearGradient>
+</defs>
+<g id="02-Recess">
+<circle id="Seat-edge" cx="512" cy="512" r="416" fill="url(#Ceramicg35)"/>
+<circle cx="512" cy="512" r="414.5" fill="url(#Ceramicg36)"/>
+<circle cx="512" cy="512" r="411" fill="url(#Ceramicg37)"/>
+<circle cx="512" cy="512" r="411" fill="url(#Ceramicg38)"/>
+<circle id="Gasket" cx="512" cy="512" r="395" fill="url(#Ceramicg39)"/>
+<circle cx="512" cy="512" r="391.7" fill="url(#Ceramicg40)"/>
+<circle id="Polished-lip" cx="512" cy="512" r="388" fill="url(#Ceramicg41)"/>
+<circle cx="512" cy="512" r="386" fill="url(#Ceramicg42)"/>
+</g>
+</svg>
