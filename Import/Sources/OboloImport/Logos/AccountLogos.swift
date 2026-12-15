@@ -77,6 +77,7 @@ public final class AccountLogos {
     @ObservationIgnored public private(set) var store: AccountLogoStore?
     /// Domains asked for since launch, found or not.
     @ObservationIgnored private var tried = Set<String>()
+    @ObservationIgnored private var running: [String: Task<Void, Never>] = [:]
 
     public init() {}
 
@@ -106,13 +107,23 @@ public final class AccountLogos {
                         using fetch: @escaping @MainActor (String) async -> MailFinderLogoData?) {
         for domain in domains where !done.contains(domain) {
             tried.insert(domain)
-            Task { [weak self] in
+            running[domain] = Task { [weak self] in
+                guard !Task.isCancelled else { return }
                 let found = await fetch(domain)
-                guard let self, let found, let logo = Self.logo(found) else { return }
+                guard let self, !Task.isCancelled else { return }
+                running[domain] = nil
+                guard let found, let logo = Self.logo(found) else { return }
                 logos[domain] = logo
                 if keep().contains(domain) { try? store?.save(found, for: domain) }
             }
         }
+    }
+
+    /// Only interrupted lookups may be retried on the next opt-in.
+    public func cancel() {
+        for task in running.values { task.cancel() }
+        tried.subtract(running.keys)
+        running.removeAll()
     }
 
     /// Makes the disk hold exactly the logos of `keeping`: writes those in memory that are

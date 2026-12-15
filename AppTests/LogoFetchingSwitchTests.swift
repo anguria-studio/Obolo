@@ -95,6 +95,95 @@ struct LogoFetchingSwitchTests {
         #expect(await setup.fetcher.requests.isEmpty)
     }
 
+    @Test("Switching off stops queued sites and leaves dark catch-up due", arguments: [false, true])
+    func stopBatch(dark: Bool) async throws {
+        let setup = makeSetup(fetchesByDefault: true)
+        defer { setup.cleanUp() }
+        let model = setup.model
+        for index in 1...5 {
+            var row = model.newSubscriptionTemplate()
+            row.name = "Service \(index)"
+            row.website = "service\(index).example.org"
+            row.icon = .initial
+            model.add(row)
+            if dark { try #require(model.applyLogo(Self.png(), to: row.id)) }
+        }
+        let suite = "OboloLogoSwitchTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        await setup.fetcher.hold()
+        let batch = Task {
+            if dark { await model.fetchDarkLogosOnce(defaults: defaults) }
+            else { await model.fetchMissingLogos() }
+        }
+        await setup.fetcher.waitForRequests(4)
+        model.setFetchLogos(false)
+        await setup.fetcher.release()
+        await batch.value
+
+        #expect(await setup.fetcher.requestCount == 4)
+        #expect(!model.isFetchingLogos)
+        #expect(!defaults.bool(forKey: AppModel.darkLogoCatchUpKey))
+        #expect(model.subscription(setup.missingID)?.icon == .initial)
+    }
+
+    @Test("A late response respects a saved letter or a changed website", arguments: [false, true])
+    func editDuringBatch(changeWebsite: Bool) async throws {
+        let setup = makeSetup(fetchesByDefault: false)
+        defer { setup.cleanUp() }
+        let model = setup.model
+        var row = try #require(model.subscription(setup.missingID))
+        await setup.fetcher.hold()
+        let batch = model.setFetchLogos(true)
+        await setup.fetcher.waitForRequests(1)
+        if changeWebsite { row.website = "other.example" } else { row.icon = .letter(.blue) }
+        model.update(row)
+        await setup.fetcher.release()
+        await batch?.value
+
+        #expect(model.subscription(row.id)?.icon == row.icon)
+        #expect(setup.store.image(named: LogoStore.filename(for: row.id)) == nil)
+    }
+
+    @Test("A quick off and on cannot revive the previous batch")
+    func reenableWhileDraining() async {
+        let setup = makeSetup(fetchesByDefault: false)
+        defer { setup.cleanUp() }
+        let model = setup.model
+        await setup.fetcher.hold()
+        let oldBatch = model.setFetchLogos(true)
+        await setup.fetcher.waitForRequests(1)
+        model.setFetchLogos(false)
+        // The new pass leaves the edited row alone. The old pass must do the same.
+        let newBatch = model.setFetchLogos(true, excluding: setup.missingID)
+        await setup.fetcher.release()
+        await oldBatch?.value
+        await newBatch?.value
+        #expect(await setup.fetcher.requestCount == 1)
+        #expect(model.subscription(setup.missingID)?.icon == .initial)
+        #expect(!model.isFetchingLogos)
+    }
+
+    @Test("Enabling from the editor leaves the open draft to the form")
+    func excludesDraft() async {
+        let setup = makeSetup(fetchesByDefault: false)
+        defer { setup.cleanUp() }
+        await setup.model.setFetchLogos(true, excluding: setup.missingID)?.value
+        #expect(await setup.fetcher.requests.isEmpty)
+        #expect(setup.model.subscription(setup.missingID)?.icon == .initial)
+    }
+
+    @Test("The first batch uses the Google preference chosen while fetching was off")
+    func googlePreferenceBeforeEnabling() async {
+        let setup = makeSetup(fetchesByDefault: false)
+        defer { setup.cleanUp() }
+        setup.model.settings.useGoogleFaviconFallback = false
+        #expect(await setup.fetcher.requests.isEmpty)
+        await setup.model.setFetchLogos(true)?.value
+        #expect(await setup.fetcher.googleFallbacks == [false])
+    }
+
     // MARK: - Turning it on
 
     @Test("Turning it on fetches the missing logos once")
@@ -206,15 +295,39 @@ actor CountingLogoFetcher: LogoFetching {
     private(set) var requests: [String] = []
     private(set) var darkRequests: [String] = []
 
+    private(set) var googleFallbacks: [Bool] = []
+    private var holding = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    var requestCount: Int { requests.count + darkRequests.count }
+
     init(logo: Data?) { self.logo = logo }
+
+    func hold() { holding = true }
+
+    func waitForRequests(_ count: Int) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while requestCount < count && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(requestCount == count)
+    }
+
+    func release() {
+        holding = false
+        held.forEach { $0.resume() }
+        held.removeAll()
+    }
 
     func fetchWithDarkVariant(domain: String, allowGoogleFallback: Bool) async -> (logo: Data?, dark: Data?) {
         requests.append(domain)
+        googleFallbacks.append(allowGoogleFallback)
+        if holding { await withCheckedContinuation { held.append($0) } }
         return (logo, nil)
     }
 
     func fetchDarkVersion(domain: String) async -> Data? {
         darkRequests.append(domain)
+        if holding { await withCheckedContinuation { held.append($0) } }
         return nil
     }
 }

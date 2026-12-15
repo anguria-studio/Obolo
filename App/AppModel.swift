@@ -505,11 +505,12 @@ final class AppModel {
         logos.logoDidArrive = { [weak self] id in self?.logoDidArrive(for: id) }
     }
 
-    /// The one thing in this app that opens a network connection, and only when one of
-    /// the explicit actions below calls it. A test gives its model one that answers
-    /// without a network. Nothing calls it directly: every call goes through
-    /// `permittedLogoFetcher`, which is `nil` while Fetch logos is off.
-    @ObservationIgnored var logoFetcher: any LogoFetching = LogoFetcher()
+    /// Tests supply an offline fetcher. Production uses one session per opt-in.
+    @ObservationIgnored var logoFetcher: (any LogoFetching)?
+    @ObservationIgnored private var networkLogoFetcher: LogoFetcher?
+
+    /// An old batch must stay stopped even if fetching is turned back on before it drains.
+    @ObservationIgnored private var logoFetchGeneration = 0
 
     /// "Fetch logos" before anybody has chosen: off in the Mac App Store edition, where
     /// logo requests wait for the person to allow them, and on in the direct download,
@@ -539,27 +540,44 @@ final class AppModel {
     /// The gate every logo request goes through: the fetcher while Fetch logos is on,
     /// `nil` while it is off.
     private var permittedLogoFetcher: (any LogoFetching)? {
-        canFetchLogos ? logoFetcher : nil
+        guard canFetchLogos, !Task.isCancelled else { return nil }
+        if let logoFetcher { return logoFetcher }
+        if let networkLogoFetcher { return networkLogoFetcher }
+        // A page can lead to more requests. An old lookup cannot resume after off → on.
+        let generation = logoFetchGeneration
+        let fetcher = LogoFetcher(canRequest: { [weak self] in
+            await self?.logoFetchGeneration == generation
+        })
+        networkLogoFetcher = fetcher
+        return fetcher
     }
 
-    /// Turns Fetch logos on or off for this Mac. Turning it on fetches the missing logos
-    /// once, as Settings' "Fetch logos" does; turning it off stops asking but keeps the
-    /// logos already here. A pass already running finishes the requests it has started;
-    /// Import's own logo requests stop. Returns the library pass, for a test to wait on;
-    /// `nil` when nothing was turned on.
+    /// Enabling starts one pass, leaving an open draft to its editor. Disabling keeps
+    /// saved logos and stops new requests, including follow-ups to a page already sent.
     @discardableResult
-    func setFetchLogos(_ isOn: Bool) -> Task<Void, Never>? {
+    func setFetchLogos(_ isOn: Bool, excluding editedID: Subscription.ID? = nil) -> Task<Void, Never>? {
         let wasOn = canFetchLogos
         deviceState.fetchLogos = isOn
         scheduleDeviceStateSave()
         guard isOn else {
-            if wasOn { mailImport.logos.cancel() }
+            guard wasOn else { return nil }
+            logoFetchGeneration += 1
+            networkLogoFetcher = nil
+            logoFetchProgress = nil
+            arrivedLogos.removeAll()
+            mailImport.logos.cancel()
+            mailImport.accountLogos.cancel()
+            mailImport.serviceLogos.pause()
             return nil
         }
         guard !wasOn else { return nil }
         // The catalog prefetch, when its own setting allows it, as on opening Import.
         mailImport.startServiceLogos(self)
-        return Task { await fetchMissingLogos() }
+        let generation = logoFetchGeneration
+        return Task {
+            guard generation == logoFetchGeneration else { return }
+            await fetchMissingLogos(excluding: editedID)
+        }
     }
 
     /// `(done, total)` while a "fetch the missing ones" pass is running, `nil` otherwise
@@ -1145,14 +1163,13 @@ final class AppModel {
     /// usable, which is not an error worth alerting about.
     @discardableResult
     func fetchLogo(for id: Subscription.ID) async -> Bool {
-        guard let fetcher = permittedLogoFetcher,
-              let domain = subscription(id)?.effectiveDomain else { return false }
-        let found = await fetcher.fetchWithDarkVariant(
-            domain: domain,
-            allowGoogleFallback: document.settings.useGoogleFaviconFallback
-        )
-        guard let data = found.logo else { return false }
-        return applyLogo(data, dark: found.dark, to: id)
+        guard let row = subscription(id),
+              row.icon == .initial || row.icon.imageFilename != nil,
+              let domain = row.effectiveDomain,
+              let found = await fetchLogoData(domain: domain),
+              let current = subscription(id),
+              current.effectiveDomain == domain, current.icon == row.icon else { return false }
+        return applyLogo(found.logo, dark: found.dark, to: id)
     }
 
     /// A logo fetched but not stored: the form's "Fetch logo" holds one until Save, so
@@ -1166,11 +1183,12 @@ final class AppModel {
     /// the domain had nothing usable.
     func fetchLogoData(domain: String) async -> FetchedLogo? {
         guard let fetcher = permittedLogoFetcher else { return nil }
+        let generation = logoFetchGeneration
         let found = await fetcher.fetchWithDarkVariant(
             domain: domain,
             allowGoogleFallback: document.settings.useGoogleFaviconFallback
         )
-        guard let logo = found.logo else { return nil }
+        guard generation == logoFetchGeneration, !Task.isCancelled, let logo = found.logo else { return nil }
         return FetchedLogo(logo: logo, dark: found.dark)
     }
 
@@ -1182,40 +1200,49 @@ final class AppModel {
     /// like something it is not. Each result is written as it lands rather than at the
     /// end, so the All list fills in while the pass runs.
     @discardableResult
-    func fetchMissingLogos() async -> (fetched: Int, failed: Int) {
-        guard !isFetchingLogos, let fetcher = permittedLogoFetcher else { return (0, 0) }
+    func fetchMissingLogos(excluding editedID: Subscription.ID? = nil) async -> (fetched: Int, failed: Int) {
+        guard !isFetchingLogos, canFetchLogos, !Task.isCancelled else { return (0, 0) }
 
-        let targets: [(id: Subscription.ID, domain: String)] = document.subscriptions.compactMap {
-            guard let domain = logoFetchDomain(for: $0) else { return nil }
-            return ($0.id, domain)
+        let targets = document.subscriptions.compactMap { row -> Subscription.ID? in
+            guard row.id != editedID, logoFetchDomain(for: row) != nil else { return nil }
+            return row.id
         }
         guard !targets.isEmpty else { return (0, 0) }
 
-        let allowGoogleFallback = document.settings.useGoogleFaviconFallback
+        let generation = logoFetchGeneration
         var fetched = 0
         var failed = 0
         logoFetchProgress = (0, targets.count)
+        await runLogoBatch(targets) { [self] id in
+            // A queued row can change both before its turn and while the site answers.
+            guard generation == logoFetchGeneration,
+                  let row = subscription(id), let domain = logoFetchDomain(for: row) else { return }
+            let found = await fetchLogoData(domain: domain)
+            guard generation == logoFetchGeneration, !Task.isCancelled,
+                  let current = subscription(id), logoFetchDomain(for: current) == domain else { return }
+            if let found, applyLogo(found.logo, dark: found.dark, to: id) { fetched += 1 } else { failed += 1 }
+            logoFetchProgress = (fetched + failed, targets.count)
+        }
+        if generation == logoFetchGeneration { logoFetchProgress = nil }
+        return (fetched, failed)
+    }
 
-        await withTaskGroup(of: (Subscription.ID, Data?, Data?).self) { group in
-            var pending = targets.makeIterator()
-            func addNext() {
-                guard let target = pending.next() else { return }
-                group.addTask {
-                    let found = await fetcher.fetchWithDarkVariant(domain: target.domain, allowGoogleFallback: allowGoogleFallback)
-                    return (target.id, found.logo, found.dark)
+    /// Keep up to four sites in flight. Each lookup checks permission when it starts.
+    private func runLogoBatch(
+        _ ids: [Subscription.ID],
+        operation: @escaping @MainActor @Sendable (Subscription.ID) async -> Void
+    ) async {
+        let generation = logoFetchGeneration
+        await withTaskGroup(of: Void.self) { group in
+            for (index, id) in ids.enumerated() {
+                if index >= 4 { await group.next() }
+                guard generation == logoFetchGeneration, canFetchLogos, !Task.isCancelled else {
+                    group.cancelAll()
+                    break
                 }
-            }
-            for _ in 0..<min(4, targets.count) { addNext() }
-
-            for await (id, data, dark) in group {
-                if let data, applyLogo(data, dark: dark, to: id) { fetched += 1 } else { failed += 1 }
-                logoFetchProgress = (fetched + failed, targets.count)
-                addNext()
+                group.addTask { await operation(id) }
             }
         }
-
-        logoFetchProgress = nil
-        return (fetched, failed)
     }
 
     /// Whether this Mac has had its one dark-logo catch-up.
@@ -1230,32 +1257,16 @@ final class AppModel {
     /// While Fetch logos is off it asks nothing and is not marked done, so it runs at the
     /// first launch after the person allows logo fetching.
     func fetchDarkLogosOnce(defaults: UserDefaults = .standard) async {
-        guard !defaults.bool(forKey: Self.darkLogoCatchUpKey),
-              let fetcher = permittedLogoFetcher else { return }
-        let targets: [(filename: String, domain: String)] = document.subscriptions.compactMap {
-            guard case .image(let filename) = $0.icon,
-                  logos.image(named: filename) != nil,
-                  logos.darkImage(for: filename) == nil,
-                  let domain = $0.effectiveDomain
-            else { return nil }
-            return (filename, domain)
+        guard !defaults.bool(forKey: Self.darkLogoCatchUpKey), canFetchLogos else { return }
+        let generation = logoFetchGeneration
+        let ids = document.subscriptions.compactMap { row in
+            row.icon.imageFilename == nil ? nil : row.id
         }
-
-        await withTaskGroup(of: (String, Data?).self) { group in
-            var pending = targets.makeIterator()
-            func addNext() {
-                guard let target = pending.next() else { return }
-                group.addTask { (target.filename, await fetcher.fetchDarkVersion(domain: target.domain)) }
-            }
-            // Four at a time, as `fetchMissingLogos` does and for the same reasons.
-            for _ in 0..<min(4, targets.count) { addNext() }
-            for await (filename, dark) in group {
-                if let dark { try? logos.storeDark(imageData: dark, besideLogo: filename) }
-                addNext()
-            }
+        await runLogoBatch(ids) { [self] id in
+            guard generation == logoFetchGeneration else { return }
+            await fetchDarkVersion(ofArrivedLogo: id)
         }
-
-        guard !Task.isCancelled else { return }
+        guard generation == logoFetchGeneration, !Task.isCancelled else { return }
         defaults.set(true, forKey: Self.darkLogoCatchUpKey)
     }
 
@@ -1302,7 +1313,9 @@ final class AppModel {
               let domain = subscription.effectiveDomain,
               let fetcher = permittedLogoFetcher
         else { return }
-        guard let dark = await fetcher.fetchDarkVersion(domain: domain) else { return }
+        let generation = logoFetchGeneration
+        guard let dark = await fetcher.fetchDarkVersion(domain: domain),
+              generation == logoFetchGeneration, !Task.isCancelled else { return }
         // The row can change while the site answers. The dark version goes only beside
         // a logo of the same site, and never over one that arrived in the meantime.
         guard let current = self.subscription(id),

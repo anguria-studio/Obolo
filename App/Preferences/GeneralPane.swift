@@ -35,11 +35,10 @@ struct GeneralPane: View {
 
     private var logos: some View {
         PrefSection("Logos") {
-            // This Mac's consent for logo requests. Everything below waits on it, the
-            // direct edition's catalog, import and Google rows included.
+            // Let people configure the Direct options before enabling the first batch.
             PrefToggleRow(
                 "Fetch logos from websites",
-                "Obolo downloads each subscription’s icon from its website. Turn off to make no requests.",
+                "Turning this on fetches missing logos. Turn it off to stop new logo requests.",
                 isOn: Binding(get: { model.canFetchLogos }, set: { model.setFetchLogos($0) })
             )
             .accessibilityIdentifier("general.fetchLogos")
@@ -55,25 +54,26 @@ struct GeneralPane: View {
                 "Opening New Subscription or Import downloads icons from the public service list, even if you cancel.",
                 isOn: $settings.prefetchServiceLogos
             )
-            .disabled(!model.canFetchLogos)
             .onChange(of: settings.prefetchServiceLogos) { _, enabled in
                 if enabled { model.mailImport.startServiceLogos(model) }
+                else { model.mailImport.serviceLogos.pause() }
             }
             PrefToggleRow(
                 "Fetch logos for import results",
                 "Contact suggested merchants’ and email providers’ websites before you add a subscription. Google lookup also applies if enabled.",
                 isOn: $settings.fetchImportLogos
             )
-            .disabled(!model.canFetchLogos)
             .onChange(of: settings.fetchImportLogos) { _, enabled in
-                if !enabled { model.mailImport.logos.cancel() }
+                if !enabled {
+                    model.mailImport.logos.cancel()
+                    model.mailImport.accountLogos.cancel()
+                }
             }
             PrefToggleRow(
                 "Look up missing logos with Google",
                 "If a website’s icon is missing or too small, Obolo sends its domain to Google to look for a better copy.",
                 isOn: $settings.useGoogleFaviconFallback
             )
-            .disabled(!model.canFetchLogos)
             #endif
         } footer: {
             if let logoMessage { PrefFootnote(logoMessage) }
@@ -102,6 +102,7 @@ struct GeneralPane: View {
         logoMessage = nil
         Task {
             let result = await model.fetchMissingLogos()
+            guard model.canFetchLogos, !model.isFetchingLogos else { return }
             let fetched = result.fetched == 1 ? "1 logo" : "\(result.fetched) logos"
             let failed = result.failed == 1 ? "1 subscription" : "\(result.failed) subscriptions"
             logoMessage = result.failed == 0

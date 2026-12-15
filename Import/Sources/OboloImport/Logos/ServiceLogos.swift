@@ -129,7 +129,7 @@ public final class ServiceLogos {
     @ObservationIgnored public private(set) var store: ServiceLogoStore?
     @ObservationIgnored private var index: [String: ServiceLogoStore.Entry] = [:]
     @ObservationIgnored private var queue: [String] = []
-    @ObservationIgnored private var running = Set<String>()
+    @ObservationIgnored private var running: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var fetch: (@MainActor (String) async -> MailFinderLogoData?)?
     @ObservationIgnored private var paused: @MainActor () -> Bool = { false }
     @ObservationIgnored private var now: @MainActor () -> Date = { Date() }
@@ -203,7 +203,14 @@ public final class ServiceLogos {
         pump()
     }
 
-    /// A scan or file read ended: the prefetch carries on where it stopped.
+    /// Revoking permission leaves interrupted sites due, without recording a failed lookup.
+    public func pause() {
+        for task in running.values { task.cancel() }
+        queue.insert(contentsOf: running.keys, at: 0)
+        running.removeAll()
+    }
+
+    /// The prefetch carries on where it stopped once requests are allowed again.
     public func resume() { pump() }
 
     /// Websites waiting or in flight.
@@ -213,9 +220,10 @@ public final class ServiceLogos {
         guard let fetch else { return }
         while running.count < Self.concurrency, !queue.isEmpty, !paused() {
             let domain = queue.removeFirst()
-            running.insert(domain)
-            Task(priority: .utility) { [weak self] in
+            running[domain] = Task(priority: .utility) { [weak self] in
+                guard !Task.isCancelled else { return }
                 let found = await fetch(domain)
+                guard !Task.isCancelled else { return }
                 self?.landed(domain, found)
             }
         }
@@ -223,7 +231,7 @@ public final class ServiceLogos {
 
     /// One fetch came back: written at once, so a quit loses nothing already fetched.
     private func landed(_ domain: String, _ found: MailFinderLogoData?) {
-        running.remove(domain)
+        running[domain] = nil
         let logo = found.flatMap(Self.logo)
         if let found, let logo {
             logos[domain] = logo

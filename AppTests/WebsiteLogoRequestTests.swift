@@ -2,7 +2,7 @@ import Foundation
 import os
 import Testing
 
-@Suite("Website logo requests")
+@Suite("Website logo requests", .serialized)
 struct WebsiteLogoRequestTests {
     @Test("Direct defaults to public catalog logos only and Store ignores Direct preferences")
     @MainActor func importLogoPermissions() throws {
@@ -26,6 +26,21 @@ struct WebsiteLogoRequestTests {
         #expect(!reopened.prefetchServiceLogos)
         #expect(!reopened.fetchImportLogos)
         #endif
+    }
+
+    @Test("Revoking permission after the page stops icon requests and fallbacks")
+    func stopAfterPage() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [LogoSiteFixture.self]
+        let permission = OSAllocatedUnfairLock(initialState: true)
+        let fetcher = LogoFetcher(configuration: configuration, canRequest: {
+            permission.withLock { allowed in
+                defer { allowed = false }
+                return allowed
+            }
+        })
+        _ = await fetcher.fetchWithDarkVariant(domain: "service.example", allowGoogleFallback: true)
+        #expect(LogoSiteFixture.takeRequests().compactMap { $0.url?.absoluteString } == ["https://service.example/"])
     }
 
     @Test("A logo lookup follows the site's icon link and respects the distribution's fallback")

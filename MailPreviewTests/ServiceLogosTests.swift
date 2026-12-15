@@ -175,6 +175,42 @@ import Testing
         try await Self.waitUntil { gate.asked.count == 3 }
     }
 
+    @Test func interruptedCatalogLookupsAreRetriedWithoutCachingFailure() async throws {
+        let store = Self.store()
+        let logos = ServiceLogos()
+        await logos.load(store)
+        let gate = Gate()
+        let sites = Array(Self.domains.prefix(2))
+        logos.start(domains: sites, paused: { false }) { await gate.fetch($0) }
+        try await Self.waitUntil { gate.inFlight == 2 }
+        gate.answer(sites[0], Self.data)
+        try await Self.waitUntil { logos.held.contains(sites[0]) }
+        logos.pause()
+        gate.answer(sites[1], nil)
+        logos.resume()
+        try await Self.waitUntil { gate.asked.count == 3 }
+        #expect(gate.asked.last == sites[1])
+        #expect(store.index()[sites[1]] == nil)
+        gate.answer(sites[1], Self.data)
+        try await Self.waitUntil { logos.remaining == 0 }
+        #expect(store.index()[sites[1]]?.found == true)
+    }
+
+    @Test func interruptedAccountLookupsAreEligibleAgain() async throws {
+        let logos = AccountLogos()
+        let gate = Gate()
+        let site = Self.domains[0]
+        logos.request([site], keep: { [] }) { await gate.fetch($0) }
+        try await Self.waitUntil { gate.inFlight == 1 }
+        logos.cancel()
+        gate.answer(site, nil)
+        #expect(!logos.done.contains(site))
+        logos.request([site], keep: { [] }) { await gate.fetch($0) }
+        try await Self.waitUntil { gate.asked.count == 2 }
+        gate.answer(site, Self.data)
+        try await Self.waitUntil { logos.held.contains(site) }
+    }
+
     @Test func oncePerLaunchAndTheNextLaunchCarriesOnFromTheIndex() async throws {
         let directory = Self.temporaryDirectory()
         let first = ServiceLogos()

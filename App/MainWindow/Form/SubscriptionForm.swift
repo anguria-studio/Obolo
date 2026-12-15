@@ -422,9 +422,15 @@ struct SubscriptionForm: View {
     /// The popover's "Fetch logo": fetches now and shows the result on the icon button,
     /// but stores nothing until Save.
     private func fetchLogo(from domain: String) {
+        let requestedIcon = draft.icon
         logoFetchState = .fetching
         Task {
-            if let found = await model.fetchLogoData(domain: domain) {
+            let found = await model.fetchLogoData(domain: domain)
+            guard draftDomain == domain, draft.icon == requestedIcon, model.canFetchLogos else {
+                logoFetchState = .idle
+                return
+            }
+            if let found {
                 fetchedLogo = found
                 fetchedLogoDomain = domain
                 if draft.icon.imageFilename == nil { draft.icon = .initial }
@@ -552,7 +558,8 @@ struct SubscriptionForm: View {
             Text("Logo fetching is off · ").foregroundStyle(DS.Palette.inkMuted)
             // A text button in `accent`, as Undo is.
             Button {
-                model.setFetchLogos(true)
+                // The draft owns this lookup until Save, even if its website was edited.
+                model.setFetchLogos(true, excluding: original?.id)
                 if let domain = draftDomain { fetchLogo(from: domain) }
             } label: {
                 Text("Turn on").foregroundStyle(DS.Palette.accent)
