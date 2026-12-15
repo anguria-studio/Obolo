@@ -366,7 +366,7 @@ extension PhoneLibrary: MailImportHost {
 
     /// Draft for editing an existing subscription, optionally applying Import override values.
     func editDraft(_ subscription: Subscription, prefill: SubscriptionFormPrefill?) -> SubscriptionDraft {
-        SubscriptionDraft(subscription, isNew: false, prefill: prefill, calendar: calendar)
+        SubscriptionDraft(subscription, isNew: false, prefill: prefill, calendar: calendar, now: now())
     }
 
     /// Consumes files opened/shared into Obolo from Files, Mail, or Safari.

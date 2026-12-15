@@ -302,6 +302,7 @@ import Testing
             categoryID: customCategory,
             price: Decimal(string: "5.00")!,
             currency: "EUR",
+            currentPriceSince: BillingDay(isoDate: "2026-01-04"),
             cycle: .yearly,
             reminderLeadDays: 3,
             website: "custom.loomwise.example",

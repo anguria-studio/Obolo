@@ -239,6 +239,74 @@ struct SubscriptionDraftTests {
         #expect(draft.nextPriceChangeDay(calendar: calendar) == Fixed.billingDay(2026, 11, 2))
     }
 
+    @Test("A single imported rate is descriptive until a real change is added")
+    func singleImportedRate() throws {
+        let start = Fixed.billingDay(2026, 3, 12)
+        let prefill = SubscriptionFormPrefill(priceTimeline: [
+            PriceChange(effectiveFrom: start, price: 12, currency: "EUR")
+        ])
+        let draft = SubscriptionDraft(Fixed.subscription("Music"), isNew: true, prefill: prefill, calendar: calendar)
+        let saved = try #require(draft.subscription())
+        #expect(saved.currentPriceSince == start)
+        #expect(saved.anchorDate == nil)
+        #expect(saved.billingPeriodStarts.isEmpty)
+        let ledger = Fixed.ledger([saved])
+        let summary = try #require(ledger.summary(id: saved.id))
+        #expect(summary.nextPayment == nil)
+        #expect(summary.paidSoFar == nil)
+        #expect(ledger.payments(for: saved.id).isEmpty)
+        var reopened = SubscriptionDraft(saved, isNew: false, calendar: calendar)
+        #expect(reopened.scheduleAnchors(calendar: calendar).isEmpty)
+        let change = Fixed.billingDay(2026, 7, 16)
+        reopened.priceChanges.append(.init(date: change, priceText: "16", currency: "EUR"))
+        let edited = try #require(reopened.subscription())
+        #expect(edited.priceChanges.map(\.effectiveFrom) == [start])
+        #expect(edited.billingPeriodStarts == [change])
+    }
+
+    @Test("Import Override replaces the active amount without moving billing or losing planned prices")
+    func overridePrice() throws {
+        var plan = chatGPT()
+        plan.priceChanges = []
+        plan.currentPriceSince = Fixed.billingDay(2026, 5, 13)
+        let override = SubscriptionFormPrefill(price: 15, currency: "EUR")
+        let now = day(2026, 7, 4)
+        let draft = SubscriptionDraft(plan, isNew: false, prefill: override, calendar: calendar, now: now)
+        let saved = try #require(draft.subscription())
+        #expect(saved.price == 15 && saved.currency == "EUR")
+        #expect(saved.priceChanges.isEmpty)
+        #expect(saved.currentPriceSince == plan.currentPriceSince)
+        #expect(saved.billingPeriodStarts == (plan.anchorDate.map { [$0] } ?? []))
+
+        var timeline = chatGPT()
+        timeline.priceChanges.append(PriceChange(effectiveFrom: Fixed.billingDay(2026, 6, 5), price: 7, currency: "USD"))
+        let updated = try #require(SubscriptionDraft(timeline, isNew: false, prefill: override, calendar: calendar, now: now).subscription())
+        #expect(updated.priceChanges.first == timeline.priceChanges.first)
+        #expect(updated.price(on: now, calendar: calendar).price == 15)
+        #expect(updated.price(on: now, calendar: calendar).currency == "EUR")
+        #expect(updated.price == timeline.price && updated.currency == timeline.currency)
+    }
+
+    @Test("A cleared future first payment cannot replace the starting price on save")
+    func clearedFuturePicker() throws {
+        let today = Fixed.billingDay(2026, 12, 15)
+        var draft = SubscriptionDraft(Fixed.subscription("Plan"), isNew: true, calendar: calendar)
+        draft.priceText = "10"
+        draft.hasAnchor = true
+        draft.anchorDate = Fixed.billingDay(2027, 1, 10)
+        draft.hasAnchor = false
+        let change = Fixed.billingDay(2027, 2, 1)
+        draft.priceChanges = [.init(date: change, priceText: "15", currency: "EUR")]
+        let saved = try #require(draft.subscription())
+        #expect(saved.priceChanges.map(\.effectiveFrom) == [change])
+        let filtered = saved.droppingFutureHistory(after: today)
+        #expect(filtered.dropped == 0)
+        #expect(filtered.subscription.anchorDate == nil)
+        #expect(filtered.subscription.price(on: today.startOfDay(in: calendar), calendar: calendar).price == 10)
+        #expect(filtered.subscription.billingPeriodStarts == [change])
+        #expect(SubscriptionDraft(filtered.subscription, isNew: false, calendar: calendar).startingPrice == 10)
+    }
+
     @Test("A standalone price date is editable and survives later price changes", arguments: [true, false])
     func standalonePriceDateSurvivesEditing(hasAnchor: Bool) throws {
         var original = chatGPT()
@@ -246,15 +314,22 @@ struct SubscriptionDraftTests {
         if !hasAnchor { original.anchorDate = nil }
         let date = try #require(original.currentPriceSince)
         var draft = SubscriptionDraft(original, isNew: false, calendar: calendar)
-        #expect(draft.priceChanges.map(\.date) == [date])
-        #expect(draft.nextPriceChangeDay(calendar: calendar) == Fixed.billingDay(2026, 9, 25))
+        #expect(draft.priceChanges.isEmpty)
+        #expect(draft.showsStandalonePriceDate)
+        #expect(draft.standalonePriceSince == date)
         #expect(draft.subscription() == original)
+        var manual = draft
+        manual.priceText = "20"
+        let edited = try #require(manual.subscription())
+        #expect(edited.price == 20 && edited.priceChanges.isEmpty)
+        #expect(edited.currentPriceSince == date)
 
         let revisedDate = Fixed.billingDay(2026, 8, 31)
-        draft.priceChanges[0].date = revisedDate
+        draft.standalonePriceSince = revisedDate
         let revised = try #require(draft.subscription())
         #expect(revised.priceChanges.isEmpty)
         #expect(revised.currentPriceSince == revisedDate)
+        #expect(revised.billingPeriodStarts == (original.anchorDate.map { [$0] } ?? []))
 
         draft.priceChanges.append(.init(date: Fixed.billingDay(2026, 10, 2), priceText: "150", currency: "USD"))
         let saved = try #require(draft.subscription())
@@ -267,6 +342,7 @@ struct SubscriptionDraftTests {
         #expect(reopened.subscription()?.currentPriceSince == revisedDate)
 
         draft.priceChanges.removeAll()
+        draft.standalonePriceSince = nil
         #expect(draft.subscription()?.currentPriceSince == nil)
     }
 

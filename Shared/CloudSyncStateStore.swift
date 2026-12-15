@@ -676,21 +676,14 @@ struct CloudSyncStateStore: Sendable {
         } catch {
             throw StoreError.unreadable(reason: error.localizedDescription)
         }
-        // The billing prototype used version 3 for optional overrides. Only accept
-        // a recognizable prototype, leaving unrelated newer files untouched.
-        if version == 3, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            for key in ["baseDocument", "pendingRemoteDocument"] {
-                guard let document = json[key] as? [String: Any],
-                      let schema = document["schemaVersion"] as? Int, schema <= 2,
-                      let rows = document["subscriptions"] as? [[String: Any]],
-                      rows.contains(where: { row in
-                          let history = row["priceChanges"] as? [[String: Any]]
-                          return row["currentPriceBillingDate"] != nil || history?.contains { $0["newBillingDate"] != nil } == true
-                      }),
-                      var state = try? decoder.decode(CloudSyncStateFile.self, from: data) else { continue }
-                state.version = CloudSyncStateFile.currentVersion
-                return state
-            }
+        // The prototype marked the entire cache v3, even with no overrides.
+        // Its base and staged documents used schemas 1 and 2. Leave other
+        // newer files in place for the build that owns them.
+        if version == 3, var state = try? decoder.decode(CloudSyncStateFile.self, from: data),
+           (1...2).contains(state.baseDocument.schemaVersion),
+           state.pendingRemoteDocument.map({ (1...2).contains($0.schemaVersion) }) ?? true {
+            state.version = CloudSyncStateFile.currentVersion
+            return state
         }
         guard version <= CloudSyncStateFile.currentVersion else {
             throw StoreError.unsupportedVersion(

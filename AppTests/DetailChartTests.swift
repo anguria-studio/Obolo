@@ -110,6 +110,21 @@ struct DetailChartTests {
         Self.expectAgreement(edited, payment: Self.day(2026, 10, 29), paidBefore: 1, nextAfter: next)
     }
 
+    @Test("The largest individual payment fills the year strip even with two charges in one year")
+    func yearStripScale() {
+        let today = Self.day(2026, 11, 1)
+        var plan = Self.plan(cycle: .yearly, anchor: Self.day(2026, 1, 3))
+        plan.priceChanges = [PriceChange(effectiveFrom: plan.anchorDate!, price: 5, currency: "EUR")]
+        plan.currentPriceSince = BillingDay(isoDate: "2026-10-29")
+        let ledger = Ledger(document: StoreDocument(
+            subscriptions: [plan], categories: OboloCore.Category.seeded,
+            rates: RateTable(base: "EUR"), settings: OboloCore.Settings(baseCurrency: "EUR")
+        ), today: today, calendar: Self.calendar)
+        let history = DetailHistory(subscription: plan, payments: ledger.payments(for: plan.id), today: today, calendar: Self.calendar)
+        let paid = IsoScene.yearStrip(history).prisms.filter { $0.style == .paid }
+        #expect(paid.map(\.h) == [31, 46])
+    }
+
     @Test("A first payment today")
     func firstPaymentToday() {
         let plan = Self.plan(cycle: .monthly, anchor: Self.day(2026, 11, 26))

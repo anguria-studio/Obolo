@@ -3010,6 +3010,8 @@ struct CalendarEventSchedulingTests {
         let fixture = TestFixture()
         var plan = fixture.subscription(name: "Introductory price")
         plan.anchorDate = BillingDay(isoDate: "2026-03-04")
+        let start = try #require(plan.anchorDate)
+        plan.priceChanges = [PriceChange(effectiveFrom: start, price: 8, currency: "EUR")]
         plan.currentPriceSince = BillingDay(isoDate: "2026-04-04")
         // Floating all-day events use the Mac's time zone, even on an unsaved event.
         var calendar = fixture.calendar
@@ -3036,6 +3038,8 @@ struct CalendarEventSchedulingTests {
         var plan = fixture.subscription(name: "Four weeks")
         plan.cycle = .everyFourWeeks
         plan.anchorDate = BillingDay(isoDate: "2026-01-01")
+        let start = try #require(plan.anchorDate)
+        plan.priceChanges = [PriceChange(effectiveFrom: start, price: 8, currency: "EUR")]
         plan.currentPriceSince = BillingDay(isoDate: "2026-02-20")
         let events = CalendarEventPlan.plans(
             for: plan, settings: fixture.document.settings, today: fixture.now, calendar: fixture.calendar
@@ -3137,6 +3141,22 @@ struct CalendarEventSchedulingTests {
             for: subscription, settings: fixture.document.settings,
             today: fixture.day(2026, 2, 16), calendar: fixture.calendar
         ).isEmpty)
+    }
+
+    @Test("An imported price date neither creates a calendar event nor moves an existing one")
+    func standalonePriceDate() {
+        let fixture = TestFixture()
+        var plan = fixture.subscription(name: "Video")
+        plan.anchorDate = nil
+        plan.currentPriceSince = BillingDay(isoDate: "2026-05-04")
+        func plans(for subscription: Subscription) -> [CalendarEventPlan] {
+            CalendarEventPlan.plans(
+                for: subscription, settings: fixture.document.settings, today: fixture.now, calendar: fixture.calendar
+            )
+        }
+        #expect(plans(for: plan).isEmpty)
+        plan.anchorDate = BillingDay(isoDate: "2025-03-20")
+        #expect(plans(for: plan).map(\.start) == [fixture.day(2025, 3, 20)])
     }
 
     @Test("A known price change can start a calendar series when the first payment is unknown")

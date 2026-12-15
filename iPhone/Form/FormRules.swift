@@ -187,7 +187,7 @@ struct FormCycle: Equatable {
 
 /// A date of the form, whose wheels open under its row. One is open at a time.
 enum FormDay: Hashable {
-    case firstPayment, trialEnds
+    case firstPayment, priceSince, trialEnds
     case change(UUID)
 }
 
@@ -197,6 +197,7 @@ extension SubscriptionDraft {
         get {
             switch day {
             case .firstPayment: hasAnchor ? anchorDate : nil
+            case .priceSince: standalonePriceSince
             case .trialEnds: hasEndDate ? endDate : nil
             case .change(let id): priceChanges.first { $0.id == id }?.date
             }
@@ -206,6 +207,8 @@ extension SubscriptionDraft {
             case .firstPayment:
                 hasAnchor = newValue != nil
                 if let newValue { anchorDate = newValue }
+            case .priceSince:
+                standalonePriceSince = newValue
             case .trialEnds:
                 hasEndDate = newValue != nil
                 if let newValue { endDate = newValue }
@@ -221,7 +224,7 @@ extension FormDay {
     /// Whether the draft may go without it.
     var isOptional: Bool {
         switch self {
-        case .firstPayment, .trialEnds: true
+        case .firstPayment, .priceSince, .trialEnds: true
         case .change: false
         }
     }

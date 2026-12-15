@@ -117,6 +117,7 @@ struct EditorPresentationTests {
         subscription.status = .cancelled
         subscription.anchorDate = nil
         if knownPriceChange {
+            subscription.priceChanges = [PriceChange(effectiveFrom: BillingDay(isoDate: "2026-01-20")!, price: 5, currency: "EUR")]
             subscription.currentPriceSince = BillingDay(isoDate: "2026-07-20")
         }
         subscription.billingStoppedOn = BillingDay(isoDate: "2026-08-22")!
