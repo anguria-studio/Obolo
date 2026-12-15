@@ -605,13 +605,28 @@ final class CalendarMenuIcons {
         )
         if let cached = tiles[subscription.id], cached.appearance == appearance { return cached.image }
 
-        let renderer = ImageRenderer(content:
-            SubscriptionIcon(subscription: subscription, size: 16, isCancelled: subscription.status == .cancelled)
-                .environment(\.colorScheme, colorScheme)
-        )
-        renderer.scale = 2
-        guard let image = renderer.nsImage else { return nil }
+        let icon = SubscriptionIcon(subscription: subscription, size: 16, isCancelled: appearance.cancelled)
+            .environment(\.colorScheme, colorScheme)
+        guard let bitmap = Self.bitmap(of: icon, scale: 2) else { return nil }
+        let image = NSImage(cgImage: bitmap, size: NSSize(width: 16, height: 16))
         tiles[subscription.id] = (appearance, image)
+        return image
+    }
+
+    /// Draw directly into a bitmap. ImageRenderer's image getters can ask
+    /// RenderBox for a Metal texture even on a Mac without a usable GPU.
+    static func bitmap(of content: some View, scale: CGFloat = 1) -> CGImage? {
+        var image: CGImage?
+        ImageRenderer(content: content).render(rasterizationScale: scale) { size, draw in
+            guard let context = CGContext(
+                data: nil, width: Int(ceil(size.width * scale)), height: Int(ceil(size.height * scale)),
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return }
+            context.scaleBy(x: scale, y: scale)
+            draw(context)
+            image = context.makeImage()
+        }
         return image
     }
 }
