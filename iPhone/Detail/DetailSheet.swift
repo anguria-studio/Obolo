@@ -37,16 +37,18 @@ struct DetailSheet: View {
             SubscriptionFormSheet(model: model, original: route.original, draft: route.draft, copying: route.copying)
         }
         .menuPanel($menu.trackingDismissal($isDismissingChild), onDismiss: childDismissed)
-        .phonePanel($cancelling.trackingDismissal($isDismissingChild), anchor: \.anchor, edge: .trailing, onDismiss: childDismissed) { route, close in
-            CancelPanel(name: route.name, end: route.end, today: model.ledger.today, calendar: model.calendar, onKeep: { close() }) { end in
-                close { write { try await model.cancel(id, endsOn: end) } }
+        // The same short sheet as a card swiped open in All.
+        .sheet(item: $cancelling.trackingDismissal($isDismissingChild), onDismiss: childDismissed) { route in
+            CancelSheet(name: route.name, end: route.end, calendar: model.calendar, onKeep: closeCancelling) { end in
+                closeCancelling()
+                write { try await model.cancel(id, endsOn: end) }
             }
         }
-        .alert("Delete \(deleting?.name ?? "subscription")?", isPresented: isPresented($deleting), presenting: deleting) { subscription in
+        .alert(Text(verbatim: DeleteQuestion.title(deleting?.name)), isPresented: isPresented($deleting), presenting: deleting) { subscription in
+            Button("Keep", role: .cancel) {}
             Button("Delete", role: .destructive) { write { try await model.delete(subscription.id) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { subscription in
-            Text(verbatim: deleteMessage(subscription))
+        } message: { _ in
+            Text(DeleteQuestion.message)
         }
         .alert("Couldn’t save", isPresented: isPresented($problem)) {
             Button("OK", role: .cancel) {}
@@ -67,6 +69,10 @@ struct DetailSheet: View {
         } else {
             onClose()
         }
+    }
+
+    private func closeCancelling() {
+        $cancelling.trackingDismissal($isDismissingChild).wrappedValue = nil
     }
 
     private func childDismissed() {
@@ -157,7 +163,7 @@ struct DetailSheet: View {
                 subscription.status.isBilling
                     ? .init(title: "Mark as cancelled…") {
                         PhonePanels.withoutAnimation {
-                            cancelling = CancelRoute(anchor: moreFrame, name: subscription.name, end: model.defaultEnd(for: id))
+                            cancelling = CancelRoute(name: subscription.name, end: model.defaultEnd(for: id))
                         }
                     }
                     : .init(title: "Reactivate") {
@@ -166,18 +172,6 @@ struct DetailSheet: View {
                 .init(title: "Delete…", isDestructive: true) { deleting = subscription },
             ])
         }
-    }
-
-    /// What goes with it, the way to keep it, and that it is for good.
-    private func deleteMessage(_ subscription: Subscription) -> String {
-        var text = "This can’t be undone. "
-        if let paid = model.ledger.summary(id: subscription.id)?.paidSoFar, paid.count > 0 {
-            let total = paid.totalsByCurrency.sorted { $0.key < $1.key }
-                .map { PhoneMoney.amount($0.value, currency: $0.key, locale: locale) }
-                .joined(separator: " + ")
-            text += "It also removes \(paid.count) \(paid.count == 1 ? "payment" : "payments") of history (\(total)). "
-        }
-        return text + "To keep its history, mark it as cancelled instead."
     }
 
     private func write(_ change: @escaping () async throws -> Void) {
@@ -308,7 +302,6 @@ struct DetailSheet: View {
 
     private struct CancelRoute: Identifiable {
         let id = UUID()
-        let anchor: CGRect
         let name: String
         let end: BillingDay
     }

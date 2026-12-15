@@ -200,4 +200,49 @@ struct HomePickTests {
         #expect(SharedMonth(figures.month, calendar: west) == picked)
         #expect(MonthsYear(ledger: library, year: 2025).columnIndex(for: picked) == nil)
     }
+
+    @Test("The dropdown and card's month changes only when the user changes it")
+    func homeMonths() {
+        let december = SharedMonth(year: 2026, index: 11)
+        let march = SharedMonth(year: 2026, index: 2)
+        let august = SharedMonth(year: 2025, index: 7)
+        let years = 2025...2027
+        var months = HomeMonths()
+        #expect(months.month(current: december) == december)
+
+        // Chosen in the dropdown, on Category: clearing a pick there never touches it.
+        months.choose(march, current: december, onMonths: false)
+        #expect(months.month(current: december) == march)
+        #expect(months.year(pick: .none, current: december) == 2026)
+
+        // On Months a column tapped or scrubbed is the user's change too.
+        months.light(august, current: december)
+        #expect(months.month(current: december) == august)
+        #expect(months.year(pick: .month(august), current: december) == 2025)
+        // Tapping outside unlights it: the month and the year stay.
+        #expect(months.month(current: december) == august)
+        #expect(months.year(pick: .none, current: december) == 2025)
+
+        // The year buttons change the year at rest; the month stays.
+        #expect(months.stepYear(1, from: 2025, years: years) == 2026)
+        #expect(months.stepYear(1, from: 2026, years: years) == 2027)
+        #expect(months.month(current: december) == august)
+        #expect(months.year(pick: .none, current: december) == 2027)
+
+        // Leaving Home keeps the month; Months shows its year again.
+        months.leaveHome()
+        #expect(months.month(current: december) == august)
+        #expect(months.year(pick: .none, current: december) == 2025)
+
+        // "This month" in the dropdown returns to today, and then follows it.
+        months.choose(december, current: december, onMonths: true)
+        #expect(months.picked == nil)
+        let january = SharedMonth(year: 2027, index: 0)
+        #expect(months.month(current: january) == january)
+        #expect(months.displayedPick(.month(december), current: january) == .month(january))
+        #expect(months.year(pick: .month(december), current: january) == 2027)
+        #expect(months.year(pick: .none, current: january) == 2027)
+        #expect(months.stepYear(-1, from: 2027, years: 2025...2028) == 2026)
+        #expect(months.year(pick: .none, current: january) == 2026)
+    }
 }

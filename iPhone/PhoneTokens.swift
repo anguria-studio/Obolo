@@ -36,6 +36,9 @@ enum PhoneTokens {
     static let positive = PhoneToken(0x4ADE80, 0x1F9D55)
     static let warning = PhoneToken(0xF5C542, 0xB58500)
     static let danger = PhoneToken(0xFF6B5E, 0xDC3B2F)
+    /// Words on `danger`: near black on the dark theme's coral, white on the light theme's red,
+    /// as `accentInk` is on `accent`.
+    static let dangerInk = PhoneToken(0x1F0907, 0xFFFFFF)
     /// A yearly charge's mark, as on the Mac.
     static let cycleYearly = PhoneToken(0xF5C542, 0xF5C542)
     /// A letter icon's white, and the letter on it: they don't follow the theme.

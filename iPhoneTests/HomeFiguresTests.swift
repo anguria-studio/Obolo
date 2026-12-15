@@ -179,6 +179,82 @@ struct HomeFiguresTests {
         #expect(MonthsYear.years(ledger: Self.ledger) == 2025...2027)
     }
 
+    @Test("Months' year buttons reach from the first year with payments to next year's forecast")
+    func yearSteps() {
+        let years = MonthsYear.years(ledger: Self.ledger)
+        #expect(MonthsShownYear.canStep(-1, from: 2026, years: years))
+        #expect(!MonthsShownYear.canStep(-1, from: 2025, years: years))
+        // In December, the next year is still there to see; only from it is next off.
+        #expect(MonthsShownYear.canStep(1, from: 2026, years: years))
+        #expect(MonthsShownYear.canStep(-1, from: 2027, years: years))
+        #expect(!MonthsShownYear.canStep(1, from: 2027, years: years))
+        // Next year is drawn from the projected payments, every month still to come.
+        let next = MonthsYear(ledger: Self.ledger, year: 2027)
+        #expect(next.columns.allSatisfy { $0.phase == .future })
+        #expect(next.columns.contains { $0.charged > 0 })
+    }
+
+    @Test("Months' axis is the same for every year the buttons reach")
+    func sharedAxis() throws {
+        let last = MonthsYear(ledger: Self.ledger, year: 2025), this = MonthsYear(ledger: Self.ledger, year: 2026)
+        // 2025 has only August's 99; 2026's tallest month adds the monthly plans to it.
+        #expect(last.maximum == 99)
+        #expect(this.maximum == Decimal(string: "240.75"))
+        // On their own the two years would have different axes…
+        let own = [last, this].map { MonthsGeometry.scale(maximum: NSDecimalNumber(decimal: max($0.maximum, $0.average)).doubleValue) }
+        #expect(own[0].top != own[1].top)
+        // …but the axis is scaled to the tallest of them all, so it stays put.
+        let axis = try MonthsYear.Axis(ledger: Self.ledger).maximum
+        #expect(axis == this.maximum)
+        let scale = MonthsGeometry.scale(maximum: NSDecimalNumber(decimal: axis).doubleValue)
+        #expect(scale.guides == [50, 100, 150])
+        // The average line too: the same y in every year, as each year's average is the Mac's.
+        let y = MonthsYear.years(ledger: Self.ledger).map {
+            MonthsGeometry.y(NSDecimalNumber(decimal: MonthsYear(ledger: Self.ledger, year: $0).average).doubleValue, top: scale.top)
+        }
+        #expect(Set(y).count == 1)
+    }
+
+    @Test("The shared scale includes a past peak and survives paging to the forecast")
+    func pastPeak() async throws {
+        var old = Self.subscription("Old plan", "750", anchor: Self.day(2016, 1, 1), category: "Software")
+        old.status = .cancelled
+        old.billingStoppedOn = BillingDay(Self.day(2016, 2, 1), calendar: Self.calendar)
+        var document = Self.ledger.document
+        document.upsert(old)
+        let ledger = Ledger(document: document, today: Self.today, calendar: Self.calendar)
+        let (axis, year) = try await MonthsYear.load(ledger: ledger, year: 2026, cachedAxis: nil)
+        #expect(axis.maximum == 750)
+        #expect(year.average == ledger.plottedMonths.average)
+        let (reused, forecast) = try await MonthsYear.load(ledger: ledger, year: 2027, cachedAxis: axis)
+        #expect(reused.maximum == axis.maximum)
+        #expect(forecast.average == year.average)
+        #expect(forecast.year == 2027)
+    }
+
+    @Test("A year button shows that year at rest, and clearing a pick keeps it")
+    func shownYear() {
+        let years = 2025...2027
+        let august = SharedMonth(year: 2025, index: 7)
+        var shown = MonthsShownYear()
+        // At first Months follows the shared month.
+        #expect(shown.year(pick: .none, shared: 2026) == 2026)
+        // A lit month shows its own year, and holds it once the pick is cleared.
+        shown.lit(august)
+        #expect(shown.year(pick: .month(august), shared: 2026) == 2025)
+        #expect(shown.year(pick: .none, shared: 2026) == 2025)
+        // Buttons step from the shown year, at rest: no month comes with them.
+        #expect(shown.step(1, from: 2025, years: years) == 2026)
+        #expect(shown.step(1, from: 2026, years: years) == 2027)
+        #expect(shown.year(pick: .none, shared: 2026) == 2027)
+        #expect(shown.step(1, from: 2027, years: years) == nil)
+        #expect(shown.year(pick: .none, shared: 2026) == 2027)
+        #expect(shown.step(-1, from: 2025, years: years) == nil)
+        // Leaving Home, or a month chosen on another chart, follows the shared month again.
+        shown.follow()
+        #expect(shown.year(pick: .none, shared: 2026) == 2026)
+    }
+
     @Test("Months uses the Mac’s plotted average and peak marks, whichever year is shown")
     func peaks() {
         // A yearly charge leaves peaks outside the Mac’s window as well.

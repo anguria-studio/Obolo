@@ -150,6 +150,18 @@ final class PhoneLibrary {
         return result
     }
 
+    /// Saving an active draft removes the old stop date. Ask before counting any
+    /// renewals since then, or the whole past schedule if the stop date is unknown.
+    func paymentsToRestore(_ draft: SubscriptionDraft, replacing original: Subscription) -> Int {
+        guard !original.status.isBilling, draft.status.isBilling, let plan = draft.subscription() else { return 0 }
+        let anchors = plan.scheduleAnchors(calendar: calendar)
+        func count(before date: Date) -> Int {
+            RenewalSchedule.paymentsMade(anchors: anchors, cycle: plan.cycle, today: date, calendar: calendar)
+        }
+        let previouslyBilled = original.billingStoppedOn.map { count(before: $0.startOfDay(in: calendar)) } ?? 0
+        return max(0, count(before: now()) - previouslyBilled)
+    }
+
     /// Where access ends by default: the next payment, which will not be charged, or
     /// today when there is none.
     func defaultEnd(for id: Subscription.ID) -> BillingDay {

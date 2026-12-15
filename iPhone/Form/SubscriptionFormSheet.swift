@@ -39,6 +39,7 @@ struct SubscriptionFormSheet: View {
     @State private var hasKeyboard = false
     @State private var frames: [FormPanel.Anchor: CGRect] = [:]
     @State private var confirmsDiscard = false
+    @State private var restoringPayments = 0
     @State private var isSaving = false
     @State private var isSaved = false
     @State private var isFetchingRate = false
@@ -143,6 +144,15 @@ struct SubscriptionFormSheet: View {
         .formPanels($panel, draft: $draft, cycle: $cycle, logo: logo, storedIcon: initialDraft.icon, model: model, onDismiss: panelDismissed) {
             if !originalWasDeleted { wantsCustomCountFocus = true }
         }
+        .alert("Include past payments?", isPresented: Binding {
+            restoringPayments > 0
+        } set: { if !$0 { restoringPayments = 0 } }) {
+            Button("Include payments", action: save)
+            Button("Keep editing", role: .cancel) {}
+        } message: {
+            let payments = restoringPayments == 1 ? "1 past payment" : "\(restoringPayments) past payments"
+            Text("This schedule adds \(payments) to your history. If billing paused, keep this subscription cancelled and add a new one for the restart.")
+        }
         .alert("Discard changes?", isPresented: $confirmsDiscard) {
             Button("Discard", role: .destructive) { dismiss() }
             Button("Keep editing", role: .cancel) {}
@@ -206,7 +216,7 @@ struct SubscriptionFormSheet: View {
                 PhoneCircleButton(symbol: "xmark", label: "Close", action: askToClose)
                     .accessibilityIdentifier("form-close")
                 Spacer()
-                Button(original == nil ? "Add" : "Save", action: save)
+                Button(original == nil ? "Add" : "Save", action: requestSave)
                     .buttonStyle(FormSaveStyle())
                     .disabled(prepared == nil)
                     .accessibilityIdentifier("form-save")
@@ -225,6 +235,19 @@ struct SubscriptionFormSheet: View {
     private func closeIfDeleted() {
         guard originalWasDeleted, !isSaving, !isSaved, !isPanelActive, problem == nil else { return }
         askToClose()
+    }
+
+    private func requestSave() {
+        guard !isSaving, let prepared else { return }
+        if let original {
+            let count = model.paymentsToRestore(prepared, replacing: original)
+            if count > 0 {
+                focus = nil
+                restoringPayments = count
+                return
+            }
+        }
+        save()
     }
 
     private func save() {

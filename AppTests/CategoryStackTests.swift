@@ -168,4 +168,35 @@ struct CategoryStackHitTests {
         // The far left of the frame is outside both.
         #expect(IsoStack.slabID(at: CGPoint(x: 2, y: 2), in: entries) == nil)
     }
+
+    @Test("Light theme: only uncovered roofs show, at rest and with a slab lifted")
+    func roofs() {
+        func shown(count: Int, lifted: Int?) -> [Int] {
+            (0..<count).filter { IsoStack.showsRoof($0, count: count, lifted: lifted) }
+        }
+        // At rest: the top slab's alone.
+        #expect(shown(count: 6, lifted: nil) == [5])
+        // Hovered slab i lifts, opening a gap above i - 1 and above itself.
+        #expect(shown(count: 6, lifted: 2) == [1, 2, 5])
+        #expect(shown(count: 6, lifted: 0) == [0, 5])
+        #expect(shown(count: 6, lifted: 5) == [4, 5])
+        #expect(shown(count: 1, lifted: nil) == [0])
+        #expect(shown(count: 6, lifted: 7) == [5])
+        #expect(shown(count: 0, lifted: nil).isEmpty)
+        // While the stack builds, a roof stays until the slab above has landed on it.
+        func building(_ landed: Int) -> [Int] {
+            (0..<4).filter { IsoStack.showsRoof($0, count: 4, lifted: nil, landed: landed) }
+        }
+        #expect(building(0) == [0, 1, 2, 3])
+        #expect(building(1) == [0, 1, 2, 3])
+        #expect(building(2) == [1, 2, 3])
+        #expect(building(3) == [2, 3])
+        #expect(building(4) == [3])
+        #expect(building(.max) == [3])
+        // A slab counts as landed 90% through its eased drop: about 0.54 s, 180 ms apart.
+        #expect(abs(IsoStack.landing(0) - 0.536) < 0.001)
+        #expect(abs(IsoStack.landing(2) - IsoStack.landing(1) - 0.18) < 0.000_1)
+        // The bottom slab alone has no backing, so the floor grid shows through it.
+        #expect(!IsoStack.isBacked(0) && (1..<6).allSatisfy(IsoStack.isBacked))
+    }
 }

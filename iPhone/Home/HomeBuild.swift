@@ -24,6 +24,15 @@ enum HomeBuild {
 
     static func slabDelay(_ index: Int) -> Double { slabStep * Double(index) }
 
+    /// A slab counts as landed on the roof below once its drop is this far through
+    /// (eased: about 0.54 s in, 4 pt above its place). The roof then fades out.
+    static let slabLanded = 0.9
+
+    /// Whether slab `index` has landed in `build`. Reduce Motion builds nothing: all landed.
+    static func hasLanded(_ index: Int, build: BuildClock) -> Bool {
+        build.progress(delay: slabDelay(index), duration: slabDuration) >= slabLanded
+    }
+
     static func columnDelay(monthsAway: Int) -> Double { columnDelay + columnStep * Double(abs(monthsAway)) }
 
     static func categoryTotal(slabs: Int) -> Double { slabDelay(max(0, slabs - 1)) + slabDuration }

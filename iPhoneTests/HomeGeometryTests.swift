@@ -24,6 +24,9 @@ struct HomeGeometryTests {
     @Test("One tick sits in the middle; none means no rail")
     func railEdges() {
         #expect(RailGeometry(clusters: [0]).rest == [(RailGeometry.top + RailGeometry.bottom) / 2])
+        // The rail is centred on the ring, 188 pt tall.
+        #expect((RailGeometry.top + RailGeometry.bottom) / 2 == RingGeometry.centre.y)
+        #expect(RailGeometry.top == 92 && RailGeometry.bottom == 280)
         #expect(RailGeometry(clusters: []).nearest(to: 200) == nil)
         #expect(RailGeometry(clusters: []).continuousIndex(at: 200) == nil)
     }
@@ -31,7 +34,7 @@ struct HomeGeometryTests {
     @Test("The nearest tick locks, and the end ticks hold past either end")
     func railLock() {
         let rail = RailGeometry(clusters: Self.boardClusters)
-        #expect(rail.nearest(to: 100) == 0)
+        #expect(rail.nearest(to: 40) == 0)
         #expect(rail.nearest(to: 400) == 13)
         #expect(rail.nearest(to: rail.rest[6] + 1) == 6)
         #expect(rail.isOvershooting(RailGeometry.top - 1))
@@ -116,11 +119,11 @@ struct HomeGeometryTests {
         }
     }
 
-    @Test("Each chart's strip: past the ring on Subs, along the cube's height on Category")
+    @Test("Each chart's strip: past the ring and centred on it on Subs, along the cube's height on Category")
     func railStrips() {
         let cube = RulerGeometry.strip, ring = RailGeometry.ringStrip
         #expect(cube == CGRect(x: 350, y: 54, width: 52, height: 244))
-        #expect(ring == CGRect(x: 350, y: 120, width: 52, height: 236))
+        #expect(ring == CGRect(x: 350, y: 68, width: 52, height: 236))
         #expect(ring.width >= 44)
         // The longest tick starts inside it.
         #expect(RailGeometry.x - RailGeometry.length(tick: 0, around: 0) >= ring.minX)
@@ -166,7 +169,7 @@ struct HomeGeometryTests {
         #expect(big.top == 2_400)
     }
 
-    @Test("The Months chart owns its columns down through the footer, and nothing else")
+    @Test("The Months chart owns its columns down through their letters, and nothing else")
     func columnHit() {
         // August reaches up to y 70 in the board; December has no record.
         var tops: [CGFloat?] = Array(repeating: 200, count: 12)
@@ -176,16 +179,18 @@ struct HomeGeometryTests {
         func hit(_ x: CGFloat, _ y: CGFloat) -> Int? { MonthsGeometry.columnHit(x: x, y: y, tops: tops) }
         #expect(hit(august, 63) == 7)
         #expect(hit(august, 61) == nil)
-        // Its letter and the footer belong to it too.
-        #expect(hit(august, 326) == 7)
-        #expect(hit(august, 350) == 7)
+        // Its letter belongs to it too; the year row under the letters does not.
+        #expect(hit(august, MonthsGeometry.letterY) == 7)
+        #expect(hit(august, MonthsGeometry.yearRow.minY - 1) == 7)
+        #expect(hit(august, MonthsGeometry.yearRow.minY + 1) == nil)
+        #expect(hit(august, 350) == nil)
         // The empty space above a column, beside a taller one or not, does not.
         #expect(hit(april, 180) == nil)
         #expect(hit(april, 195) == 3)
         // Nor the left gutter, nor the right edge.
         #expect(hit(MonthsGeometry.left - 1, 320) == nil)
         #expect(hit(MonthsGeometry.right + 1, 320) == nil)
-        // No column: only the letter and footer.
+        // No column: only the letter.
         #expect(hit(MonthsGeometry.columnCentre(11), 300) == nil)
         #expect(hit(MonthsGeometry.columnCentre(11), 330) == 11)
         // A tiny column is still 44 pt tall to the finger.
@@ -212,6 +217,24 @@ struct HomeGeometryTests {
         // Above the strips the swipe between charts has it.
         #expect(!RailGeometry.ringStrip.contains(CGPoint(x: 384, y: 60)))
         #expect(!RulerGeometry.strip.contains(CGPoint(x: 384, y: 40)))
+        // Months' taller space fits the same area smaller, centred all the same.
+        let months = ChartSpace.scale(in: frame.size, height: ChartSpace.monthsHeight)
+        #expect(abs(months - 330.0 / 380) < 0.000_1)
+        let monthsMiddle = ChartSpace.point(at: CGPoint(x: frame.midX, y: frame.midY), in: frame, height: ChartSpace.monthsHeight)
+        #expect(monthsMiddle == CGPoint(x: 201, y: 190))
+        let row = ChartSpace.point(
+            at: CGPoint(x: frame.midX, y: frame.midY + (MonthsGeometry.yearRowY - 190) * months), in: frame, height: ChartSpace.monthsHeight
+        )
+        #expect(MonthsGeometry.yearRow.contains(row))
+    }
+
+    @Test("Months' year row: under the letters, a 44 pt band inside the chart, at the content edges")
+    func yearRow() {
+        let row = MonthsGeometry.yearRow
+        #expect(row.height == 44 && row.minX == 16 && row.maxX == ChartSpace.width - 16)
+        #expect(row.maxY <= ChartSpace.monthsHeight)
+        #expect(row.minY > MonthsGeometry.letterY + 6)
+        #expect(MonthsGeometry.yearRowY - MonthsGeometry.yearPillHeight / 2 > MonthsGeometry.letterY + 6)
     }
 
     @Test("A slab slides then splits, and retraces it closing with no step or overshoot")
@@ -259,6 +282,57 @@ struct HomeGeometryTests {
         #expect(middle.outer.count == 3 && middle.inner.count == 6)
         let alone = CubeGeometry.pieceEdges(u0: 0, u1: 124, z0: 0, z1: 30, isFirst: true, isLast: true)
         #expect(alone.inner.isEmpty && alone.outer.count == 9)
+    }
+
+    @Test("Light cube: only uncovered roofs show, at rest and with a slab slid out")
+    func roofs() {
+        func shown(count: Int, lifted: Int?) -> [Int] {
+            (0..<count).filter { CubeGeometry.showsRoof($0, count: count, lifted: lifted) }
+        }
+        // At rest: the top slab's alone.
+        #expect(shown(count: 6, lifted: nil) == [5])
+        // A slab out: its own, the one below it, and the top.
+        #expect(shown(count: 6, lifted: 2) == [1, 2, 5])
+        #expect(shown(count: 6, lifted: 0) == [0, 5])
+        #expect(shown(count: 6, lifted: 5) == [4, 5])
+        #expect(shown(count: 6, lifted: 4) == [3, 4, 5])
+        // One slab, and nonsense lifts.
+        #expect(shown(count: 1, lifted: nil) == [0])
+        #expect(shown(count: 1, lifted: 0) == [0])
+        #expect(shown(count: 6, lifted: 9) == [5])
+        #expect(shown(count: 0, lifted: nil).isEmpty)
+        #expect(!CubeGeometry.showsRoof(-1, count: 6, lifted: 0))
+        // While the stack builds, a roof stays until the slab above has landed on it.
+        #expect(CubeGeometry.showsRoof(2, count: 6, lifted: nil, aboveLanded: false))
+        #expect(!CubeGeometry.showsRoof(2, count: 6, lifted: nil, aboveLanded: true))
+        #expect(CubeGeometry.showsRoof(5, count: 6, lifted: nil, aboveLanded: true))
+        #expect(!CubeGeometry.showsRoof(6, count: 6, lifted: nil, aboveLanded: false))
+        // The bottom slab alone has no backing.
+        #expect(!CubeGeometry.isBacked(0) && (1..<6).allSatisfy(CubeGeometry.isBacked))
+    }
+
+    @Test("Light cube: lighter faces and edges; the dark ones unchanged")
+    func lightShading() {
+        #expect(CubeGeometry.wholeOpacity(isLight: true) == (0.34, 0.24, 0.16))
+        #expect(CubeGeometry.wholeOpacity(isLight: false) == (0.38, 0.2, 0.3))
+        #expect(CubeGeometry.edgeOpacity(isLight: true) == 0.8 && CubeGeometry.edgeOpacity(isLight: false) == 1)
+        #expect(CubeGeometry.backingOpacity == 0.78)
+        // A light piece closes to the light slab.
+        let closed = CubeGeometry.pieceOpacity(CubeGeometry.litOpacity, parts: 0, whole: CubeGeometry.lightWholeOpacity)
+        #expect(abs(closed.top - 0.16) < 0.000_1 && abs(closed.right - 0.34) < 0.000_1)
+    }
+
+    @Test("A piece's roof edges split off its other edges, and add back up to them")
+    func roofEdges() {
+        func key(_ edge: (CGPoint, CGPoint)) -> String { "\(edge.0.x),\(edge.0.y),\(edge.1.x),\(edge.1.y)" }
+        for (u0, u1, isFirst, isLast) in [(CGFloat(20), CGFloat(60), false, false), (0, 124, true, true), (0, 40, true, false)] {
+            let all = CubeGeometry.pieceEdges(u0: u0, u1: u1, z0: 0, z1: 30, isFirst: isFirst, isLast: isLast)
+            let rest = CubeGeometry.pieceEdges(u0: u0, u1: u1, z0: 0, z1: 30, isFirst: isFirst, isLast: isLast, roof: false)
+            let roof = CubeGeometry.roofEdges(u0: u0, u1: u1, z1: 30, isFirst: isFirst)
+            #expect(Set((rest.outer + roof.outer).map(key)) == Set(all.outer.map(key)))
+            #expect(Set((rest.inner + roof.inner).map(key)) == Set(all.inner.map(key)))
+            #expect(roof.outer.count + roof.inner.count == 2)
+        }
     }
 
     @Test("With no finger down, the fisheye stays open around a tapped tick")

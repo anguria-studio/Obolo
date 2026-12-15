@@ -89,8 +89,10 @@ struct AllContents: Equatable {
 
     var isEmpty: Bool { groups.allSatisfy(\.rows.isEmpty) }
 
-    init(ledger: Ledger, filter: PhoneAllFilter, sorting: AllSorting, query: String = "") {
-        let all = ledger.summaries
+    /// `hiding`: rows on their way out (a delete, or a cancel that moves one to the other list),
+    /// left out before the write that removes them is done.
+    init(ledger: Ledger, filter: PhoneAllFilter, sorting: AllSorting, query: String = "", hiding: Set<Subscription.ID> = []) {
+        let all = hiding.isEmpty ? ledger.summaries : ledger.summaries.filter { !hiding.contains($0.id) }
         activeCount = all.count { PhoneAllFilter.active.matches($0) }
         inactiveCount = all.count - activeCount
         let isSearching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

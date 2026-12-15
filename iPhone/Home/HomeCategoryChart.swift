@@ -14,6 +14,7 @@ struct HomeCategoryChart: View {
     @GestureState private var touching = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
 
     private var picked: (slab: Int, piece: Int?)? { context.pick.category(in: figures.breakdown) }
 
@@ -22,7 +23,10 @@ struct HomeCategoryChart: View {
             HomeEmptyChart(text: "Add a subscription to see where the money goes.", figures: figures, onSettings: onSettings)
         } else {
             BuildStage(chart: .category, total: HomeBuild.categoryTotal(slabs: slabs.count), isOnScreen: context.isOnScreen, settles: context.settles) { build in
-                CubeChart(slabs: slabs, hot: picked?.slab, piece: picked?.piece, reduceMotion: reduceMotion, build: build)
+                CubeChart(
+                    slabs: slabs, hot: picked?.slab, piece: picked?.piece, reduceMotion: reduceMotion,
+                    isLight: colorScheme == .light, build: build
+                )
                     .equatable()
                     .overlay {
                         ChartTap(onTap: cubeTapped)

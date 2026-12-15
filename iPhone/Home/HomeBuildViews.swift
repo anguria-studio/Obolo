@@ -104,10 +104,10 @@ struct TickStrip: View {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(isLit ? PhoneDS.Palette.accent : PhoneDS.Palette.lineStrong.opacity(0.7))
                     .frame(maxWidth: .infinity)
-                    .frame(height: tick.isRunStart ? 30 : 22)
+                    .frame(height: 22)
             }
         }
-        .frame(height: 30)
+        .frame(height: 22)
         .onAppear { if isOnScreen { start() } }
         .onChange(of: isOnScreen) { if isOnScreen { start() } }
         .onDisappear(perform: finish)

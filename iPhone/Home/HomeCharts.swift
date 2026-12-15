@@ -148,17 +148,23 @@ struct SlabModel: Equatable {
 /// The isometric category stack on its floor grid. The picked slab slides out 24 pt and
 /// splits into its subscriptions (six pieces at most); the others fade to 28%. Tapping a
 /// slab picks its category; tapping a piece of the split slab lights that piece.
+///
+/// In the light theme only, a covered roof is not drawn (`CubeGeometry.showsRoof`; while
+/// the stack builds, a roof fades out once the slab above has landed on it), every
+/// slab but the bottom one has a white backing under its colour, and the faces and edges
+/// are lighter. The dark theme draws every face of every slab, unbacked.
 struct CubeChart: View, Equatable {
     let slabs: [SlabModel]
     /// The picked slab (from the bottom) and its lit piece; `nil` is the whole category.
     let hot: Int?
     let piece: Int?
     let reduceMotion: Bool
+    var isLight = false
     /// The launch build: slabs drop in, the bottom one first.
     var build = BuildClock.done
     nonisolated static func == (lhs: CubeChart, rhs: CubeChart) -> Bool {
         lhs.slabs == rhs.slabs && lhs.hot == rhs.hot && lhs.piece == rhs.piece
-            && lhs.reduceMotion == rhs.reduceMotion && lhs.build == rhs.build
+            && lhs.reduceMotion == rhs.reduceMotion && lhs.isLight == rhs.isLight && lhs.build == rhs.build
     }
 
     var body: some View {
@@ -178,13 +184,39 @@ struct CubeChart: View, Equatable {
     private func slab(_ index: Int) -> some View {
         let isHot = hot == index
         let landed = build.progress(delay: HomeBuild.slabDelay(index), duration: HomeBuild.slabDuration)
-        return SlabView(model: slabs[index], piece: isHot ? piece : nil, isOpen: isHot, reduceMotion: reduceMotion)
+        // A slab slides out only with motion; without it, nothing is uncovered.
+        let look = SlabLook(
+            isLight: isLight,
+            // While the stack builds, a roof stays until the slab above lands on it.
+            showsRoof: !isLight || CubeGeometry.showsRoof(
+                index, count: slabs.count, lifted: reduceMotion ? nil : hot,
+                aboveLanded: HomeBuild.hasLanded(index + 1, build: build)
+            ),
+            isBacked: isLight && CubeGeometry.isBacked(index)
+        )
+        return SlabView(model: slabs[index], piece: isHot ? piece : nil, isOpen: isHot, reduceMotion: reduceMotion, look: look)
             .offset(y: -HomeBuild.slabDrop * (1 - landed))
             .opacity(landed)
             .opacity(hot == nil || isHot ? 1 : 0.28)
             .animation(.easeOut(duration: 0.22), value: hot)
     }
 
+}
+
+/// How a slab is shaded in the current theme.
+private struct SlabLook: Equatable {
+    let isLight: Bool
+    /// Whether the roof is drawn: always in the dark theme.
+    let showsRoof: Bool
+    /// Whether the faces have the light theme's white backing.
+    let isBacked: Bool
+
+    var whole: CubeGeometry.Opacities { CubeGeometry.wholeOpacity(isLight: isLight) }
+    var edge: Double { CubeGeometry.edgeOpacity(isLight: isLight) }
+    var backing: Double { isBacked ? CubeGeometry.backingOpacity : 0 }
+    var roof: Double { showsRoof ? 1 : 0 }
+    /// The roof fades in as a slide uncovers it, and out as the slab goes home.
+    static let roofFade = Animation.easeOut(duration: 0.3)
 }
 
 /// One slab, closed or open into its subscriptions.
@@ -200,12 +232,13 @@ private struct SlabView: View {
     let piece: Int?
     let isOpen: Bool
     let reduceMotion: Bool
+    let look: SlabLook
     /// How it was lit when it was last open, which it keeps while it closes: changing
     /// that first would dim the slab and then brighten it again.
     @State private var held: Int?
 
     var body: some View {
-        SlabDrawing(openness: isOpen ? 1 : 0, model: model, piece: isOpen ? piece : held, moves: !reduceMotion)
+        SlabDrawing(openness: isOpen ? 1 : 0, model: model, piece: isOpen ? piece : held, moves: !reduceMotion, look: look)
             // No bounce: the slab never passes its place in the stack.
             .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: isOpen ? 0.5 : 0.45, bounce: 0), value: isOpen)
             .onChange(of: Pick(isOpen: isOpen, piece: piece), initial: true) { _, new in
@@ -224,6 +257,7 @@ private struct SlabDrawing: View, Animatable {
     let model: SlabModel
     let piece: Int?
     let moves: Bool
+    let look: SlabLook
 
     nonisolated var animatableData: Double {
         get { openness }
@@ -236,10 +270,16 @@ private struct SlabDrawing: View, Animatable {
         if count == 0 || pose.parts == 0 {
             // At rest: one slab. The pieces below have faded into exactly this.
             let whole = CubeGeometry.faces(u0: 0, u1: CubeGeometry.side, z0: model.z0, z1: model.z1)
-            ZStack {
-                face(whole.right, opacity: CubeGeometry.wholeOpacity.right)
-                face(whole.left, opacity: CubeGeometry.wholeOpacity.left)
-                face(whole.top, opacity: CubeGeometry.wholeOpacity.top)
+            Group {
+                if look.isLight {
+                    lightWhole(whole)
+                } else {
+                    ZStack {
+                        face(whole.right, opacity: CubeGeometry.wholeOpacity.right)
+                        face(whole.left, opacity: CubeGeometry.wholeOpacity.left)
+                        face(whole.top, opacity: CubeGeometry.wholeOpacity.top)
+                    }
+                }
             }
             .offset(CubeGeometry.alongU(moves ? CubeGeometry.pull * pose.out : 0))
         } else {
@@ -249,7 +289,8 @@ private struct SlabDrawing: View, Animatable {
                         own: .init(CubeGeometry.pieceOpacity(index: k, lit: piece)),
                         model: model,
                         index: k,
-                        parts: pose.parts
+                        parts: pose.parts,
+                        look: look
                     )
                     .animation(.easeOut(duration: 0.14), value: piece)
                     .offset(CubeGeometry.alongU(
@@ -265,6 +306,36 @@ private struct SlabDrawing: View, Animatable {
             .fill(model.color.opacity(opacity))
             .overlay(ChartPolygon(points: points).stroke(model.color, style: StrokeStyle(lineWidth: 1, lineJoin: .round)))
     }
+
+    /// The light theme's closed slab: backed washes, then every edge as one layer, so an
+    /// edge two faces share is no darker than the rest. The roof, fill and edges, is
+    /// drawn only while nothing covers it.
+    private func lightWhole(_ faces: (right: [CGPoint], left: [CGPoint], top: [CGPoint])) -> some View {
+        let line = StrokeStyle(lineWidth: 1, lineJoin: .round)
+        return ZStack {
+            wash(faces.right, opacity: look.whole.right)
+            wash(faces.left, opacity: look.whole.left)
+            wash(faces.top, opacity: look.whole.top)
+                .opacity(look.roof)
+                .animation(SlabLook.roofFade, value: look.showsRoof)
+            ZStack {
+                ChartPolygon(points: faces.right).stroke(model.color, style: line)
+                ChartPolygon(points: faces.left).stroke(model.color, style: line)
+                ChartPolygon(points: faces.top).stroke(model.color, style: line)
+                    .opacity(look.roof)
+                    .animation(SlabLook.roofFade, value: look.showsRoof)
+            }
+            .compositingGroup()
+            .opacity(look.edge)
+        }
+    }
+
+    private func wash(_ points: [CGPoint], opacity: Double) -> some View {
+        ZStack {
+            ChartPolygon(points: points).fill(PhoneDS.Palette.bg200.opacity(look.backing))
+            ChartPolygon(points: points).fill(model.color.opacity(opacity))
+        }
+    }
 }
 
 /// One piece of an open slab. At `parts` 0 its faces have the whole slab's opacity and
@@ -275,6 +346,7 @@ private struct PieceDrawing: View, Animatable {
     let model: SlabModel
     let index: Int
     let parts: Double
+    let look: SlabLook
 
     struct Faces {
         var right: Double
@@ -293,14 +365,58 @@ private struct PieceDrawing: View, Animatable {
         let shape = model.pieces[index]
         let faces = CubeGeometry.faces(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1)
         let isFirst = index == 0, isLast = index == model.pieces.count - 1
-        let opacity = CubeGeometry.pieceOpacity((own.right, own.left, own.top), parts: parts)
-        let edges = CubeGeometry.pieceEdges(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1, isFirst: isFirst, isLast: isLast)
-        ZStack {
-            ChartPolygon(points: faces.right).fill(model.color.opacity(isLast ? opacity.right : opacity.right * parts))
+        let opacity = CubeGeometry.pieceOpacity((own.right, own.left, own.top), parts: parts, whole: look.whole)
+        if look.isLight {
+            lightBody(faces: faces, opacity: opacity, isFirst: isFirst, isLast: isLast)
+        } else {
+            let edges = CubeGeometry.pieceEdges(u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1, isFirst: isFirst, isLast: isLast)
+            ZStack {
+                ChartPolygon(points: faces.right).fill(model.color.opacity(isLast ? opacity.right : opacity.right * parts))
+                ChartPolygon(points: faces.left).fill(model.color.opacity(opacity.left))
+                ChartPolygon(points: faces.top).fill(model.color.opacity(opacity.top))
+                ChartLines(lines: edges.inner).stroke(model.color.opacity(parts), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+                ChartLines(lines: edges.outer).stroke(model.color, style: StrokeStyle(lineWidth: 1, lineCap: .round))
+            }
+        }
+    }
+
+    /// The light theme's piece: backed faces, softer edges, and a roof that is drawn
+    /// only while nothing covers it.
+    private func lightBody(
+        faces: (right: [CGPoint], left: [CGPoint], top: [CGPoint]),
+        opacity: CubeGeometry.Opacities, isFirst: Bool, isLast: Bool
+    ) -> some View {
+        let shape = model.pieces[index]
+        let edges = CubeGeometry.pieceEdges(
+            u0: shape.u0, u1: shape.u1, z0: model.z0, z1: model.z1, isFirst: isFirst, isLast: isLast, roof: false
+        )
+        let roofEdges = CubeGeometry.roofEdges(u0: shape.u0, u1: shape.u1, z1: model.z1, isFirst: isFirst)
+        // The walls between pieces come and go with the parting, backing and all.
+        let wall = isLast ? 1 : parts
+        let line = StrokeStyle(lineWidth: 1, lineCap: .round)
+        return ZStack {
+            ChartPolygon(points: faces.right).fill(PhoneDS.Palette.bg200.opacity(look.backing * wall))
+            ChartPolygon(points: faces.right).fill(model.color.opacity(opacity.right * wall))
+            ChartPolygon(points: faces.left).fill(PhoneDS.Palette.bg200.opacity(look.backing))
             ChartPolygon(points: faces.left).fill(model.color.opacity(opacity.left))
-            ChartPolygon(points: faces.top).fill(model.color.opacity(opacity.top))
-            ChartLines(lines: edges.inner).stroke(model.color.opacity(parts), style: StrokeStyle(lineWidth: 1, lineCap: .round))
-            ChartLines(lines: edges.outer).stroke(model.color, style: StrokeStyle(lineWidth: 1, lineCap: .round))
+            ZStack {
+                ChartPolygon(points: faces.top).fill(PhoneDS.Palette.bg200.opacity(look.backing))
+                ChartPolygon(points: faces.top).fill(model.color.opacity(opacity.top))
+            }
+            .opacity(look.roof)
+            .animation(SlabLook.roofFade, value: look.showsRoof)
+            ZStack {
+                ChartLines(lines: edges.inner).stroke(model.color.opacity(parts), style: line)
+                ChartLines(lines: edges.outer).stroke(model.color, style: line)
+                ZStack {
+                    ChartLines(lines: roofEdges.inner).stroke(model.color.opacity(parts), style: line)
+                    ChartLines(lines: roofEdges.outer).stroke(model.color, style: line)
+                }
+                .opacity(look.roof)
+                .animation(SlabLook.roofFade, value: look.showsRoof)
+            }
+            .compositingGroup()
+            .opacity(look.edge)
         }
     }
 }
@@ -635,7 +751,8 @@ struct MonthsChart: View, Equatable {
     let columns: [ColumnModel]
     let year: Int
     let average: Double
-    let averageText: String
+    /// What the axis is scaled to: the same for every year (`MonthsYear.Axis.maximum`).
+    let axisMaximum: Double
     /// The active column's total, as written above it.
     let activeText: String
     let selected: Int?
@@ -648,8 +765,8 @@ struct MonthsChart: View, Equatable {
 
     /// Each column's top in chart space, `nil` where nothing is drawn: what a tap is
     /// tested against.
-    static func tops(_ columns: [ColumnModel], average: Double) -> [CGFloat?] {
-        let scale = MonthsGeometry.scale(maximum: max(columns.filter { !$0.isBeforeRecord }.map(\.charged).max() ?? 0, average))
+    static func tops(_ columns: [ColumnModel], axisMaximum: Double) -> [CGFloat?] {
+        let scale = MonthsGeometry.scale(maximum: axisMaximum)
         return columns.map { $0.isBeforeRecord ? nil : MonthsGeometry.y($0.charged, top: scale.top) }
     }
 
@@ -666,7 +783,8 @@ struct MonthsChart: View, Equatable {
     }
 
     var body: some View {
-        let scale = MonthsGeometry.scale(maximum: max(columns.filter { !$0.isBeforeRecord }.map(\.charged).max() ?? 0, average))
+        // The axis stays put from year to year: only the columns change.
+        let scale = MonthsGeometry.scale(maximum: axisMaximum)
         let active = selected
         ZStack(alignment: .topLeading) {
             // Guides with their labels in the left gutter, then the average.
@@ -690,6 +808,7 @@ struct MonthsChart: View, Equatable {
             ForEach(columns.indices, id: \.self) { index in
                 column(index, scale: scale, active: active)
             }
+            averageLabel(scale: scale)
 
             if let active, columns.indices.contains(active), !columns[active].isBeforeRecord {
                 let top = MonthsGeometry.y(columns[active].charged, top: scale.top)
@@ -701,12 +820,10 @@ struct MonthsChart: View, Equatable {
                     .transition(.opacity)
             }
             thumb
-
-            footer
         }
         // Its labels sit in the chart's fixed geometry: they grow only a little.
         .dynamicTypeSize(...PhoneTextScale.chartCap)
-        .frame(width: ChartSpace.width, height: ChartSpace.height)
+        .frame(width: ChartSpace.width, height: ChartSpace.monthsHeight)
         .animation(.easeOut(duration: 0.14), value: active)
     }
 
@@ -757,7 +874,24 @@ struct MonthsChart: View, Equatable {
                 .foregroundStyle(isActive ? PhoneDS.Palette.ink : model.phase == .current ? PhoneDS.Palette.accent : PhoneDS.Palette.inkMuted)
                 .opacity(dimmed ? 0.45 : 1)
                 .fixedSize()
-                .position(x: x + width / 2, y: 326)
+                .position(x: x + width / 2, y: MonthsGeometry.letterY)
+        }
+    }
+
+    /// "AVG" just above the average line's right end, in front of the columns on a
+    /// small chip of the ground, so a tall column never hides it. Decoration only: the
+    /// gesture over the chart takes every touch.
+    @ViewBuilder
+    private func averageLabel(scale: (top: Double, guides: [Double])) -> some View {
+        if average > 0 {
+            Text("Avg")
+                .phoneLabel(size: 9)
+                .fixedSize()
+                .padding(2)
+                .background(RoundedRectangle(cornerRadius: 3).fill(PhoneDS.Palette.bg100))
+                .frame(width: 80, alignment: .trailing)
+                .position(x: MonthsGeometry.right - 40, y: MonthsGeometry.y(average, top: scale.top) - 10)
+                .allowsHitTesting(false)
         }
     }
 
@@ -772,29 +906,5 @@ struct MonthsChart: View, Equatable {
             .opacity(isScrubbing ? 1 : 0)
             .animation(.easeOut(duration: 0.2), value: isScrubbing)
             .allowsHitTesting(false)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(verbatim: "\(year)")
-                Text("← Scroll")
-            }
-            .phoneLabel(size: 10, color: PhoneDS.Palette.inkDisabled)
-            Spacer(minLength: 8)
-            HStack(spacing: 8) {
-                ChartLines(lines: [(CGPoint(x: 0, y: 0.5), CGPoint(x: 14, y: 0.5))])
-                    .stroke(PhoneDS.Palette.inkMuted, style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                    .frame(width: 14, height: 1)
-                Text("Avg \(averageText)")
-                    .phoneLabel(size: 10)
-            }
-        }
-        .lineLimit(1)
-        .padding(.leading, 55)
-        .padding(.trailing, ChartSpace.width - MonthsGeometry.right)
-        .frame(width: ChartSpace.width)
-        .scaledFrame(height: 14, .caption2, upTo: PhoneTextScale.chartCap)
-        .position(x: ChartSpace.width / 2, y: 344)
     }
 }

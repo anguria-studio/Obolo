@@ -1,9 +1,9 @@
 import SwiftUI
 
 extension View {
-    /// A large sheet in the app's own look: a grab handle, the app's ground and a
-    /// faint top edge.
-    func phoneSheet() -> some View {
+    /// A sheet in the app's own look: a grab handle, the app's ground and a faint top edge.
+    /// Large, unless it is told its height.
+    func phoneSheet(height: CGFloat? = nil) -> some View {
         VStack(spacing: 0) {
             Capsule()
                 .fill(PhoneDS.Palette.grab)
@@ -20,7 +20,7 @@ extension View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
-        .presentationDetents([.large])
+        .presentationDetents([height.map { .height($0) } ?? .large])
         .presentationDragIndicator(.hidden)
         .presentationCornerRadius(PhoneSheet.radius)
         .presentationBackground(PhoneDS.Palette.bg100)

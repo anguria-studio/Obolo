@@ -271,6 +271,52 @@ final class DetailUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [back], timeout: 4), .completed)
     }
 
+    /// The action buttons are hidden from VoiceOver in favour of custom actions
+    /// on the card. Touch the revealed button at its position in the list.
+    private func swipeAction(_ app: XCUIApplication, card: XCUIElement, delete: Bool = false) {
+        XCTAssertTrue(card.waitForHittable())
+        let frame = card.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: frame.maxX - 35, dy: frame.midY))
+        let action = origin.withOffset(CGVector(dx: frame.maxX - (delete ? 35 : 111), dy: frame.midY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -145, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.1)
+        action.tap()
+    }
+
+    func testSwipeKeepLeavesSubscriptionActive() {
+        let app = launch()
+        let card = app.buttons["Dollar plan"].firstMatch
+        swipeAction(app, card: card)
+        let confirm = app.buttons["cancel-confirm"]
+        XCTAssertTrue(confirm.waitForHittable())
+        app.buttons["Keep"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 3))
+        swipeAction(app, card: card, delete: true)
+        let alert = app.alerts["Delete Dollar plan?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        alert.buttons["Keep"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
+        open(app, "Dollar plan")
+    }
+
+    func testSwipeReactivationWaitsForConfirmation() {
+        let app = launch()
+        show(app, cancelled: true)
+        let card = app.buttons["Access over"].firstMatch
+        swipeAction(app, card: card)
+        let save = app.buttons["form-save"]
+        XCTAssertTrue(save.waitForHittable())
+        save.tap()
+        let alert = app.alerts["Include past payments?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        alert.buttons["Keep editing"].tap()
+        app.buttons["form-close"].tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["all-back"].exists)
+        XCTAssertTrue(card.waitForHittable())
+    }
+
     func testDelete() {
         let app = launch()
         open(app, "Dollar plan")
@@ -278,7 +324,8 @@ final class DetailUITests: XCTestCase {
         let alert = app.alerts["Delete Dollar plan?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 2))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'can’t be undone'")).firstMatch.exists)
-        alert.buttons["Cancel"].tap()
+        alert.buttons["Keep"].tap()
+        XCTAssertFalse(alert.buttons["Cancel"].exists)
         XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["detail-name"].exists)
         more(app, "Delete…")

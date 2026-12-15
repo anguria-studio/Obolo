@@ -13,14 +13,20 @@ func testNumber(_ value: Decimal, fractionDigits: Int, in app: XCUIApplication) 
 }
 
 extension XCUIApplication {
-    /// Converts the design-space point to a touch inside the fitted chart.
+    /// Converts the design-space point to a touch inside the fitted chart: 402 × 354,
+    /// or 402 × 380 on Months.
     @MainActor
     func chartPoint(x: CGFloat, y: CGFloat) -> XCUICoordinate {
         let chart = descendants(matching: .any)["home-chart"].firstMatch
         let frame = chart.frame
-        let scale = min(frame.width / 402, frame.height / 354)
+        let onMonths = buttons["Months"].firstMatch.isSelected
+        if onMonths {
+            XCTAssertTrue(descendants(matching: .any)["home-months"].firstMatch.waitForExistence(timeout: 5))
+        }
+        let height: CGFloat = onMonths ? 380 : 354
+        let scale = min(frame.width / 402, frame.height / height)
         return chart.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .withOffset(CGVector(dx: (x - 201) * scale, dy: (y - 177) * scale))
+            .withOffset(CGVector(dx: (x - 201) * scale, dy: (y - height / 2) * scale))
     }
 
     @MainActor
