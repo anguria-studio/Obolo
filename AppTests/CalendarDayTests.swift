@@ -17,8 +17,7 @@ struct CalendarDayTests {
                 model: model, day: fixture.now, menuIcons: CalendarMenuIcons(), occurrences: [],
                 isInMonth: true, isInteractive: interactive, isToday: false, isSelected: false
             )
-            let renderer = ImageRenderer(content: cell.frame(width: 80, height: 64))
-            let image = try #require(renderer.cgImage)
+            let image = try #require(CalendarMenuIcons.bitmap(of: cell.frame(width: 80, height: 64)))
             let bitmap = NSBitmapImageRep(cgImage: image)
             // Sample the flat fill below the number and away from the rounded border.
             let fill = try #require(bitmap.colorAt(x: 40, y: 48))
@@ -38,6 +37,8 @@ struct CalendarDayTests {
         var plan = fixture.subscription(name: "Books")
         let icons = CalendarMenuIcons()
         let first = try #require(icons.image(for: plan, colorScheme: .light))
+        #expect(first.size == NSSize(width: 16, height: 16))
+        #expect(first.representations.first?.pixelsWide == 32)
         #expect(icons.image(for: plan, colorScheme: .light) === first)
         plan.price = 25
         #expect(icons.image(for: plan, colorScheme: .light) === first)
