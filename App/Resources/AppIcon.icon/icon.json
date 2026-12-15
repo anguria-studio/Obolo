@@ -1,59 +1,146 @@
 {
-  "fill": {
-    "linear-gradient": [
-      "extended-srgb:0.19000,0.19000,0.19000,1.00000",
-      "extended-srgb:0.05500,0.05500,0.05500,1.00000"
-    ],
-    "orientation": {
-      "start": {
-        "x": 0.5,
-        "y": 0
-      },
-      "stop": {
-        "x": 0.5,
-        "y": 1
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.92157,0.91765,0.89804,1.00000",
+          "extended-srgb:0.87451,0.87451,0.85490,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.14,
+            "y": 0.14
+          },
+          "stop": {
+            "x": 0.86,
+            "y": 0.86
+          }
+        }
       }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.25098,0.25490,0.26667,1.00000",
+          "extended-srgb:0.11765,0.11765,0.12549,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.14,
+            "y": 0.14
+          },
+          "stop": {
+            "x": 0.86,
+            "y": 0.86
+          }
+        }
+      }
+    },
+    {
+      "appearance": "tinted",
+      "value": "automatic"
     }
-  },
+  ],
   "groups": [
     {
-      "blur-material": 0.2,
+      "name": "Quarter dial",
       "layers": [
         {
-          "glass": true,
-          "image-name": "3-top-orange.svg",
-          "name": "3-top-orange",
+          "name": "Center button",
+          "glass": false,
           "image-name-specializations": [
             {
+              "value": "Ceramic-06-Crown.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "Dark-06-Crown.svg"
+            },
+            {
               "appearance": "tinted",
-              "value": "3-top-orange-mono.svg"
+              "value": "Mono-06-Crown.svg"
             }
           ]
         },
         {
-          "glass": true,
-          "image-name": "2-middle-grey.svg",
-          "name": "2-middle-grey",
+          "name": "Quarter arc",
+          "glass": false,
           "image-name-specializations": [
             {
+              "value": "Ceramic-05-Quarter.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "Dark-05-Quarter.svg"
+            },
+            {
               "appearance": "tinted",
-              "value": "2-middle-grey-mono.svg"
+              "value": "Mono-05-Quarter.svg"
             }
           ]
         },
         {
-          "glass": true,
-          "image-name": "1-base-grey.svg",
-          "name": "1-base-grey",
+          "name": "Minute and hour marks",
+          "glass": false,
           "image-name-specializations": [
             {
+              "value": "Ceramic-04-Scale.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "Dark-04-Scale.svg"
+            },
+            {
               "appearance": "tinted",
-              "value": "1-base-grey-mono.svg"
+              "value": "Mono-04-Scale.svg"
+            }
+          ]
+        },
+        {
+          "name": "Brushed dial",
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "Ceramic-03-Dial.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "Dark-03-Dial.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "Mono-03-Dial.svg"
+            }
+          ]
+        },
+        {
+          "name": "Recess",
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "Ceramic-02-Recess.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "Dark-02-Recess.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "Mono-02-Recess.svg"
             }
           ]
         }
       ],
-      "name": "Slabs"
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
     }
   ],
   "supported-platforms": {
