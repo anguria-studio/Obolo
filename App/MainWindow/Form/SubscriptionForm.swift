@@ -1,9 +1,7 @@
 import AppKit
 import SwiftUI
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 /// The New subscription sheet, in the instrument style.
 ///
@@ -60,7 +58,6 @@ struct SubscriptionForm: View {
     /// The domain `fetchedLogo` came from: a website changed afterwards fetches again.
     @State private var fetchedLogoDomain: String?
     @State private var logoFetchState: LogoFetchState = .idle
-    #if OBOLO_MAIL_PREVIEW
     /// "+ Earlier price" made the oldest row and its date is still to pick.
     @State private var earlierDateUnpicked = false
     /// The earlier prices added while this sheet is open: removing one puts the start
@@ -72,7 +69,6 @@ struct SubscriptionForm: View {
     @State private var serviceFill: ServiceFill
     /// The panel's keys, while it shows.
     @State private var suggestKeys = ServiceSuggestKeys()
-    #endif
 
     private enum LogoFetchState: Equatable {
         case idle
@@ -129,13 +125,11 @@ struct SubscriptionForm: View {
             draft = SubscriptionDraft(copy, isNew: false, calendar: model.calendar)
         }
         _draft = State(initialValue: draft)
-        #if OBOLO_MAIL_PREVIEW
         if case .add(let prefill) = mode {
             _serviceFill = State(initialValue: ServiceFill(newSheet: draft, prefill: prefill))
         } else {
             _serviceFill = State(initialValue: ServiceFill(opened: ServiceFill.Values(draft), fillable: []))
         }
-        #endif
         _cancelEnd = State(initialValue: BillingDay(model.today, calendar: model.calendar))
         _isOtherCycle = State(initialValue: Self.isOther(draft.cycle))
 
@@ -164,13 +158,9 @@ struct SubscriptionForm: View {
                 || prefill?.paymentMethod != nil
             _isMoreOpen = State(initialValue: differs)
         } else if case .add(let prefill) = mode {
-            #if OBOLO_MAIL_PREVIEW
             // An Add from Import always carries a status: the drawer stays closed while
             // that is the default, Active, as in a plain Add.
             let opens = (prefill.status ?? .active) != .active || prefill.paymentMethod != nil
-            #else
-            let opens = prefill.status != nil || prefill.paymentMethod != nil
-            #endif
             if opens { _isMoreOpen = State(initialValue: true) }
         }
     }
@@ -208,11 +198,7 @@ struct SubscriptionForm: View {
                 ScrollView(.vertical) {
                     VStack(spacing: 8) {
                         identityCard
-                        #if OBOLO_MAIL_PREVIEW
                         priceCard
-                        #else
-                        moneyCard
-                        #endif
                         moreCard
                         if isEditing { manageCard }
                     }
@@ -235,17 +221,14 @@ struct SubscriptionForm: View {
         }
         .frame(width: 580, height: 600)
         .background(DS.Palette.bg100)
-        #if OBOLO_MAIL_PREVIEW
         // A click on nothing in particular leaves the field being typed in: the cursor and
         // the selection go, and a price is written out in full.
         .onTapGesture { leaveField() }
-        #endif
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(DS.Palette.lineStrong, lineWidth: DS.hairline)
         )
-        #if OBOLO_MAIL_PREVIEW
         // Above the cards and outside the sheet's click-outside, so a click on a row reaches
         // the row and the Name field keeps the keyboard.
         .overlayPreferenceValue(NameFieldAnchor.self) { anchor in suggestionPanel(under: anchor) }
@@ -256,7 +239,6 @@ struct SubscriptionForm: View {
         .onChange(of: draftDomain) { _, _ in websiteChanged() }
         .onAppear { suggestAppeared() }
         .onDisappear { suggestKeys.stop() }
-        #endif
         // A price stays as typed while its field has focus, and is written out with the
         // currency's fraction digits once the person leaves it: "108,8" → "108,80".
         .onChange(of: focus) { left, _ in
@@ -275,11 +257,7 @@ struct SubscriptionForm: View {
         .onAppear {
             switch openingFocus {
             case .newPriceChange:
-                #if OBOLO_MAIL_PREVIEW
                 addNewPrice(opensPicker: true)
-                #else
-                addPriceChange(opensPicker: true)
-                #endif
             case .name:
                 Task { @MainActor in focus = .name }
             case .firstPayment:
@@ -337,9 +315,7 @@ struct SubscriptionForm: View {
     }
 
     private var summary: Text {
-        #if OBOLO_MAIL_PREVIEW
         if let blocker = PriceCardPresentation.blocker(draft, earlierUnpicked: earlierDateUnpicked) { return Text(blocker) }
-        #endif
         switch draft.priceSummary {
         case .unreadableChange:
             return Text("Price change needs a price")
@@ -385,9 +361,7 @@ struct SubscriptionForm: View {
                         .font(DSFonts.font(DSFonts.sansRegular, size: 22))
                         .foregroundStyle(DS.Palette.ink)
                         .focused($focus, equals: .name)
-                        #if OBOLO_MAIL_PREVIEW
                         .anchorPreference(key: NameFieldAnchor.self, value: .bounds) { $0 }
-                        #endif
                 }
             }
             .padding(.vertical, 14)
@@ -607,9 +581,7 @@ struct SubscriptionForm: View {
                         trailing: isSelected ? "✓" : "\(model.activeCount(in: category.id))"
                     ) {
                         draft.categoryID = category.id
-                        #if OBOLO_MAIL_PREVIEW
                         serviceFill.choose(.category)
-                        #endif
                         isCategoryOpen = false
                     }
                     .id(category.id)
@@ -1113,33 +1085,25 @@ struct SubscriptionForm: View {
 
     /// A price or a date the preview's price card still needs: the sheet cannot save yet.
     private var isPriceBlocked: Bool {
-        #if OBOLO_MAIL_PREVIEW
         return PriceCardPresentation.blocker(draft, earlierUnpicked: earlierDateUnpicked) != nil
-        #else
-        return false
-        #endif
     }
 
     // MARK: - Save
 
     private func submit() {
-        #if OBOLO_MAIL_PREVIEW
         // ↩ straight from the Name field never leaves it: a name typed out exactly is filled
         // from the list here, by the same rule, and takes the logo the list keeps.
         if isNew, let service = services.service(named: draft.name) {
             fill(from: service, setsName: false)
             websiteChanged()
         }
-        #endif
         guard hasConfirmedCycle, !isPriceBlocked, model.activeSheet?.id == sheetID,
               let subscription = draft.subscription() else { return }
-        #if OBOLO_MAIL_PREVIEW
         // Import's demo: the sheet is real, the row it saves stays in the demo.
         if original == nil, model.mailImport.keepsDemoRow(subscription, sheetID: sheetID) {
             close()
             return
         }
-        #endif
         if let original {
             model.update(subscription)
             // In Logo mode only (a letter or an icon the person chose stays as it is): a
@@ -1617,7 +1581,6 @@ private struct DangerFillStyle: ButtonStyle {
     return MainWindow(model: model)
 }
 
-#if OBOLO_MAIL_PREVIEW
 // MARK: - Card 2 in the preview app: prices newest first
 
 /// The price card of the preview app, the same in Add, Add from Import and Edit: the
@@ -2149,4 +2112,3 @@ private struct QuietTextButtonStyle: ButtonStyle {
         }
     }
 }
-#endif

@@ -1,9 +1,7 @@
 import AppIntents
 import Foundation
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 enum NextRenewalResult: Equatable, Sendable {
     case renewal(name: String, amount: String, datePhrase: String)
@@ -133,10 +131,8 @@ enum OboloIntentRoute: Equatable, Sendable {
     /// Deliberately not an `OboloIntentLink`: the URL scheme is open to every app,
     /// page and script on the Mac, and nothing outside Obolo needs to open a detail.
     case subscription(Subscription.ID)
-    #if OBOLO_MAIL_PREVIEW
     /// The main window on Import: the notification a scan sends as it ends.
     case importMail
-    #endif
 }
 
 /// The app's own `studio.anguria.obolo://intent` links: what a Shortcuts action opens
@@ -147,11 +143,7 @@ enum OboloIntentLink: Equatable, Sendable {
     case upcoming
     case addSubscription(SubscriptionFormPrefill)
 
-    #if OBOLO_MAIL_PREVIEW
-    private static let scheme = Bundle.main.bundleIdentifier ?? "studio.anguria.obolo.mailpreview"
-    #else
     private static let scheme = "studio.anguria.obolo"
-    #endif
     private static let host = "intent"
 
     /// A link with no destination behind it. Opening it only makes SwiftUI build the

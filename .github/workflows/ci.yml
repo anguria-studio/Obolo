@@ -48,9 +48,9 @@ jobs:
             case "$file" in
               Configuration/Phone*|iPhone/*|iPhoneTests/*|iPhoneUITests/*|PhoneValidation/*|PhoneValidationTests/*|project-iphone.yml|project-phone-validation.yml|OboloiPhone.xcodeproj/*|ci_scripts/*)
                 ;;
-              .github/workflows/ci.yml|Core/*|Shared/*|Configuration/*|licenses/*|App/*|AppTests/*|Obolo.entitlements|project.yml)
+              .github/workflows/ci.yml|Core/*|Shared/*|Import/*|MacImport/*|Configuration/*|licenses/*|App/*|AppTests/*|Obolo.entitlements|project.yml)
                 verify_intel=true ;;
-              Import/*|Tools/*|MailPreview/*|MacImport/*|MailPreviewTests/*|project-mail-preview.yml|project-direct.yml|project-store.yml|scripts/*)
+              Tools/*|MailPreview/*|MailPreviewTests/*|project-direct.yml|project-store.yml|scripts/*)
                 ;;
               docs/*|design/*|TestFlight/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
                 ;;
@@ -130,10 +130,8 @@ jobs:
       - name: Test the Mac app
         run: xcodebuild -project Obolo.xcodeproj -scheme Obolo -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
-      - name: Test the Mac Mail Preview app
-        run: |
-          xcodegen generate --spec project-mail-preview.yml
-          xcodebuild -project OboloMailPreview.xcodeproj -scheme "Obolo Mail Preview" -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+      - name: Test Obolo Import
+        run: xcodebuild -project Obolo.xcodeproj -scheme "Obolo Import Tests" -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
   # The iPhone steps, beside the Mac ones rather than after them.
   iphone:

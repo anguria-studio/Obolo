@@ -51,7 +51,9 @@ public final class MailFinder {
     /// What Allow access and New scan do in the demo: run the demo's simulated scan.
     @ObservationIgnored public var onDemoScan: (() -> Void)?
     public var modelAvailable: Bool {
-        if case .available = SystemLanguageModel.default.availability { return true }
+        if #available(macOS 26.0, iOS 26.0, *) {
+            if case .available = SystemLanguageModel.default.availability { return true }
+        }
         return false
     }
     private final class ActivityLease: @unchecked Sendable {

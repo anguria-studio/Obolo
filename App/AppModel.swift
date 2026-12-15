@@ -2,9 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 // MARK: - Service hooks
 
@@ -218,10 +216,8 @@ final class AppModel {
 
     var section: Section = .overview {
         didSet {
-            #if OBOLO_MAIL_PREVIEW
             // Asking for a section, even the one behind Import, is asking to leave Import.
             isShowingImport = false
-            #endif
             guard section != oldValue else { return }
             // Navigation is not a request to open anything. Drop both kinds of subject so
             // a remembered selection cannot open a subscription's detail merely because
@@ -251,13 +247,10 @@ final class AppModel {
     /// A row and its detail are one interaction: selecting a row opens its detail on
     /// the first click, and clearing the selection closes it.
     func selectSubscriptionRow(_ id: Subscription.ID?) {
-        #if OBOLO_MAIL_PREVIEW
         if id != nil { isShowingImport = false }
-        #endif
         selectedID = id
     }
 
-    #if OBOLO_MAIL_PREVIEW
     // MARK: Import
 
     /// Import is on screen in place of the section, as a subscription's detail is. The
@@ -278,7 +271,6 @@ final class AppModel {
     func closeImport() {
         isShowingImport = false
     }
-    #endif
 
     func openHomeSubscriptionDetail(_ id: Subscription.ID) {
         guard section == .overview, subscription(id) != nil else { return }
@@ -2403,7 +2395,6 @@ final class AppModel {
     }
 }
 
-#if OBOLO_MAIL_PREVIEW
 extension AppModel: MailImportHost {
     var importLibrary: [Subscription] { document.subscriptions }
     var importBaseCurrency: String { document.settings.baseCurrency }
@@ -2428,4 +2419,3 @@ extension AppModel: MailImportHost {
         return MailFinderLogoData(logo: fetched.logo, dark: fetched.dark)
     }
 }
-#endif

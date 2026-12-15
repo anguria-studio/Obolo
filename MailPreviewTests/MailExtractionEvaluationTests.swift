@@ -39,6 +39,7 @@ struct MailExtractionEvaluationTests {
     /// Three mails through the model on every run where it is available: the call works and its answer survives verification.
     @Test(.timeLimit(.minutes(5)))
     func onDeviceExtractionSmoke() async throws {
+        guard #available(macOS 26.0, *) else { return }
         guard case .available = SystemLanguageModel.default.availability else { return }
         let picked = [ExtractionFixtures.english.first { $0.name == "saas-receipt" },
                       ExtractionFixtures.italian.first { $0.name == "telecom-due" },
@@ -61,6 +62,7 @@ struct MailExtractionEvaluationTests {
         // OBOLO_EVAL_SETS="long,tuning" limits a run to some sets.
         if let only = ProcessInfo.processInfo.environment["OBOLO_EVAL_SETS"], !only.split(separator: ",").contains(Substring(set)) { return }
         let fixtures = ExtractionFixtures.set(named: set)
+        guard #available(macOS 26.0, *) else { return }
         let availability = SystemLanguageModel.default.availability
         guard case .available = availability else {
             print("EVAL skipped: on-device model unavailable in this process (\(availability))")
@@ -200,6 +202,7 @@ struct MailExtractionEvaluationTests {
     @Test(.enabled(if: modelEvaluationRequested && ProcessInfo.processInfo.environment["OBOLO_EVAL_SETS"] == "probe"),
           .timeLimit(.minutes(20)))
     func modelCallCostProbe() async throws {
+        guard #available(macOS 26.0, *) else { return }
         guard case .available = SystemLanguageModel.default.availability else { return }
         for fixture in ExtractionFixtures.long + ExtractionFixtures.heldOut.prefix(6) {
             let message = BillingMessage(subject: fixture.subject, sender: fixture.sender, body: fixture.body, source: "")

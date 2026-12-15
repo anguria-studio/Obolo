@@ -18,35 +18,44 @@ extension MailExtraction {
         try await modelAnswer(for: document, budgets: budgets)?.events
     }
 
-    static let sharedModel = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-    static let warmedSession = Mutex<LanguageModelSession?>(nil)
+    @available(macOS 26.0, iOS 26.0, *)
+    private enum ModelRuntime {
+        static let sharedModel = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+        static let warmedSession = Mutex<LanguageModelSession?>(nil)
+    }
+
+    @available(macOS 26.0, iOS 26.0, *)
+    static var sharedModel: SystemLanguageModel { ModelRuntime.sharedModel }
 
     /// Eagerly creates and prewarms a session with the static extraction instructions so the
     /// next model call hits a warm model / KV cache instead of cold-starting instructions.
     static func prewarmSession() {
-        guard case .available = sharedModel.availability else { return }
-        let alreadyWarmed = warmedSession.withLock { $0 != nil }
+        guard #available(macOS 26.0, iOS 26.0, *) else { return }
+        guard case .available = ModelRuntime.sharedModel.availability else { return }
+        let alreadyWarmed = ModelRuntime.warmedSession.withLock { $0 != nil }
         guard !alreadyWarmed else { return }
-        let session = LanguageModelSession(model: sharedModel, instructions: instructions)
+        let session = LanguageModelSession(model: ModelRuntime.sharedModel, instructions: instructions)
         session.prewarm()
-        warmedSession.withLock { slot in
+        ModelRuntime.warmedSession.withLock { slot in
             if slot == nil { slot = session }
         }
     }
 
+    @available(macOS 26.0, iOS 26.0, *)
     static func takeSession() -> LanguageModelSession {
-        if let ready = warmedSession.withLock({ slot -> LanguageModelSession? in
+        if let ready = ModelRuntime.warmedSession.withLock({ slot -> LanguageModelSession? in
             let current = slot
             slot = nil
             return current
         }) {
             return ready
         }
-        return LanguageModelSession(model: sharedModel, instructions: instructions)
+        return LanguageModelSession(model: ModelRuntime.sharedModel, instructions: instructions)
     }
 
     static func modelAnswer(for document: Document, budgets: [Int] = [1800, 1100]) async throws -> (events: [RawEvent], retried: Bool)? {
-        guard case .available = sharedModel.availability else { return nil }
+        guard #available(macOS 26.0, iOS 26.0, *) else { return nil }
+        guard case .available = ModelRuntime.sharedModel.availability else { return nil }
         for (index, budget) in budgets.enumerated() {
             do {
                 return (try await generate(prompt(for: document, budget: budget)), index > 0)
@@ -60,6 +69,7 @@ extension MailExtraction {
         return nil
     }
 
+    @available(macOS 26.0, iOS 26.0, *)
     static func generate(_ prompt: String) async throws -> [RawEvent] {
         let session = takeSession()
         // The suspending clock leaves out time the machine sleeps.
@@ -100,7 +110,9 @@ extension MailExtraction {
     }
 
     static func isContextOverflow(_ error: Error) -> Bool {
-        if case LanguageModelSession.GenerationError.exceededContextWindowSize = error { return true }
+        if #available(macOS 26.0, iOS 26.0, *) {
+            if case LanguageModelSession.GenerationError.exceededContextWindowSize = error { return true }
+        }
         #if compiler(>=6.4)
         if #available(macOS 27.0, iOS 27.0, *), let failure = error as? LanguageModelError, case .contextSizeExceeded = failure { return true }
         #endif
@@ -489,16 +501,19 @@ extension MailExtraction {
 
 // MARK: - Generated types
 
+@available(macOS 26.0, iOS 26.0, *)
 @Generable
 private enum GeneratedKind: String {
     case charge, upcomingCharge, started, cancelled, ended, paymentFailed, refund, priceChange, authorization, other
 }
 
+@available(macOS 26.0, iOS 26.0, *)
 @Generable
 private enum GeneratedPeriod: String {
     case notStated, weekly, everyFourWeeks, monthly, everyTwoMonths, quarterly, everySixMonths, yearly, everyTwoYears
 }
 
+@available(macOS 26.0, iOS 26.0, *)
 @Generable
 private struct GeneratedEvent {
     @Guide(description: "Brand or company paid (for processor/store/reseller, the business or app sold; never a plan, card or tariff).")
@@ -540,6 +555,7 @@ private struct GeneratedEvent {
     }
 }
 
+@available(macOS 26.0, iOS 26.0, *)
 @Generable
 private struct GeneratedExtraction {
     @Guide(description: "Billing events in the email, usually exactly one.", .maximumCount(2))

@@ -1,9 +1,7 @@
 import AppKit
 import SwiftUI
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 // MARK: - Sections
 
@@ -144,7 +142,6 @@ struct WindowToolbar: ToolbarContent {
     }
 
     private func goBack() {
-        #if OBOLO_MAIL_PREVIEW
         if showsImport {
             // The Email account screen goes back to Import's Start; Import to the section.
             if showsEmailAccount {
@@ -157,39 +154,26 @@ struct WindowToolbar: ToolbarContent {
             }
             return
         }
-        #endif
         model.closeSubscriptionDetail()
     }
 
     /// Import's Email account screen is on: "‹ Import" and its own title.
     private var showsEmailAccount: Bool {
-        #if OBOLO_MAIL_PREVIEW
         return showsImport && model.mailImport.page == .account
-        #else
-        return false
-        #endif
     }
 
-    #if OBOLO_MAIL_PREVIEW
     /// Import's Start is over results that are kept: "‹ Results".
     private var showsStartOverResults: Bool {
         showsImport && model.mailImport.startCoversResults
     }
 
-    #endif
     private var importTitle: String {
-        #if OBOLO_MAIL_PREVIEW
         return showsEmailAccount ? EmailSetupPresentation.screenTitle : "Import"
-        #else
-        return "Import"
-        #endif
     }
 
     private var backTitle: String {
         if showsEmailAccount { return "Import" }
-        #if OBOLO_MAIL_PREVIEW
         if showsStartOverResults { return EmailSetupPresentation.backToResults }
-        #endif
         return switch model.section {
         case .calendar: "Calendar"
         case .all: "All"
@@ -329,28 +313,11 @@ struct WindowBottomBar: View {
                 .keyboardShortcut("e")
                 .accessibilityIdentifier("window.edit")
         } else {
-            #if OBOLO_MAIL_PREVIEW
             AddSplitButton(model: model, isAttentionOpen: isAttentionOpen)
-            #else
-            Button {
-                model.presentAdd()
-            } label: {
-                HStack(spacing: 6) {
-                    Text("Add")
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .regular))
-                }
-            }
-            .buttonStyle(DSPrimaryButtonStyle())
-            .dsFocusRing(Capsule())
-            .help("Add a subscription")
-            .accessibilityIdentifier("window.add")
-            #endif
         }
     }
 }
 
-#if OBOLO_MAIL_PREVIEW
 /// Add ▾: the accent pill split by a hairline. "Add" opens the New subscription sheet; ▾
 /// opens the other ways to add, where Import lives, because importing is adding many at
 /// once. The search pill on All grows to just short of it, so it clears the wider button.
@@ -651,7 +618,6 @@ private struct AddHalfStyle: ButtonStyle {
         }
     }
 }
-#endif
 
 // MARK: - Gear
 
@@ -757,11 +723,7 @@ struct WarningIcon: View {
 private struct AttentionButton: View {
     /// How far the panel sits above the button. With Import's Add menu beside it, both
     /// panels rest on one line, 58pt above the window's bottom.
-    #if OBOLO_MAIL_PREVIEW
     private static let panelLift: CGFloat = 58 - (DS.Size.bottomBar - DS.Size.control) / 2
-    #else
-    private static let panelLift: CGFloat = 34 + 8
-    #endif
 
     let model: AppModel
     @Binding var isOpen: Bool
@@ -901,10 +863,8 @@ struct WindowStatusLine: View {
             .truncationMode(.tail)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("window.status")
-            #if OBOLO_MAIL_PREVIEW
             // While Import reads in the background, or until its results are seen.
             .modifier(ImportChipSlot(model: model))
-            #endif
     }
 
     @ViewBuilder

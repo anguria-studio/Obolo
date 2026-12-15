@@ -29,6 +29,8 @@
 	     Export CSV and Back up… write to wherever the user picks. -->
 	<key>com.apple.security.files.user-selected.read-write</key>
 	<true/>
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
 
 	<!-- Two things, and nothing else. Logos: only when the user asks for one, from
 	     the service's own site or from Google's icon service if that fallback is
