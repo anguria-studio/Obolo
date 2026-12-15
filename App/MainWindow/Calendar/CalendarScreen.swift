@@ -300,6 +300,7 @@ private struct CalendarMonthGrid: View {
     let month: Date
     /// The month on screen, the only one whose days can be picked.
     let isCurrent: Bool
+    @State private var menuIcons = CalendarMenuIcons()
 
     private var calendar: Calendar { model.calendar }
 
@@ -328,6 +329,7 @@ private struct CalendarMonthGrid: View {
                         CalendarDayCell(
                             model: model,
                             day: day,
+                            menuIcons: menuIcons,
                             occurrences: inMonth ? (byDay[day] ?? []) : [],
                             isInMonth: inMonth,
                             isInteractive: isCurrent && inMonth,
@@ -344,9 +346,10 @@ private struct CalendarMonthGrid: View {
 
 // MARK: - Day
 
-private struct CalendarDayCell: View {
+struct CalendarDayCell: View {
     let model: AppModel
     let day: Date
+    let menuIcons: CalendarMenuIcons
     let occurrences: [RenewalOccurrence]
     let isInMonth: Bool
     let isInteractive: Bool
@@ -380,14 +383,18 @@ private struct CalendarDayCell: View {
                 CalendarDayPayment(occurrence: occurrence, subscription: $0)
             }
         }
-        let day = dayButton(payments.map(\.subscription))
-        if isInteractive, !payments.isEmpty {
-            day
+        let subscriptions = payments.map(\.subscription)
+        if isInMonth && !isInteractive {
+            // Sliding neighbours need the same pixels without a focusable button.
+            dayContent(subscriptions)
+        } else if isInteractive && !payments.isEmpty {
+            dayButton(subscriptions)
                 .overlay(alignment: .topLeading) { paymentMenu(payments) }
                 .onHover { isHovering = $0 }
+                .onDisappear { isHovering = false }
                 .contextMenu { paymentChoices(payments) }
         } else {
-            day
+            dayButton(subscriptions)
         }
     }
 
@@ -396,24 +403,7 @@ private struct CalendarDayCell: View {
             focus = .day
             model.selectCalendarDay(day)
         } label: {
-            VStack(spacing: 3) {
-                Text(day.formatted(dateStyle.day()))
-                    .dsStyle(.data)
-                    .font(DSFonts.font(DSFonts.monoRegular, size: 13))
-                    .foregroundStyle(numberColor(hasPayments: !subscriptions.isEmpty))
-                    .frame(height: 18)
-                if !subscriptions.isEmpty {
-                    logos(subscriptions)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 6)
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(background)
-            .overlay(alignment: .topTrailing) { markers(subscriptions) }
-            .overlay(dayShape.strokeBorder(borderColor, lineWidth: DS.hairline))
-            .contentShape(dayShape)
+            dayContent(subscriptions)
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
@@ -423,10 +413,35 @@ private struct CalendarDayCell: View {
                 .opacity(focus == .day && InputModality.shared.isKeyboard ? 1 : 0)
                 .allowsHitTesting(false)
         }
-        .disabled(!isInteractive)
+        .disabled(!isInMonth)
+        .onAppear {
+            // Detail replaces Calendar. Restore the selected day when Back remounts it.
+            if isSelected && InputModality.shared.isKeyboard { focus = .day }
+        }
         .accessibilityLabel(accessibilityText(subscriptions))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityFocused($accessibilityFocus, equals: .day)
+    }
+
+    private func dayContent(_ subscriptions: [Subscription]) -> some View {
+        VStack(spacing: 3) {
+            Text(day.formatted(dateStyle.day()))
+                .dsStyle(.data)
+                .font(DSFonts.font(DSFonts.monoRegular, size: 13))
+                .foregroundStyle(numberColor(hasPayments: !subscriptions.isEmpty))
+                .frame(height: 18)
+            if !subscriptions.isEmpty {
+                logos(subscriptions)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 6)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(background)
+        .overlay(alignment: .topTrailing) { markers(subscriptions) }
+        .overlay(dayShape.strokeBorder(borderColor, lineWidth: DS.hairline))
+        .contentShape(dayShape)
     }
 
     private func paymentMenu(_ payments: [CalendarDayPayment]) -> some View {
@@ -467,7 +482,11 @@ private struct CalendarDayCell: View {
                 Label {
                     Text("\(payment.subscription.name) · \(payment.price)")
                 } icon: {
-                    payment.menuImage(colorScheme: environment.colorScheme)
+                    if let icon = menuIcons.image(for: payment.subscription, colorScheme: environment.colorScheme) {
+                        Image(nsImage: icon).renderingMode(.original)
+                    } else {
+                        Image(systemName: "app")
+                    }
                 }
             }
         }
@@ -562,17 +581,38 @@ private struct CalendarDayPayment {
     var price: String {
         MoneyFormatting.amount(occurrence.amount, currency: occurrence.currency, estimate: subscription.isEstimate)
     }
+}
 
-    @MainActor
-    func menuImage(colorScheme: ColorScheme) -> Image {
-        // Native menu rows need a static image. Render the same tile used in the app.
+/// The ellipsis and context menus share one rendered tile per subscription in this grid.
+@MainActor
+final class CalendarMenuIcons {
+    private struct Appearance: Equatable {
+        let name: String
+        let icon: Icon
+        let tint: Tint
+        let cancelled: Bool
+        let colorScheme: ColorScheme
+        let logoRevision: Int
+    }
+
+    private var tiles: [Subscription.ID: (appearance: Appearance, image: NSImage)] = [:]
+
+    func image(for subscription: Subscription, colorScheme: ColorScheme) -> NSImage? {
+        let appearance = Appearance(
+            name: subscription.name, icon: subscription.icon, tint: subscription.tint,
+            cancelled: subscription.status == .cancelled, colorScheme: colorScheme,
+            logoRevision: subscription.icon.imageFilename == nil ? 0 : LogoStore.shared.revision
+        )
+        if let cached = tiles[subscription.id], cached.appearance == appearance { return cached.image }
+
         let renderer = ImageRenderer(content:
             SubscriptionIcon(subscription: subscription, size: 16, isCancelled: subscription.status == .cancelled)
                 .environment(\.colorScheme, colorScheme)
         )
         renderer.scale = 2
-        guard let image = renderer.nsImage else { return Image(systemName: "app") }
-        return Image(nsImage: image).renderingMode(.original)
+        guard let image = renderer.nsImage else { return nil }
+        tiles[subscription.id] = (appearance, image)
+        return image
     }
 }
 
