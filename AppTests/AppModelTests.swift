@@ -2090,6 +2090,62 @@ struct AppModelTests {
         #expect(model.selectedCalendarDay == fixture.day(2026, 11, 13))
     }
 
+    @Test("Opening either service on a calendar day keeps that day and month when going back")
+    func closeCalendarSubscriptionDetail() {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let first = fixture.subscription(name: "First plan")
+        let second = fixture.subscription(name: "Second plan")
+        var document = fixture.document
+        document.subscriptions = [first, second]
+        let model = fixture.makeModel(document: document)
+        let month = fixture.day(2026, 11, 1)
+        let day = fixture.day(2026, 11, 3)
+        model.section = .calendar
+        model.showMonth(containing: month)
+        model.selectCalendarDay(fixture.day(2026, 11, 12))
+
+        for subscription in [second, first] {
+            model.openCalendarSubscriptionDetail(subscription.id, on: day)
+            #expect(model.isShowingSubscriptionDetail)
+            #expect(model.selectedID == subscription.id)
+            #expect(model.selectedCalendarDay == day)
+
+            model.closeSubscriptionDetail()
+            #expect(!model.isShowingSubscriptionDetail)
+            #expect(model.selectedID == nil)
+            #expect(model.section == .calendar)
+            #expect(model.shownMonth == month)
+            #expect(model.selectedCalendarDay == day)
+        }
+    }
+
+    @Test("Calendar detail requires a payment on the day in the visible month")
+    func calendarDetailRequiresVisiblePayment() {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let subscription = fixture.subscription(name: "Calendar plan")
+        var document = fixture.document
+        document.subscriptions = [subscription]
+        let model = fixture.makeModel(document: document)
+        let chargeDay = fixture.day(2026, 11, 3)
+        let otherDay = fixture.day(2026, 11, 12)
+        model.showMonth(containing: chargeDay)
+
+        model.openCalendarSubscriptionDetail(subscription.id, on: chargeDay)
+        #expect(model.selectedID == nil)
+        #expect(model.selectedCalendarDay == nil)
+
+        model.section = .calendar
+        model.selectCalendarDay(otherDay)
+        model.openCalendarSubscriptionDetail(subscription.id, on: otherDay)
+        model.openCalendarSubscriptionDetail(subscription.id, on: fixture.day(2026, 10, 3))
+        model.openCalendarSubscriptionDetail(UUID(), on: chargeDay)
+        #expect(!model.isShowingSubscriptionDetail)
+        #expect(model.selectedID == nil)
+        #expect(model.selectedCalendarDay == otherDay)
+    }
+
     @Test("A row selection opens its detail at once, moves with the row, and an empty one closes it")
     func rowSelectionDrivesDetail() {
         let fixture = TestFixture()

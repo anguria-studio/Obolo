@@ -126,9 +126,7 @@ private struct DetailSummaryCard: View {
     private var price: some View {
         let isMonthly = summary.cycle == .monthly
         let amount = MoneyFormatting.amount(summary.price, currency: summary.currency)
-        let secondary: (amount: String, unit: String)? = isMonthly
-            ? summary.yearlyInBase.map { (MoneyFormatting.amount($0, currency: base), "/ yr") }
-            : summary.monthlyInBase.map { (MoneyFormatting.amount($0, currency: base), "/ mo") }
+        let secondary = isMonthly ? summary.yearlyInBase : summary.monthlyInBase
         return Grid(horizontalSpacing: 8, verticalSpacing: 2) {
             GridRow(alignment: .firstTextBaseline) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -146,11 +144,14 @@ private struct DetailSummaryCard: View {
                     .gridColumnAlignment(.leading)
             }
             if let secondary {
+                let amount = secondary.formatted(MoneyFormatting.currencyStyle(for: base).attributed)
+                    .replacingAttributes(AttributeContainer.numberSymbol(.currency),
+                                         with: AttributeContainer.foregroundColor(DS.Palette.inkMuted))
                 GridRow(alignment: .firstTextBaseline) {
-                    Text(secondary.amount)
+                    Text(amount)
                         .foregroundStyle(DS.Palette.ink)
                         .dsLabel()
-                    Text(secondary.unit)
+                    Text(isMonthly ? "/ yr" : "/ mo")
                         .dsLabel()
                 }
             }
@@ -354,31 +355,26 @@ private struct PriceHistoryCard: View {
         return text
     }
 
-    /// Newest year first: a marker, the year, how many payments, what they came to.
-    /// Years with nothing paid are left out; past eight, the rest are counted.
+    /// Every year with paid charges, newest first, with its payment count and total.
     private func yearList(_ history: DetailHistory) -> some View {
-        let shown = Array(history.years.suffix(IsoScene.maxColumns))
-        let earlier = history.years.count - shown.count
-        let rows = shown.reversed().compactMap { year -> (year: Int, paid: [DetailHistory.Item])? in
-            let paid = history.items(in: year).filter { $0.state == .paid }
-            return paid.isEmpty ? nil : (year, paid)
-        }
+        let rows = Dictionary(grouping: history.paid, by: history.year(of:))
+            .sorted { $0.key > $1.key }
         return ScrollView(.vertical) {
-            VStack(spacing: 0) {
-                ForEach(rows, id: \.year) { row in
+            LazyVStack(spacing: 0) {
+                ForEach(rows, id: \.key) { year, payments in
                     HStack(spacing: 10) {
                         Rectangle()
-                            .fill(row.year == history.currentYear ? DS.Palette.accent : DS.Palette.inkMuted)
+                            .fill(year == history.currentYear ? DS.Palette.accent : DS.Palette.inkMuted)
                             .frame(width: 8, height: 8)
-                        Text(String(row.year))
+                        Text(String(year))
                             .font(DSFonts.font(DSFonts.monoRegular, size: 14))
                             .foregroundStyle(DS.Palette.ink)
-                        Text(row.paid.count == 1 ? "1 payment" : "\(row.paid.count) payments")
+                        Text(payments.count == 1 ? "1 payment" : "\(payments.count) payments")
                             .dsStyle(.labelSmall)
                             .foregroundStyle(DS.Palette.inkMuted)
                             .fixedSize()
                         Spacer(minLength: 8)
-                        Text(Self.total(row.paid))
+                        Text(Self.total(payments))
                             .dsStyle(.data)
                             .foregroundStyle(DS.Palette.ink)
                             .lineLimit(1)
@@ -386,12 +382,6 @@ private struct PriceHistoryCard: View {
                     }
                     .frame(height: 30)
                     .overlay(alignment: .bottom) { Rectangle().fill(DS.Palette.line).frame(height: DS.hairline) }
-                }
-                if earlier > 0 {
-                    Text("+ \(earlier) earlier \(earlier == 1 ? "year" : "years")")
-                        .dsStyle(.labelSmall)
-                        .foregroundStyle(DS.Palette.inkMuted)
-                        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                 }
             }
         }
