@@ -270,8 +270,9 @@ struct OboloApp: App {
                 Task { await model.fetchMissingLogos() }
             }
             // Off while one is running, and off when there is nothing to fetch: every
-            // row either has a logo already or has no address to look one up with.
-            .disabled(model.isFetchingLogos || model.missingLogoCount == 0 || model.isFormPresented)
+            // row either has a logo already or has no address to look one up with. Off
+            // too while Fetch logos is off on this Mac.
+            .disabled(!model.canFetchLogos || model.isFetchingLogos || model.missingLogoCount == 0 || model.isFormPresented)
 
             Divider()
 

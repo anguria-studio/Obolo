@@ -1,7 +1,7 @@
 import SwiftUI
 import OboloCore
 
-/// Preferences → General: logo lookup, startup and menu bar behavior.
+/// Preferences → General: appearance, logo fetching, startup and menu bar behavior.
 struct GeneralPane: View {
 
     @Bindable var settings: SettingsStore
@@ -35,17 +35,26 @@ struct GeneralPane: View {
 
     private var logos: some View {
         PrefSection("Logos") {
+            // This Mac's consent for logo requests. Everything below waits on it.
+            PrefToggleRow(
+                "Fetch logos from websites",
+                "Obolo downloads each subscription’s icon from its website. Turn off to make no requests.",
+                isOn: Binding(get: { model.canFetchLogos }, set: { model.setFetchLogos($0) })
+            )
+            .accessibilityIdentifier("general.fetchLogos")
             PrefRow(logoTitle, logoDescription) {
                 Button(model.isFetchingLogos ? "Fetching" : "Fetch logos") { fetchLogos() }
                     .prefButton()
                     .disabled(model.isFetchingLogos || model.missingLogoCount == 0)
             }
+            .disabled(!model.canFetchLogos)
             #if OBOLO_DIRECT
             PrefToggleRow(
                 "Look up missing logos with Google",
                 "If a website’s icon is missing or too small, Obolo sends its domain to Google to look for a better copy.",
                 isOn: $settings.useGoogleFaviconFallback
             )
+            .disabled(!model.canFetchLogos)
             #endif
         } footer: {
             if let logoMessage { PrefFootnote(logoMessage) }

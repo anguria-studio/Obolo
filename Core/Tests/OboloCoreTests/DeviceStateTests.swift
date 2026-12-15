@@ -51,5 +51,17 @@ struct DeviceStateTests {
         let state = try JSONDecoder().decode(DeviceState.self, from: data)
 
         #expect(!state.cloudSyncEnabled)
+        // Nobody has chosen Fetch logos yet: the edition's default applies.
+        #expect(state.fetchLogos == nil)
+    }
+
+    @Test("Fetch logos round-trips, and an unset choice writes no key")
+    func fetchLogosRoundTrip() throws {
+        for choice in [true, false] {
+            let data = try JSONEncoder().encode(DeviceState(fetchLogos: choice))
+            #expect(try JSONDecoder().decode(DeviceState.self, from: data).fetchLogos == choice)
+        }
+        let unset = try JSONEncoder().encode(DeviceState.initial())
+        #expect(!String(decoding: unset, as: UTF8.self).contains("fetchLogos"))
     }
 }

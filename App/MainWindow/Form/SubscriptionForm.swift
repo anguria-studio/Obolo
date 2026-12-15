@@ -525,20 +525,29 @@ struct SubscriptionForm: View {
                             .truncationMode(.middle)
                     }
                     Spacer(minLength: 8)
-                    // No ellipsis while it runs, as everywhere in the interface.
-                    Button(fetchTitle(for: domain)) { fetchLogo(from: domain) }
-                        .buttonStyle(DSSecondaryButtonStyle(height: 28, mono: true))
-                        .dsFocusRing(Capsule())
-                        .disabled(logoFetchState == .fetching)
+                    // No ellipsis while it runs, as everywhere in the interface. No pill
+                    // at all while Fetch logos is off: the line below offers to turn it on.
+                    if model.canFetchLogos {
+                        Button(fetchTitle(for: domain)) { fetchLogo(from: domain) }
+                            .buttonStyle(DSSecondaryButtonStyle(height: 28, mono: true))
+                            .dsFocusRing(Capsule())
+                            .disabled(logoFetchState == .fetching)
+                    }
                 }
                 Rectangle()
                     .fill(DS.Palette.line)
                     .frame(height: 1)
                     .padding(.vertical, 10)
             }
-            logoNote
-                .font(DSFonts.font(DSFonts.monoRegular, size: 12))
-                .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if model.canFetchLogos {
+                    logoNote
+                } else {
+                    fetchingOffNote
+                }
+            }
+            .font(DSFonts.font(DSFonts.monoRegular, size: 12))
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -561,6 +570,25 @@ struct SubscriptionForm: View {
             return Text("Nothing found on this site").foregroundStyle(DS.Palette.warning)
         }
         return Text("Falls back to the letter").foregroundStyle(DS.Palette.inkMuted)
+    }
+
+    /// In place of fetching while Fetch logos is off on this Mac: one quiet line, and a
+    /// "Turn on" that allows it (as Settings › General does) and then fetches this
+    /// draft's logo, when it has a website.
+    private var fetchingOffNote: some View {
+        HStack(spacing: 0) {
+            Text("Logo fetching is off · ").foregroundStyle(DS.Palette.inkMuted)
+            // A text button in `accent`, as Undo is.
+            Button {
+                model.setFetchLogos(true)
+                if let domain = draftDomain { fetchLogo(from: domain) }
+            } label: {
+                Text("Turn on").foregroundStyle(DS.Palette.accent)
+            }
+            .buttonStyle(.plain)
+            .dsFocusRing(Rectangle())
+            .accessibilityHint("Allows Obolo to fetch logos from websites on this Mac.")
+        }
     }
 
     /// Letter mode: the eight colours as 4 × 2 cells, each with the name's initial. The

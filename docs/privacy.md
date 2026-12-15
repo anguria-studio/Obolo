@@ -1,6 +1,6 @@
 # Obolo privacy policy
 
-Last updated November 27, 2026.
+Last updated December 15, 2026.
 
 Obolo is a macOS subscription tracker from Anguria Studio. Your library starts on your Mac. Obolo requires no Obolo account and sends no analytics or crash reports to Anguria Studio. Anguria Studio does not use Obolo data for advertising, tracking or sale.
 
@@ -24,7 +24,7 @@ Obolo uses Apple’s CloudKit to store this data in your private iCloud database
 - Categories and subscription logo images, including images you choose yourself
 - Manual exchange rates, your base currency and your default reminder lead time
 
-Obolo also uses an iCloud account identifier on your Mac to detect account changes. Appearance, launch settings, notification time, calendar selection, automatic exchange rates, dark logo variants and backup files stay outside Obolo’s iCloud sync. Anguria Studio cannot view the records in your private database. Apple handles iCloud storage under its [privacy policy](https://www.apple.com/legal/privacy/).
+Obolo also uses an iCloud account identifier on your Mac to detect account changes. Appearance, launch settings, notification time, calendar selection, the **Fetch logos** setting, automatic exchange rates, dark logo variants and backup files stay outside Obolo’s iCloud sync. Anguria Studio cannot view the records in your private database. Apple handles iCloud storage under its [privacy policy](https://www.apple.com/legal/privacy/).
 
 Turning **Sync with iCloud** off stops Obolo’s sync on that Mac. Your local library and the records already in iCloud remain. Other Macs with sync on can continue syncing. If you turn sync back on, Obolo can merge the retained iCloud records with your local library.
 
@@ -32,7 +32,9 @@ Turning **Sync with iCloud** off stops Obolo’s sync on that Mac. Your local li
 
 **Website icons in both editions.** Obolo starts at the home page of the domain in the subscription’s Website field. If that field is empty, it uses the host from the management link. It follows redirects, looks for icon links in the page, and tries common icon paths such as `/favicon.ico`. The website can direct Obolo to another host, such as its content delivery network. Those hosts can see your IP address, the requested address and standard request headers. Obolo makes cookie-free requests directly from your Mac. Anguria Studio receives no copy of your icon requests. Obolo reads the page and icon files without running the site’s scripts.
 
-Obolo can fetch a logo when you save a subscription in logo mode, use **Fetch logos**, or leave **Fetch logos after import** selected. For an existing or newly synced logo, it may also check the site for a dark version. A host name can include a subdomain specific to your organization. The sites that receive these requests apply their own privacy policies and may keep server logs. To avoid website icon requests for a subscription, leave its website and management link empty.
+Obolo makes these requests only while **Fetch logos from websites** is on in **Settings → General**. In the Mac App Store edition it starts off: Obolo requests no logos until you turn it on there or select **Allow** next to **Fetch logos** on the empty Home screen. In the direct-download edition it starts on. The setting applies to one Mac. It stays out of iCloud sync and JSON backups. Turn it off to stop all logo requests from that Mac. Logos already downloaded stay, and subscriptions without one show their initial.
+
+While it is on, Obolo can fetch a logo when you save a subscription in logo mode, use **Fetch logos**, or leave **Fetch logos after import** selected. For an existing or newly synced logo, it may also check the site for a dark version. A host name can include a subdomain specific to your organization. The sites that receive these requests apply their own privacy policies and may keep server logs. To avoid website icon requests for a single subscription, leave its website and management link empty.
 
 **Google icon lookup in the direct-download edition.** If the site’s icon is missing or small, the direct edition can also send Google the service domain and requested icon size. Google receives normal connection information, including your IP address. This fallback starts on. Turn it off in **Settings → General → Look up missing logos with Google** to use website icons alone. The Mac App Store edition uses the website lookup described above and has no Google fallback. [Google’s privacy policy](https://policies.google.com/privacy)
 
