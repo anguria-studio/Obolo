@@ -115,6 +115,100 @@ struct RingHitTests {
         #expect(touch == ["16.0", "16.0", "16.8", "31.0", "37.7", "242.4"])
     }
 
+    @Test("Tilted 3D isometric ring hits segments, lifted segments, and inner arcs accurately")
+    func tiltedHits() {
+        // 1. Even-height ring: every segment's top face is unoccluded and hits itself.
+        let evenAmounts = Array(repeating: 10.0, count: 6)
+        let evenClusters = Array(0..<6)
+        let (evenItems, evenArcs) = RingGeometry.layout(amounts: evenAmounts, categories: evenClusters)
+        let evenHeights = RingTilt.heights(evenAmounts)
+        let evenTilted = RingHitModel(items: evenItems, arcs: evenArcs, tilt: 1, heights: evenHeights)
+        #expect(evenTilted.hit(RingTilt.centre(1)) == nil)
+        for (index, item) in evenItems.enumerated() {
+            let p = RingTilt.project(radius: 120, degrees: middle(item), z: evenHeights[index], tilt: 1)
+            #expect(evenTilted.hit(p) == .item(index))
+        }
+
+        // 2. Variable-height sample library: lifted picked segment wins, and exposed segments & arcs hit cleanly.
+        let (items, arcs) = RingGeometry.layout(amounts: Self.amounts, categories: Self.clusters)
+        let heights = RingTilt.heights(Self.amounts)
+        let tilted = RingHitModel(items: items, arcs: arcs, tilt: 1, heights: heights)
+        #expect(tilted.hit(RingTilt.centre(1)) == nil)
+        // Biggest front-left segment (index 12) hits its own top face.
+        let bigPoint = RingTilt.project(radius: 120, degrees: middle(items[12]), z: heights[12], tilt: 1)
+        #expect(tilted.hit(bigPoint) == .item(12))
+
+        // Tapping the lifted top of a picked segment hits that picked segment even when neighbours are taller.
+        let picked = 9
+        let liftedModel = RingHitModel(items: items, arcs: arcs, grown: picked, tilt: 1, heights: heights)
+        let liftedPoint = RingTilt.project(radius: 125, degrees: middle(items[picked]), z: RingTilt.pickedLift + heights[picked], tilt: 1)
+        #expect(liftedModel.hit(liftedPoint) == .item(picked))
+
+        // Tapping an inner arc on the isometric floor hits that category.
+        let arcPoint = RingTilt.project(radius: 90, degrees: middle(arcs[0]), z: RingTilt.categoryHeight, tilt: 1)
+        #expect(tilted.hit(arcPoint) == .category(arcs[0].category))
+    }
+
+    @Test("The foremost wall or end cap wins even when there is another roof behind it")
+    func tiltedOcclusion() {
+        let amounts = Array(repeating: 10.0, count: 6)
+        let (items, arcs) = RingGeometry.layout(amounts: amounts, categories: Array(amounts.indices))
+        let heights = RingTilt.heights(amounts)
+        let ring = RingHitModel(items: items, arcs: arcs, tilt: 1, heights: heights)
+        // The visible part of item 2 here falls between the old quarter-height samples.
+        #expect(ring.hit(CGPoint(x: 311, y: 206)) == .item(2))
+        #expect(ring.hit(CGPoint(x: 91, y: 206)) == .item(3))
+
+        let raised = RingHitModel(items: items, arcs: arcs, grown: 1, tilt: 1, heights: heights)
+        let cap = RingTilt.project(radius: 120, degrees: items[1].end, z: 38, tilt: 1)
+        #expect(ring.hit(cap) == .item(2))
+        #expect(raised.hit(cap) == .item(1))
+    }
+
+    @Test("The amount dismisses a lifted front segment while the exposed wall stays tappable")
+    func tiltedReadout() {
+        let (items, arcs) = RingGeometry.layout(amounts: Self.amounts, categories: Self.clusters)
+        let ring = RingHitModel(items: items, arcs: arcs, grown: 12, tilt: 1, heights: RingTilt.heights(Self.amounts))
+        #expect(ring.hit(CGPoint(x: 201, y: 202)) == nil)
+        #expect(ring.hit(RingTilt.centre(1)) == nil)
+        #expect(ring.hit(CGPoint(x: 201, y: 240)) == .item(12))
+    }
+
+    @Test("A post-add highlight can be tapped on the raised roof and the expanded flat edge")
+    func addedSegments() {
+        let amounts = Array(repeating: 10.0, count: 6)
+        let (items, arcs) = RingGeometry.layout(amounts: amounts, categories: Array(amounts.indices))
+        let heights = RingTilt.heights(amounts)
+        let idle = RingHitModel(items: items, arcs: arcs, tilt: 1, heights: heights)
+        let single = RingHitModel(items: items, arcs: arcs, grown: 0, tilt: 1, heights: heights)
+        let batch = RingHitModel(items: items, arcs: arcs, tilt: 1, heights: heights, highlighted: [0, 5])
+        let flat = RingHitModel(items: items, arcs: arcs, highlighted: [0, 5])
+        let top = RingTilt.project(radius: 120, degrees: 30, z: 66, tilt: 1)
+        #expect(idle.hit(top) == nil)
+        #expect(single.hit(top) == .item(0))
+        for index in [0, 5] {
+            let angle = middle(items[index])
+            let roof = RingTilt.project(radius: 126, degrees: angle, z: 57.6, tilt: 1)
+            #expect(idle.hit(roof) == nil)
+            #expect(batch.hit(roof) == .item(index))
+            #expect(flat.hit(point(angle, 145)) == .item(index))
+        }
+        #expect(flat.hit(point(90, 145)) == nil)
+    }
+
+    @Test("Tilt can only claim a touch after it leaves the tap tolerance", arguments: [15, 20, 21])
+    func tapDrift(distance: Int) {
+        let start = CGPoint(x: 80, y: 186)
+        let end = CGPoint(x: 80, y: 186 + distance)
+        let now = Date()
+        var touch = ChartTouch()
+        touch.moved(from: start, to: start, at: now)
+        touch.moved(from: start, to: end, at: now.addingTimeInterval(0.1))
+        #expect(touch.exceededTapDrift == (distance > 20))
+        let tap = touch.lifted(from: start, to: end, at: now.addingTimeInterval(0.2))
+        #expect(tap == (distance > 20 ? nil : start))
+    }
+
     /// 1, 2, 6 and 12 categories; even, and with most of them thin.
     static let libraries: [([Double], [Int])] = [
         ([10], [0]),

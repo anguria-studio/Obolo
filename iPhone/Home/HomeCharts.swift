@@ -447,10 +447,13 @@ struct RailTicks: View, Equatable {
                 let isLit = category == cluster
                 let isHighlighted = isMulti && highlighted.contains(tick)
                 let length = (isLit || isHighlighted) ? RailGeometry.categoryLength : RailGeometry.length(tick: tick, around: index)
-                let color: Color = isActive || isLit || isHighlighted || cluster == activeCluster ? colors[at: cluster] ?? PhoneDS.Palette.lineStrong : PhoneDS.Palette.lineStrong
-                let opacity: Double = category != nil ? (isLit ? 1 : 0.5)
-                    : isMulti ? (isHighlighted ? 1 : 0.5)
-                    : index == nil ? 0.9 : isActive ? 1 : cluster == activeCluster ? 0.55 : 0.7
+                let isIdle = index == nil && category == nil && !isMulti
+                let color: Color = isIdle || isActive || isLit || isHighlighted || cluster == activeCluster
+                    ? colors[at: cluster] ?? PhoneDS.Palette.lineStrong
+                    : PhoneDS.Palette.lineStrong
+                let opacity: Double = category != nil ? (isLit ? 1 : 0.45)
+                    : isMulti ? (isHighlighted ? 1 : 0.45)
+                    : isIdle ? 0.85 : isActive ? 1 : cluster == activeCluster ? 0.55 : 0.45
                 let thickness: CGFloat = isActive || isHighlighted ? 3 : 2
                 Capsule()
                     .fill(color.opacity(opacity))
@@ -512,23 +515,26 @@ struct RulerTicks: View, Equatable {
 
 // MARK: - Ring
 
-/// The ring, ready to draw: its segments and the category arcs inside them.
+/// The ring, ready to draw: its segments, their 3D heights, and the category arcs inside them.
 struct RingModel: Equatable {
     let items: [RingGeometry.Run]
     let arcs: [RingGeometry.Run]
+    /// Extruded prism height of each item at `tilt = 1`, parallel to `items`.
+    let heights: [CGFloat]
     /// Each category's colour, by its index.
     let colors: [Int: Color]
 
     init(railItems: [HomeBreakdown.Item], clusters: [Int]) {
-        (items, arcs) = RingGeometry.layout(
-            amounts: railItems.map { NSDecimalNumber(decimal: $0.monthly).doubleValue }, categories: clusters
-        )
+        let amounts = railItems.map { NSDecimalNumber(decimal: $0.monthly).doubleValue }
+        (items, arcs) = RingGeometry.layout(amounts: amounts, categories: clusters)
+        heights = RingTilt.heights(amounts)
         colors = Dictionary(zip(clusters, railItems).map { ($0, PhoneDS.category($1.category.tint)) }, uniquingKeysWith: { first, _ in first })
     }
 }
 
-/// The subscriptions sunburst. A picked segment grows and is named in the centre; a
-/// category picked by its inner arc lights its segments together.
+/// The subscriptions blueprint ring, which tilts continuously into a 3D isometric ring
+/// (`tilt: 0…1`). Translucent tinted glass with `1 pt` vector edges matches `CubeChart`;
+/// a picked segment grows outward (and lifts vertically in 3D with dashed drop guides).
 struct RingChart: View, Equatable {
     /// The centre while something is picked.
     struct Centre: Equatable {
@@ -548,46 +554,61 @@ struct RingChart: View, Equatable {
     let centre: Centre?
     /// The launch build's clockwise sweep, 0…1.
     var sweep = 1.0
+    /// Continuous 2D Blueprint (`0`) → 3D Isometric (`1`) pitch (with drag rubber-band).
+    var tilt = 0.0
     /// Multiple recently added segments highlighted together while others dim.
     var highlighted: Set<Int> = []
     /// Newly added segments that spring in from the ring's center (Screen 77).
     var popIndices: Set<Int> = []
     @State private var popScale: CGFloat = 1
+    @State private var liftProgress: Double = 0
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     nonisolated static func == (lhs: RingChart, rhs: RingChart) -> Bool {
         lhs.ring == rhs.ring && lhs.selected == rhs.selected && lhs.category == rhs.category
             && lhs.activeCount == rhs.activeCount && lhs.centre == rhs.centre && lhs.sweep == rhs.sweep
-            && lhs.highlighted == rhs.highlighted && lhs.popIndices == rhs.popIndices
+            && lhs.tilt == rhs.tilt && lhs.highlighted == rhs.highlighted && lhs.popIndices == rhs.popIndices
     }
 
     /// What is picked, for the animations.
     private var pick: RingHit? { category.map(RingHit.category) ?? selected.map(RingHit.item) }
     private var isDimming: Bool { pick != nil || !highlighted.isEmpty }
+    private var clampedTilt: Double { RingTilt.clamped(tilt) }
 
     private func color(_ category: Int) -> Color { ring.colors[category] ?? PhoneDS.Palette.lineStrong }
 
     var body: some View {
+        let isLight = colorScheme == .light
         ZStack {
-            rings
-                // A thick circle traced clockwise from twelve reveals both rings, a grown
-                // segment included (radius 119 ± 35).
-                .mask {
-                    Circle()
-                        .trim(from: 0, to: sweep)
-                        .stroke(Color.black, lineWidth: 70)
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 238, height: 238)
-                        .position(RingGeometry.centre)
-                }
+            RingCanvas(
+                ring: ring,
+                selected: selected,
+                category: category,
+                highlighted: highlighted,
+                popIndices: popIndices,
+                sweep: sweep,
+                tilt: tilt,
+                popScale: popScale,
+                liftProgress: liftProgress,
+                isLight: isLight
+            )
             words
                 // Inside the ring: they grow only a little.
                 .dynamicTypeSize(...PhoneTextScale.chartCap)
         }
         .frame(width: ChartSpace.width, height: ChartSpace.height)
-        .animation(.easeOut(duration: 0.18), value: pick)
-        .animation(.easeOut(duration: 0.18), value: highlighted)
+        .onChange(of: pick, initial: true) { _, next in
+            let target: Double = next == nil ? 0 : 1
+            if reduceMotion {
+                liftProgress = target
+            } else {
+                withAnimation(.spring(duration: 0.34, bounce: 0)) {
+                    liftProgress = target
+                }
+            }
+        }
         .onChange(of: popIndices, initial: true) { _, next in
             guard !next.isEmpty else {
                 popScale = 1
@@ -601,63 +622,9 @@ struct RingChart: View, Equatable {
         .allowsHitTesting(false)
     }
 
-    private var rings: some View {
-        // Picked or highlighted segments keep their category arcs bright too.
-        let brightCategories: Set<Int>
-        if let category {
-            brightCategories = [category]
-        } else if let selected, let cat = ring.items[at: selected]?.category {
-            brightCategories = [cat]
-        } else if !highlighted.isEmpty {
-            brightCategories = Set(highlighted.compactMap { ring.items[at: $0]?.category })
-        } else {
-            brightCategories = []
-        }
-        return ZStack {
-            segments
-            ForEach(ring.arcs.indices, id: \.self) { index in
-                let arc = ring.arcs[index], thick = category == arc.category ? RingGeometry.arcSwell : 0
-                RingSector(
-                    start: arc.start, end: arc.end,
-                    inner: RingGeometry.categoryInner - thick, outer: RingGeometry.categoryOuter + thick,
-                    centre: RingGeometry.centre
-                )
-                .fill(color(arc.category).opacity(brightCategories.isEmpty || brightCategories.contains(arc.category) ? 1 : 0.25))
-            }
-        }
-    }
-
-    /// The subscription segments: full colour at rest, and a pick only dims the others.
-    private var segments: some View {
-        ZStack {
-            ForEach(ring.items.indices, id: \.self) { index in
-                let item = ring.items[index]
-                let isHighlighted = pick == nil && highlighted.contains(index)
-                let isLit = (category.map { $0 == item.category } ?? (selected == index)) || isHighlighted
-                let fill: Double = !isDimming || isLit ? 0.95 : 0.22
-                let stroke: Double = !isDimming ? 0.9 : isLit ? (category == nil ? 0.9 : 1) : (category == nil ? 0.3 : 0.2)
-                let shape = RingSector(
-                    start: item.start, end: item.end,
-                    inner: RingGeometry.inner,
-                    outer: (selected == index || isHighlighted) ? RingGeometry.pickedOuter : RingGeometry.outer,
-                    centre: RingGeometry.centre
-                )
-                shape
-                    .fill(color(item.category).opacity(fill))
-                    .overlay(shape.stroke(color(item.category).opacity(stroke), lineWidth: 1))
-                    .scaleEffect(
-                        popIndices.contains(index) ? popScale : 1,
-                        anchor: UnitPoint(
-                            x: RingGeometry.centre.x / ChartSpace.width,
-                            y: RingGeometry.centre.y / ChartSpace.height
-                        )
-                    )
-            }
-        }
-    }
-
     @ViewBuilder
     private var words: some View {
+        let t = clampedTilt
         ZStack {
             if let centre, centre.isBatchAdded {
                 VStack(spacing: 4) {
@@ -712,27 +679,392 @@ struct RingChart: View, Equatable {
                         .padding(.top, category == nil ? 4 : 5)
                 }
                 .frame(width: 160)
-                .offset(y: category == nil ? 0 : -11.5)
+                .padding(.vertical, 6)
+                .background {
+                    if t > 0.05 {
+                        Ellipse()
+                            .fill(PhoneDS.Palette.bg100.opacity(0.72 * t))
+                            .blur(radius: 10)
+                    }
+                }
+                .offset(y: category == nil ? 0 : -11.5 * CGFloat(1 - t))
                 .id(pick.map { "\($0)" })
                 .transition(.opacity)
             } else {
-                VStack(spacing: 0) {
+                VStack(spacing: 1) {
                     Text("Active")
-                        .font(PhoneDS.font(.sans, 13))
-                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .phoneLabel(size: 10)
                     Text("\(activeCount)")
-                        .font(PhoneDS.font(.sans, 34))
-                        .tracking(-0.68)
+                        .font(PhoneDS.font(.sans, 36 - 4 * CGFloat(t)))
+                        .tracking(-0.72)
                         .foregroundStyle(PhoneDS.Palette.ink)
                         .monospacedDigit()
                     Text("Subscriptions")
-                        .phoneLabel(size: 10)
+                        .phoneLabel(size: 9.5)
                 }
                 .transition(.opacity)
             }
         }
-        .position(x: RingGeometry.centre.x, y: RingGeometry.centre.y + 6)
+        .position(RingTilt.readoutCentre(tilt))
         .animation(.easeOut(duration: 0.15), value: pick)
+    }
+}
+
+/// Renders the Blueprint Ring (`tilt = 0`) and its continuous extrusion into the
+/// 3D Isometric Ring (`tilt = 1`) in a single vector Canvas pass.
+private struct RingCanvas: View, Animatable {
+    let ring: RingModel
+    let selected: Int?
+    let category: Int?
+    let highlighted: Set<Int>
+    let popIndices: Set<Int>
+    var sweep: Double
+    var tilt: Double
+    var popScale: CGFloat
+    var liftProgress: Double
+    let isLight: Bool
+
+    nonisolated var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<CGFloat, Double>> {
+        get { AnimatablePair(AnimatablePair(sweep, tilt), AnimatablePair(popScale, liftProgress)) }
+        set {
+            sweep = newValue.first.first
+            tilt = newValue.first.second
+            popScale = newValue.second.first
+            liftProgress = newValue.second.second
+        }
+    }
+
+    private var isDimming: Bool { selected != nil || category != nil || !highlighted.isEmpty }
+
+    private func categoryColor(_ category: Int) -> Color {
+        ring.colors[category] ?? PhoneDS.Palette.lineStrong
+    }
+
+    var body: some View {
+        let floorColor = PhoneDS.Palette.floorGrid
+        let edgeColor = PhoneDS.Palette.lineStrong
+        let accentColor = PhoneDS.Palette.accent
+        let backingColor = PhoneDS.Palette.bg200
+
+        Canvas { ctx, _ in
+            let t = RingTilt.clamped(tilt)
+            let zScale = RingTilt.zScale(tilt)
+            let sweepLimit = max(0, min(1, sweep)) * 360
+
+            // 1. Polar blueprint drafting grid (fades smoothly out as we pitch into isometric)
+            let polarAlpha = max(0, 1 - t * 1.25)
+            if polarAlpha > 0.01 {
+                drawPolarGrid(ctx: &ctx, floorColor: floorColor, edgeColor: edgeColor, alpha: polarAlpha)
+            }
+
+            // 2. Isometric square floor grid (fades smoothly in as we pitch into isometric)
+            let isoAlpha = min(1, max(0, (t - 0.08) / 0.72))
+            if isoAlpha > 0.01 {
+                drawIsometricFloor(ctx: &ctx, floorColor: floorColor, edgeColor: edgeColor, alpha: isoAlpha)
+            }
+
+            // 3. Twelve o'clock signal-orange origin tick
+            var origin = Path()
+            origin.move(to: RingTilt.project(radius: 144, degrees: 0, z: 0, tilt: tilt))
+            origin.addLine(to: RingTilt.project(radius: 153, degrees: 0, z: 0, tilt: tilt))
+            ctx.stroke(origin, with: .color(accentColor), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+
+            // 4. Inner category arcs
+            let brightCategories = resolveBrightCategories()
+            drawCategoryArcs(
+                ctx: &ctx,
+                brightCategories: brightCategories,
+                sweepLimit: sweepLimit,
+                zScale: zScale,
+                backingColor: backingColor
+            )
+
+            // 5. Outer subscription segments (2D glass sectors when flat, 3D extruded prisms when tilted)
+            drawSegments(
+                ctx: &ctx,
+                sweepLimit: sweepLimit,
+                zScale: zScale,
+                backingColor: backingColor
+            )
+        }
+        .frame(width: ChartSpace.width, height: ChartSpace.height)
+    }
+
+    private func resolveBrightCategories() -> Set<Int> {
+        if let category { return [category] }
+        if let selected, let cat = ring.items[at: selected]?.category { return [cat] }
+        if !highlighted.isEmpty { return Set(highlighted.compactMap { ring.items[at: $0]?.category }) }
+        return []
+    }
+
+    private func drawPolarGrid(ctx: inout GraphicsContext, floorColor: Color, edgeColor: Color, alpha: Double) {
+        let gridOpacity = (isLight ? 0.85 : 0.75) * alpha
+        let outerR = RingTilt.blueprintOuterRadius
+
+        // 12 radial drafting lines
+        for index in 0..<12 {
+            let deg = Double(index) * 30
+            var path = Path()
+            path.move(to: RingTilt.project(radius: 78, degrees: deg, z: 0, tilt: tilt))
+            path.addLine(to: RingTilt.project(radius: outerR, degrees: deg, z: 0, tilt: tilt))
+            ctx.stroke(path, with: .color(floorColor.opacity(gridOpacity)), lineWidth: 1)
+        }
+        // Concentric guide ellipses (projected cleanly as tilt begins)
+        for radius in [78.0, 99.0, 141.0] as [CGFloat] {
+            let path = closedEllipsePath(radius: radius, z: 0)
+            ctx.stroke(path, with: .color(floorColor.opacity(gridOpacity)), lineWidth: 1)
+        }
+        // Dashed outer drafting perimeter (matches CubeChart's [3, 4] dash)
+        let outerPath = closedEllipsePath(radius: outerR, z: 0)
+        ctx.stroke(
+            outerPath,
+            with: .color(edgeColor.opacity((isLight ? 0.9 : 0.8) * alpha)),
+            style: StrokeStyle(lineWidth: 1, dash: [3, 4])
+        )
+    }
+
+    private func drawIsometricFloor(ctx: inout GraphicsContext, floorColor: Color, edgeColor: Color, alpha: Double) {
+        let grid = RingTilt.floorGrid(tilt: tilt)
+        var linesPath = Path()
+        for (from, to) in grid.lines {
+            linesPath.move(to: from)
+            linesPath.addLine(to: to)
+        }
+        ctx.stroke(linesPath, with: .color(floorColor.opacity(alpha)), lineWidth: 1)
+
+        let outline = polygonPath(grid.outline)
+        ctx.stroke(
+            outline,
+            with: .color(edgeColor.opacity(alpha)),
+            style: StrokeStyle(lineWidth: 1, lineJoin: .round, dash: [3, 4])
+        )
+
+        // Reference floor circle under the extruded ring
+        let floorCircle = closedEllipsePath(radius: 141, z: 0)
+        ctx.stroke(
+            floorCircle,
+            with: .color(floorColor.opacity(0.75 * alpha)),
+            style: StrokeStyle(lineWidth: 1, dash: [2, 3])
+        )
+    }
+
+    private func drawCategoryArcs(
+        ctx: inout GraphicsContext,
+        brightCategories: Set<Int>,
+        sweepLimit: Double,
+        zScale: CGFloat,
+        backingColor: Color
+    ) {
+        let is3D = zScale > 0.015
+        struct DrawnArc {
+            let category: Int
+            let sub: RingTilt.SubArc
+            let inner: CGFloat
+            let outer: CGFloat
+            let isLit: Bool
+        }
+        var pieces: [DrawnArc] = []
+        for arc in ring.arcs {
+            guard arc.start < sweepLimit else { continue }
+            let end = min(arc.end, sweepLimit)
+            guard end > arc.start else { continue }
+            let swell = (category == arc.category ? RingGeometry.arcSwell * CGFloat(liftProgress) : 0)
+            let isLit = brightCategories.isEmpty || brightCategories.contains(arc.category)
+            if is3D {
+                for sub in RingTilt.splitArc(start: arc.start, end: end) {
+                    pieces.append(DrawnArc(
+                        category: arc.category, sub: sub,
+                        inner: RingGeometry.categoryInner - swell, outer: RingGeometry.categoryOuter + swell,
+                        isLit: isLit
+                    ))
+                }
+            } else {
+                let sub = RingTilt.SubArc(start: arc.start, end: end, hasStartCap: true, hasEndCap: true, depth: 0)
+                pieces.append(DrawnArc(
+                    category: arc.category, sub: sub,
+                    inner: RingGeometry.categoryInner - swell, outer: RingGeometry.categoryOuter + swell,
+                    isLit: isLit
+                ))
+            }
+        }
+        if is3D {
+            pieces.sort { $0.sub.depth < $1.sub.depth }
+        }
+        for piece in pieces {
+            let color = categoryColor(piece.category)
+            if is3D {
+                drawPrism(
+                    ctx: &ctx,
+                    prism: RingTilt.Prism(
+                        sub: piece.sub, inner: piece.inner, outer: piece.outer,
+                        base: 0, top: RingTilt.categoryHeight, tilt: tilt
+                    ),
+                    color: color, backingColor: backingColor,
+                    isLit: false, isDim: !piece.isLit, isCategoryCollar: true
+                )
+            } else {
+                let path = flatSectorPath(start: piece.sub.start, end: piece.sub.end, inner: piece.inner, outer: piece.outer)
+                let fillOp = piece.isLit ? (isLight ? 0.50 : 0.55) : 0.15
+                let strokeOp = piece.isLit ? 0.95 : 0.25
+                if isLight, piece.isLit { ctx.fill(path, with: .color(backingColor.opacity(0.65))) }
+                ctx.fill(path, with: .color(color.opacity(fillOp)))
+                ctx.stroke(path, with: .color(color.opacity(strokeOp)), style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+            }
+        }
+    }
+
+    private func drawSegments(
+        ctx: inout GraphicsContext,
+        sweepLimit: Double,
+        zScale: CGFloat,
+        backingColor: Color
+    ) {
+        let is3D = zScale > 0.015
+
+        let pieces = RingTilt.pieces(
+            items: ring.items, heights: ring.heights, selected: selected, category: category,
+            highlighted: highlighted, is3D: is3D, sweepLimit: sweepLimit,
+            liftProgress: CGFloat(liftProgress), popIndices: popIndices, popScale: popScale
+        )
+        for piece in pieces {
+            let color = categoryColor(ring.items[piece.index].category)
+            let isDim = isDimming && !piece.isLit
+
+            if is3D {
+                // Dashed floor footprint & drop-guides under a lifted 3D segment
+                if piece.lift > 1, zScale > 0.15 {
+                    let dropAlpha = Double(min(1, piece.lift / RingTilt.pickedLift)) * Double(min(1, zScale))
+                    let footOut = RingTilt.arcPoints(radius: RingGeometry.outer, sub: piece.sub, z: 0, tilt: tilt)
+                    let footIn = RingTilt.arcPoints(radius: RingGeometry.inner, sub: piece.sub, z: 0, tilt: tilt)
+                    let footPath = polygonPath(footOut + footIn.reversed())
+                    ctx.stroke(
+                        footPath,
+                        with: .color(color.opacity(0.45 * dropAlpha)),
+                        style: StrokeStyle(lineWidth: 1, dash: [2, 3])
+                    )
+                    if piece.sub.hasStartCap {
+                        var drop = Path()
+                        drop.move(to: RingTilt.project(radius: RingGeometry.outer, degrees: piece.sub.start, z: 0, tilt: tilt))
+                        drop.addLine(to: RingTilt.project(radius: piece.outer, degrees: piece.sub.start, z: piece.lift, tilt: tilt))
+                        ctx.stroke(drop, with: .color(color.opacity(0.55 * dropAlpha)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    }
+                    if piece.sub.hasEndCap {
+                        var drop = Path()
+                        drop.move(to: RingTilt.project(radius: RingGeometry.outer, degrees: piece.sub.end, z: 0, tilt: tilt))
+                        drop.addLine(to: RingTilt.project(radius: piece.outer, degrees: piece.sub.end, z: piece.lift, tilt: tilt))
+                        ctx.stroke(drop, with: .color(color.opacity(0.55 * dropAlpha)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    }
+                }
+
+                drawPrism(
+                    ctx: &ctx, prism: piece.prism(tilt: tilt),
+                    color: color, backingColor: backingColor,
+                    isLit: piece.isLit && isDimming, isDim: isDim, isCategoryCollar: false
+                )
+            } else {
+                let path = flatSectorPath(start: piece.sub.start, end: piece.sub.end, inner: piece.inner, outer: piece.outer)
+                let fillOp: Double = if isDim {
+                    0.10
+                } else if piece.isLit && isDimming {
+                    isLight ? 0.56 : 0.62
+                } else {
+                    isLight ? 0.26 : 0.30
+                }
+                let strokeOp: Double = if isDim {
+                    0.28
+                } else if piece.isLit && isDimming {
+                    1.0
+                } else {
+                    isLight ? 0.85 : 0.95
+                }
+                let strokeW: CGFloat = (piece.isLit && isDimming) ? 1.5 : 1.0
+                if isLight, !isDim { ctx.fill(path, with: .color(backingColor.opacity(0.72))) }
+                ctx.fill(path, with: .color(color.opacity(fillOp)))
+                ctx.stroke(path, with: .color(color.opacity(strokeOp)), style: StrokeStyle(lineWidth: strokeW, lineJoin: .round))
+            }
+        }
+    }
+
+    private func drawPrism(
+        ctx: inout GraphicsContext,
+        prism: RingTilt.Prism,
+        color: Color, backingColor: Color,
+        isLit: Bool, isDim: Bool, isCategoryCollar: Bool
+    ) {
+        let topOp: Double = isCategoryCollar
+            ? (isDim ? 0.14 : (isLight ? 0.44 : 0.50))
+            : (isLit ? (isLight ? 0.56 : 0.62) : (isDim ? 0.10 : (isLight ? 0.24 : 0.30)))
+        let frontOp: Double = isCategoryCollar
+            ? (isDim ? 0.16 : (isLight ? 0.50 : 0.58))
+            : (isLit ? (isLight ? 0.68 : 0.76) : (isDim ? 0.13 : (isLight ? 0.36 : 0.42)))
+        let sideOp: Double = isCategoryCollar
+            ? (isDim ? 0.12 : 0.35)
+            : (isLit ? 0.50 : (isDim ? 0.08 : (isLight ? 0.24 : 0.22)))
+        let edgeOp: Double = isLit ? 1.0 : (isDim ? 0.26 : (isLight ? 0.82 : 0.95))
+        let lineW: CGFloat = isLit ? 1.35 : 1.0
+
+        func fillFace(_ path: Path, opacity: Double) {
+            if isLight, !isDim {
+                ctx.fill(path, with: .color(backingColor.opacity(0.72)))
+            }
+            ctx.fill(path, with: .color(color.opacity(opacity)))
+        }
+
+        func strokeOpen(_ pts: [CGPoint], opacity: Double) {
+            guard let first = pts.first else { return }
+            var path = Path()
+            path.move(to: first)
+            for point in pts.dropFirst() { path.addLine(to: point) }
+            ctx.stroke(path, with: .color(color.opacity(opacity)), style: StrokeStyle(lineWidth: lineW, lineCap: .round, lineJoin: .round))
+        }
+
+        fillFace(polygonPath(prism.innerWall), opacity: sideOp)
+        strokeOpen(prism.bottomIn, opacity: edgeOp * 0.65)
+        strokeOpen(prism.topIn, opacity: edgeOp * 0.85)
+
+        // Real slice boundaries only. Tangent splits have no cap or radial stroke.
+        for points in [prism.startCap, prism.endCap].compactMap({ $0 }) {
+            let cap = polygonPath(points)
+            fillFace(cap, opacity: sideOp * 1.15)
+            ctx.stroke(cap, with: .color(color.opacity(edgeOp * 0.9)), style: StrokeStyle(lineWidth: lineW, lineJoin: .round))
+        }
+
+        fillFace(polygonPath(prism.outerWall), opacity: frontOp)
+        strokeOpen(prism.bottomOut, opacity: edgeOp * 0.85)
+        strokeOpen(prism.topOut, opacity: edgeOp)
+
+        fillFace(polygonPath(prism.roof), opacity: topOp)
+        strokeOpen(prism.topOut, opacity: edgeOp)
+        strokeOpen(prism.topIn, opacity: edgeOp * 0.9)
+        if let cap = prism.startCap { strokeOpen([cap[0], cap[1]], opacity: edgeOp) }
+        if let cap = prism.endCap { strokeOpen([cap[0], cap[1]], opacity: edgeOp) }
+    }
+
+    private func flatSectorPath(start: Double, end: Double, inner: CGFloat, outer: CGFloat) -> Path {
+        let centre = RingTilt.centre(tilt)
+        let rScale = RingTilt.radiusScale(tilt)
+        let from = Angle.degrees(start - 90), to = Angle.degrees(end - 90)
+        var path = Path()
+        path.addArc(center: centre, radius: outer * rScale, startAngle: from, endAngle: to, clockwise: false)
+        path.addArc(center: centre, radius: inner * rScale, startAngle: to, endAngle: from, clockwise: true)
+        path.closeSubpath()
+        return path
+    }
+
+    private func closedEllipsePath(radius: CGFloat, z: CGFloat) -> Path {
+        let pts = (0..<72).map { step in
+            RingTilt.project(radius: radius, degrees: Double(step) * 5, z: z, tilt: tilt)
+        }
+        return polygonPath(pts)
+    }
+
+    private func polygonPath(_ points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() { path.addLine(to: point) }
+        path.closeSubpath()
+        return path
     }
 }
 

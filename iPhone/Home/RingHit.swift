@@ -31,30 +31,94 @@ struct RingHitModel: Equatable {
     let shares: [Share]
     /// The segment that has grown, if one has.
     let grown: Int?
+    /// Current 3D tilt (`0` flat Blueprint → `1` Isometric).
+    let tilt: Double
+    /// Extruded height of each item at `tilt = 1` (parallel to `items`).
+    let heights: [CGFloat]
+    /// Picked category arc, if one is lifted in 3D.
+    let category: Int?
+    let highlighted: Set<Int>
 
-    init(items: [RingGeometry.Run], arcs: [RingGeometry.Run], grown: Int? = nil) {
+    init(
+        items: [RingGeometry.Run],
+        arcs: [RingGeometry.Run],
+        grown: Int? = nil,
+        tilt: Double = 0,
+        heights: [CGFloat] = [],
+        category: Int? = nil,
+        highlighted: Set<Int> = []
+    ) {
         self.items = items
         self.grown = grown
+        self.tilt = tilt
+        self.heights = heights
+        self.category = category
+        self.highlighted = highlighted
         shares = Self.shares(arcs)
     }
 
     func hit(_ point: CGPoint) -> RingHit? {
+        if tilt <= 0.001 {
+            return hitFlat(point)
+        }
+        return hitTilted(point)
+    }
+
+    private func hitFlat(_ point: CGPoint) -> RingHit? {
         let dx = point.x - RingGeometry.centre.x, dy = point.y - RingGeometry.centre.y
         let radius = hypot(dx, dy)
         var degrees = atan2(Double(dx), Double(-dy)) * 180 / .pi
         if degrees < 0 { degrees += 360 }
         guard radius >= Self.arcInner else { return nil }
         if radius < Self.arcOuter {
-            return shares.first { share in
-                [degrees - 360, degrees, degrees + 360].contains { share.start <= $0 && $0 < share.end }
-            }.map { .category($0.category) }
+            return arcHit(degrees: degrees)
         }
+        return itemHit(radius: radius, degrees: degrees)
+    }
+
+    private func hitTilted(_ point: CGPoint) -> RingHit? {
+        if grown != nil || category != nil || !highlighted.isEmpty {
+            let centre = RingTilt.readoutCentre(tilt)
+            // A 44 pt high target over the amount, tapered near the exposed side walls.
+            if hypot((point.x - centre.x) / 80, (point.y - centre.y) / 22) <= 1 { return nil }
+        }
+
+        // Test actual faces before giving half of each gap to its neighbours.
+        // A foreground wall can cover a roof that was painted earlier.
+        for includeGaps in [false, true] {
+            let pieces = RingTilt.pieces(
+                items: items, heights: heights, selected: grown, category: category,
+                highlighted: highlighted, is3D: true, includeGaps: includeGaps
+            )
+            for piece in pieces.reversed() where piece.prism(tilt: tilt).contains(point) {
+                return .item(piece.index)
+            }
+        }
+
+        // Keep the enlarged touch bands around the thin category collar.
+        for z in [RingTilt.categoryHeight, RingTilt.categoryHeight * 0.5, 0] as [CGFloat] {
+            let arcPolar = RingTilt.unproject(point, atZ: z, tilt: tilt)
+            if arcPolar.radius >= Self.arcInner, arcPolar.radius < Self.arcOuter {
+                return arcHit(degrees: arcPolar.degrees)
+            }
+        }
+        return nil
+    }
+
+    private func arcHit(degrees: Double) -> RingHit? {
+        shares.first { share in
+            [degrees - 360, degrees, degrees + 360].contains { share.start <= $0 && $0 < share.end }
+        }.map { .category($0.category) }
+    }
+
+    private func itemHit(radius: CGFloat, degrees: Double) -> RingHit? {
         // The gaps go half to either neighbour.
         var cursor = 0.0
         for (index, run) in items.enumerated() {
             defer { cursor += run.sweep }
             guard run.sweep > 0, degrees >= cursor, degrees < cursor + run.sweep || index == items.count - 1 else { continue }
-            return radius <= (index == grown ? RingGeometry.pickedOuter : RingGeometry.outer) ? .item(index) : nil
+            let expanded = index == grown || highlighted.contains(index)
+            return radius <= (expanded ? RingGeometry.pickedOuter : RingGeometry.outer) ? .item(index) : nil
         }
         return nil
     }
