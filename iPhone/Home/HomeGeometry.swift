@@ -531,6 +531,171 @@ enum RingGeometry {
     }
 }
 
+/// Continuous projection between the flat 2D Blueprint Ring (`tilt = 0`) and the
+/// 3D Isometric Ring (`tilt = 1`, matching `CubeGeometry`'s 30° isometric pitch).
+enum RingTilt {
+    /// Isometric vertical foreshortening: `0.5 / 0.8660254` (exact match to `CubeGeometry.iso`).
+    static let isometricYScale: CGFloat = 0.5 / 0.866_025_4
+    /// Camera pitch angle at `tilt = 1` (~54.7356°).
+    static let maxPitch: Double = acos(Double(isometricYScale))
+    /// Vertical drag distance (in chart-space points) for a full 0 → 1 tilt.
+    static let dragDistance: CGFloat = 110
+    /// Overscroll rubber-band factor past 0 or 1 while dragging.
+    static let rubberBand: Double = 0.15
+    /// Minimum and maximum extruded heights (at `tilt = 1`) for subscription prisms.
+    static let minimumHeight: CGFloat = 16
+    static let maximumHeight: CGFloat = 42
+    static let categoryHeight: CGFloat = 6
+    /// Vertical lift (at `tilt = 1`) for a picked subscription or category.
+    static let pickedLift: CGFloat = 24
+    static let categoryLift: CGFloat = 12
+    /// Half-side of the isometric floor diamond (in floor units); fits inside `x: 59…343`,
+    /// staying clear of the rail's touch strip (`x >= 350`).
+    static let floorHalf: CGFloat = 82
+    static let floorLines = 6
+    /// Outer radius of the 2D polar drafting perimeter (`201 + 148 = 349 < 350`).
+    static let blueprintOuterRadius: CGFloat = 148
+
+    /// Clamps a raw tilt (including drag rubber-band) to `0…1`.
+    static func clamped(_ tilt: Double) -> Double {
+        min(1, max(0, tilt))
+    }
+
+    /// Maps an active vertical drag (`dy`, positive downwards) from `start` into a tilt value
+    /// with gentle rubber-banding past `0` and `1`.
+    static func dragged(from start: Double, dy: CGFloat) -> Double {
+        let raw = start + Double(dy / dragDistance)
+        if raw < 0 { return raw * rubberBand }
+        if raw > 1 { return 1 + (raw - 1) * rubberBand }
+        return raw
+    }
+
+    /// Snaps a tilt gesture on release to `0` (flat) or `1` (isometric), using velocity prediction.
+    static func snapped(from start: Double, dy: CGFloat, predictedDy: CGFloat) -> Double {
+        let current = start + Double(dy / dragDistance)
+        let predicted = start + Double(predictedDy / dragDistance)
+        let target = current * 0.4 + predicted * 0.6
+        return target >= 0.45 ? 1 : 0
+    }
+
+    /// Vertical foreshortening factor (`1.0` flat → `0.57735` isometric).
+    static func yScale(_ tilt: Double) -> CGFloat {
+        let angle = max(0, min(1.08, tilt)) * maxPitch
+        return CGFloat(cos(angle))
+    }
+
+    /// Extrusion factor (`0.0` flat → `1.0` isometric); never negative during overscroll.
+    static func zScale(_ tilt: Double) -> CGFloat {
+        let angle = max(0, min(1.08, tilt)) * maxPitch
+        return CGFloat(sin(angle) / sin(maxPitch))
+    }
+
+    /// Radius scale: `1.0` flat (preserving exact `RingGeometry` radii) → `0.95` isometric.
+    static func radiusScale(_ tilt: Double) -> CGFloat {
+        1 - 0.05 * CGFloat(clamped(tilt))
+    }
+
+    /// Centre shifts gently down as the prisms extrude upward, keeping the ring visually centred.
+    static func centre(_ tilt: Double) -> CGPoint {
+        CGPoint(x: RingGeometry.centre.x, y: RingGeometry.centre.y + 18 * CGFloat(clamped(tilt)))
+    }
+
+    /// Extruded height (at `tilt = 1`) for each subscription amount, stepped by `sqrt(amount / max)`.
+    static func heights(_ amounts: [Double]) -> [CGFloat] {
+        let maximum = amounts.max() ?? 0
+        guard maximum > 0 else { return amounts.map { _ in minimumHeight } }
+        let span = maximumHeight - minimumHeight
+        return amounts.map { amount in
+            let ratio = max(0, min(1, amount / maximum))
+            return minimumHeight + span * CGFloat(ratio.squareRoot())
+        }
+    }
+
+    /// Projects a cylindrical point `(radius, degrees clockwise from 12, z)` into chart space.
+    static func project(radius: CGFloat, degrees: Double, z: CGFloat, tilt: Double) -> CGPoint {
+        let rad = (degrees - 90) * .pi / 180
+        let c = centre(tilt)
+        let r = radius * radiusScale(tilt)
+        return CGPoint(
+            x: c.x + CGFloat(cos(rad)) * r,
+            y: c.y + CGFloat(sin(rad)) * r * yScale(tilt) - z * zScale(tilt)
+        )
+    }
+
+    /// Projects a diamond floor-grid coordinate `(u, v)` into chart space at the current `tilt`.
+    static func projectFloor(_ u: CGFloat, _ v: CGFloat, tilt: Double) -> CGPoint {
+        let c = centre(tilt)
+        let x = (u - v) * 0.866_025_4
+        let y = (u + v) * 0.866_025_4
+        return CGPoint(x: c.x + x, y: c.y + y * yScale(tilt))
+    }
+
+    /// Unprojects a chart-space point onto the horizontal plane at elevation `z`, returning
+    /// `(radius, degrees clockwise from 12)` in unscaled `RingGeometry` coordinates.
+    static func unproject(_ point: CGPoint, atZ z: CGFloat = 0, tilt: Double) -> (radius: CGFloat, degrees: Double) {
+        let c = centre(tilt)
+        let rScale = max(0.01, radiusScale(tilt))
+        let ys = max(0.01, yScale(tilt))
+        let dx = (point.x - c.x) / rScale
+        let dy = ((point.y + z * zScale(tilt)) - c.y) / (ys * rScale)
+        let radius = hypot(dx, dy)
+        var degrees = atan2(Double(dx), Double(-dy)) * 180 / .pi
+        if degrees < 0 { degrees += 360 }
+        return (radius, degrees)
+    }
+
+    /// The isometric square floor grid lines and dashed perimeter at `tilt`.
+    static func floorGrid(tilt: Double) -> (lines: [(CGPoint, CGPoint)], outline: [CGPoint]) {
+        let low = -floorHalf, high = floorHalf
+        let step = (high - low) / CGFloat(floorLines)
+        var lines: [(CGPoint, CGPoint)] = []
+        for index in 0...floorLines {
+            let t = low + step * CGFloat(index)
+            lines.append((projectFloor(t, low, tilt: tilt), projectFloor(t, high, tilt: tilt)))
+            lines.append((projectFloor(low, t, tilt: tilt), projectFloor(high, t, tilt: tilt)))
+        }
+        let outline = [
+            projectFloor(low, low, tilt: tilt),
+            projectFloor(high, low, tilt: tilt),
+            projectFloor(high, high, tilt: tilt),
+            projectFloor(low, high, tilt: tilt),
+        ]
+        return (lines, outline)
+    }
+
+    /// Splits an arc at horizontal silhouette tangents (`90°` and `270°` clockwise from 12)
+    /// so back segments render strictly before front segments with no artificial seam.
+    struct SubArc: Equatable {
+        let start: Double
+        let end: Double
+        let hasStartCap: Bool
+        let hasEndCap: Bool
+        /// `-1` at 12 o'clock (furthest back), `+1` at 6 o'clock (closest front).
+        let depth: Double
+    }
+
+    static func splitArc(start: Double, end: Double) -> [SubArc] {
+        guard end > start else { return [] }
+        var cuts = [start, end]
+        for boundary in [90.0, 270.0] where start < boundary && boundary < end {
+            cuts.append(boundary)
+        }
+        cuts.sort()
+        return (0..<(cuts.count - 1)).map { index in
+            let s = cuts[index], e = cuts[index + 1]
+            let mid = (s + e) / 2
+            let depth = sin((mid - 90) * .pi / 180)
+            return SubArc(
+                start: s,
+                end: e,
+                hasStartCap: index == 0,
+                hasEndCap: index == cuts.count - 2,
+                depth: depth
+            )
+        }
+    }
+}
+
 // MARK: - Months
 
 /// Twelve columns along the year, sized by what each month charges.

@@ -115,6 +115,40 @@ struct RingHitTests {
         #expect(touch == ["16.0", "16.0", "16.8", "31.0", "37.7", "242.4"])
     }
 
+    @Test("Tilted 3D isometric ring hits segments, lifted segments, and inner arcs accurately")
+    func tiltedHits() {
+        // 1. Even-height ring: every segment's top face is unoccluded and hits itself.
+        let evenAmounts = Array(repeating: 10.0, count: 6)
+        let evenClusters = Array(0..<6)
+        let (evenItems, evenArcs) = RingGeometry.layout(amounts: evenAmounts, categories: evenClusters)
+        let evenHeights = RingTilt.heights(evenAmounts)
+        let evenTilted = RingHitModel(items: evenItems, arcs: evenArcs, tilt: 1, heights: evenHeights)
+        #expect(evenTilted.hit(RingTilt.centre(1)) == nil)
+        for (index, item) in evenItems.enumerated() {
+            let p = RingTilt.project(radius: 120, degrees: middle(item), z: evenHeights[index], tilt: 1)
+            #expect(evenTilted.hit(p) == .item(index))
+        }
+
+        // 2. Variable-height sample library: lifted picked segment wins, and exposed segments & arcs hit cleanly.
+        let (items, arcs) = RingGeometry.layout(amounts: Self.amounts, categories: Self.clusters)
+        let heights = RingTilt.heights(Self.amounts)
+        let tilted = RingHitModel(items: items, arcs: arcs, tilt: 1, heights: heights)
+        #expect(tilted.hit(RingTilt.centre(1)) == nil)
+        // Biggest front-left segment (index 12) hits its own top face.
+        let bigPoint = RingTilt.project(radius: 120, degrees: middle(items[12]), z: heights[12], tilt: 1)
+        #expect(tilted.hit(bigPoint) == .item(12))
+
+        // Tapping the lifted top of a picked segment hits that picked segment even when neighbours are taller.
+        let picked = 9
+        let liftedModel = RingHitModel(items: items, arcs: arcs, grown: picked, tilt: 1, heights: heights)
+        let liftedPoint = RingTilt.project(radius: 125, degrees: middle(items[picked]), z: RingTilt.pickedLift + heights[picked], tilt: 1)
+        #expect(liftedModel.hit(liftedPoint) == .item(picked))
+
+        // Tapping an inner arc on the isometric floor hits that category.
+        let arcPoint = RingTilt.project(radius: 90, degrees: middle(arcs[0]), z: RingTilt.categoryHeight, tilt: 1)
+        #expect(tilted.hit(arcPoint) == .category(arcs[0].category))
+    }
+
     /// 1, 2, 6 and 12 categories; even, and with most of them thin.
     static let libraries: [([Double], [Int])] = [
         ([10], [0]),

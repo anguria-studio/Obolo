@@ -350,4 +350,59 @@ struct HomeGeometryTests {
         #expect(HomeText.split("-") == ("", "-", ""))
         #expect(HomeText.signedWhole(-3.2, currency: "EUR", locale: Locale(identifier: "en_IE")).hasPrefix("−"))
     }
+
+    @Test("Ring tilt interpolates smoothly from flat Blueprint to Cube's isometric angle and stays clear of the rail")
+    func ringTiltProjection() {
+        #expect(abs(RingTilt.yScale(0) - 1) < 0.000_1)
+        #expect(abs(RingTilt.zScale(0)) < 0.000_1)
+        #expect(abs(RingTilt.yScale(1) - RingTilt.isometricYScale) < 0.000_1)
+        #expect(abs(RingTilt.zScale(1) - 1) < 0.000_1)
+        #expect(RingTilt.zScale(-0.1) == 0)
+
+        // Projection & unprojection round-trip cleanly across tilts and elevations.
+        for tilt in [0.0, 0.35, 0.7, 1.0] {
+            for deg in [0.0, 45, 90, 180, 270, 315] {
+                let p = RingTilt.project(radius: 120, degrees: deg, z: 18, tilt: tilt)
+                let back = RingTilt.unproject(p, atZ: 18, tilt: tilt)
+                #expect(abs(back.radius - 120) < 0.01)
+                let diff = abs(back.degrees - deg)
+                #expect(min(diff, 360 - diff) < 0.01)
+            }
+        }
+
+        // The isometric floor grid and 2D blueprint outer ring both stay clear of the rail's touch strip.
+        #expect(RingGeometry.centre.x + RingTilt.blueprintOuterRadius < RailGeometry.ringStrip.minX)
+        let floor = RingTilt.floorGrid(tilt: 1)
+        #expect(floor.outline.allSatisfy { !RailGeometry.ringStrip.contains($0) && $0.x > 16 })
+    }
+
+    @Test("Ring tilt drag rubber-bands past 0 and 1, and snaps using velocity prediction")
+    func ringTiltGesture() {
+        #expect(RingTilt.dragged(from: 0, dy: 0) == 0)
+        #expect(abs(RingTilt.dragged(from: 0, dy: RingTilt.dragDistance) - 1) < 0.000_1)
+        #expect(RingTilt.dragged(from: 0, dy: -40) < 0 && RingTilt.dragged(from: 0, dy: -40) > -0.1)
+        #expect(RingTilt.dragged(from: 1, dy: 40) > 1 && RingTilt.dragged(from: 1, dy: 40) < 1.1)
+        #expect(RingTilt.snapped(from: 0, dy: 60, predictedDy: 90) == 1)
+        #expect(RingTilt.snapped(from: 0, dy: 20, predictedDy: 25) == 0)
+        #expect(RingTilt.snapped(from: 1, dy: -60, predictedDy: -100) == 0)
+        #expect(RingTilt.snapped(from: 1, dy: -15, predictedDy: -20) == 1)
+    }
+
+    @Test("Arc tangent splitting avoids artificial seams while ordering back-to-front")
+    func ringTiltSplitArc() {
+        // An arc crossing 270° splits into two contiguous pieces with end-caps only at real boundaries.
+        let across = RingTilt.splitArc(start: 160, end: 320)
+        #expect(across.count == 2)
+        #expect(across[0].start == 160 && across[0].end == 270 && across[0].hasStartCap && !across[0].hasEndCap)
+        #expect(across[1].start == 270 && across[1].end == 320 && !across[1].hasStartCap && across[1].hasEndCap)
+        // Front half (160…270) is closer to viewer (higher depth) than back half (270…320).
+        #expect(across[0].depth > across[1].depth)
+
+        // An arc spanning both 90° and 270° splits into three pieces, end-caps only on outer ends.
+        let wide = RingTilt.splitArc(start: 20, end: 340)
+        #expect(wide.count == 3)
+        #expect(wide[0].hasStartCap && !wide[0].hasEndCap)
+        #expect(!wide[1].hasStartCap && !wide[1].hasEndCap)
+        #expect(!wide[2].hasStartCap && wide[2].hasEndCap)
+    }
 }

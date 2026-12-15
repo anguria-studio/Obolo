@@ -1,7 +1,7 @@
 import OboloCore
 import SwiftUI
 
-/// Subs owns the ring taps and the rail scrub.
+/// Subs owns the ring taps, the vertical 2D ↔ 3D tilt drag, and the rail scrub.
 struct HomeSubsChart: View {
     let figures: HomeFigures
     let ring: RingModel
@@ -10,8 +10,27 @@ struct HomeSubsChart: View {
     let onSettings: () -> Void
 
     @State private var drag: ChartDrag?
+    @State private var tilt: Double = 0
+    @State private var ringFinger = RingFinger()
     @GestureState private var touching = false
+    @GestureState private var ringTouching = false
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    @MainActor
+    private final class RingFinger {
+        var touch = ChartTouch()
+        var tiltMode: Bool?
+        var startTilt: Double = 0
+        var overshooting = false
+
+        func reset() {
+            touch = ChartTouch()
+            tiltMode = nil
+            overshooting = false
+        }
+    }
 
     private var tick: Int? { context.pick.tick(in: figures.railItems) }
     private var arc: Int? { context.pick.arc(in: figures.breakdown) }
@@ -23,6 +42,8 @@ struct HomeSubsChart: View {
     private var singleJustAddedTick: Int? { justAddedTicks.count == 1 ? justAddedTicks.first : nil }
     private var multiJustAddedTicks: Set<Int> { justAddedTicks.count > 1 ? justAddedTicks : [] }
     private var displayedTick: Int? { tick ?? singleJustAddedTick }
+    /// Vertical tilt yields to ScrollView at accessibility text sizes.
+    private var canTilt: Bool { textSize <= .large }
 
     var body: some View {
         if figures.railItems.isEmpty {
@@ -38,16 +59,20 @@ struct HomeSubsChart: View {
                         activeCount: figures.activeCount,
                         centre: ringCentre,
                         sweep: build.progress(duration: HomeBuild.sweepDuration),
+                        tilt: tilt,
                         highlighted: multiJustAddedTicks,
                         popIndices: justAddedTicks
                     )
                     .equatable()
                     .overlay {
-                        ChartTap { point in ringTapped(at: point, geometry: geometry) }
+                        ringSurface(geometry: geometry)
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("\(figures.activeCount) active subscriptions")
                     .accessibilityActions {
+                        Button(tilt >= 0.5 ? "Flatten ring" : "Tilt ring to 3D") {
+                            toggleTilt()
+                        }
                         ForEach(ring.arcs.map(\.category), id: \.self) { category in
                             if let slice = figures.breakdown.slices[at: category] {
                                 Button(arcSpoken(slice)) { selectArc(category) }
@@ -60,10 +85,92 @@ struct HomeSubsChart: View {
             .onChange(of: touching) { _, isTouching in
                 if !isTouching { finishScrub() }
             }
+            .onChange(of: ringTouching) { _, isTouching in
+                if !isTouching { cancelRingGesture() }
+            }
             .onChange(of: context.pick) { _, pick in
                 if pick == .none { drag = nil }
             }
-            .onDisappear(perform: finishScrub)
+            .onDisappear {
+                finishScrub()
+                ringFinger.reset()
+            }
+            #if DEBUG
+            .onAppear {
+                if UserDefaults.standard.bool(forKey: "homeTilt") {
+                    tilt = 1
+                }
+            }
+            #endif
+        }
+    }
+
+    private func ringSurface(geometry: RailGeometry) -> some View {
+        Rectangle()
+            .fill(Color.black.opacity(0.001))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($ringTouching) { _, isTouching, _ in isTouching = true }
+                    .onChanged { value in
+                        ringFinger.touch.moved(from: value.startLocation, to: value.location, at: value.time)
+                        guard canTilt else { return }
+                        let dx = value.translation.width, dy = value.translation.height
+                        if ringFinger.tiltMode == nil, hypot(dx, dy) >= 12 {
+                            let wantsTilt = abs(dy) > abs(dx) * 1.25
+                            ringFinger.tiltMode = wantsTilt
+                            if wantsTilt {
+                                context.send(.settle)
+                                ringFinger.startTilt = tilt >= 0.5 ? 1 : 0
+                                ringFinger.overshooting = false
+                            }
+                        }
+                        guard ringFinger.tiltMode == true else { return }
+                        let next = RingTilt.dragged(from: ringFinger.startTilt, dy: dy)
+                        let overshooting = next < 0 || next > 1
+                        if overshooting, !ringFinger.overshooting { context.haptics.edge() }
+                        ringFinger.overshooting = overshooting
+                        tilt = next
+                    }
+                    .onEnded { value in
+                        if ringFinger.tiltMode == true {
+                            let target = RingTilt.snapped(
+                                from: ringFinger.startTilt,
+                                dy: value.translation.height,
+                                predictedDy: value.predictedEndTranslation.height
+                            )
+                            let changed = target != ringFinger.startTilt
+                            ringFinger.reset()
+                            snapTilt(to: target, changed: changed)
+                            return
+                        }
+                        let point = ringFinger.touch.lifted(from: value.startLocation, to: value.location, at: value.time)
+                        ringFinger.reset()
+                        if let point {
+                            ringTapped(at: point, geometry: geometry)
+                        }
+                    }
+            )
+    }
+
+    private func cancelRingGesture() {
+        let wasTilting = ringFinger.tiltMode == true
+        let start = ringFinger.startTilt
+        ringFinger.reset()
+        guard wasTilting else { return }
+        let target: Double = tilt >= 0.5 ? 1 : 0
+        snapTilt(to: target, changed: target != start)
+    }
+
+    private func toggleTilt() {
+        context.send(.settle)
+        snapTilt(to: tilt >= 0.5 ? 0 : 1, changed: true)
+    }
+
+    private func snapTilt(to target: Double, changed: Bool) {
+        if changed { context.haptics.lock() } else { context.haptics.tick() }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.42, bounce: 0.08)) {
+            tilt = target
         }
     }
 
@@ -104,7 +211,16 @@ struct HomeSubsChart: View {
     }
 
     private func ringTapped(at point: CGPoint, geometry: RailGeometry) {
-        switch RingHitModel(items: ring.items, arcs: ring.arcs, grown: context.currentPick().tick(in: figures.railItems)).hit(point) {
+        let current = context.currentPick()
+        let model = RingHitModel(
+            items: ring.items,
+            arcs: ring.arcs,
+            grown: current.tick(in: figures.railItems),
+            tilt: RingTilt.clamped(tilt),
+            heights: ring.heights,
+            category: current.arc(in: figures.breakdown)
+        )
+        switch model.hit(point) {
         case .item(let index): selectTick(index, geometry: geometry)
         case .category(let index): selectArc(index)
         case nil: context.send(.dismiss)
