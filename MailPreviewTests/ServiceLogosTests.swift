@@ -218,6 +218,8 @@ import Testing
     final class Host: MailImportHost {
         var importLibrary: [Subscription] = []
         var isImportLibraryLoaded = true
+        var allowsCatalogPrefetch = true
+        var allowsImportLogoRequests = false
         var isImportFormPresented = false
         var activeImportSheetID: UUID?
         var isShowingImport = false
@@ -225,6 +227,7 @@ import Testing
         var importCategories: [OboloCore.Category] = OboloCore.Category.seeded
         var prefills: [SubscriptionFormPrefill] = []
         var asked: [String] = []
+        var gate: Gate?
 
         func presentImportAdd(prefill: SubscriptionFormPrefill) {
             prefills.append(prefill)
@@ -236,7 +239,7 @@ import Testing
         func applyImportLogo(_ data: Data, dark: Data?, to id: Subscription.ID) -> Bool { false }
         func fetchImportLogo(for domain: String) async -> MailFinderLogoData? {
             asked.append(domain)
-            return nil
+            return await gate?.fetch(domain)
         }
     }
 
@@ -289,6 +292,67 @@ import Testing
 
         mailImport.add(Self.candidate("Netflix", sender: "info@netflix.com"), model: host)
         #expect(host.prefills.last?.logoData == Self.png)
+    }
+
+    @Test func disablingCatalogPrefetchPausesTheQueueUntilReenabled() async throws {
+        let directory = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = Host()
+        let gate = Gate()
+        host.gate = gate
+        let mailImport = MailImport()
+        mailImport.services = ServiceCatalog(services: Self.catalog.services + [
+            .init(name: "Third", category: "Music", website: "third.example")
+        ])
+        mailImport.begin(model: host, store: nil, reportsDirectory: nil, serviceLogoDirectory: directory)
+        mailImport.startServiceLogos(host)
+        try await Self.waitUntil { gate.inFlight == 2 }
+        host.allowsCatalogPrefetch = false
+        for domain in Self.catalog.domains { gate.answer(domain, Self.data) }
+        try await Self.waitUntil { mailImport.serviceLogos.held.count == 2 }
+        #expect(host.asked.count == 2)
+        #expect(mailImport.serviceLogos.remaining == 1)
+
+        host.allowsCatalogPrefetch = true
+        mailImport.startServiceLogos(host)
+        try await Self.waitUntil { gate.inFlight == 1 }
+        #expect(host.asked.last == "third.example")
+        gate.answer("third.example", Self.data)
+        try await Self.waitUntil { mailImport.serviceLogos.remaining == 0 }
+    }
+
+    @Test func catalogAndScanPermissionsAreIndependent() async throws {
+        let directory = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = Host()
+        host.allowsCatalogPrefetch = false
+        let store = ImportResultsStore(directory: directory)
+        var sample = ImportBackgroundTests.sample(unseen: false)
+        sample.candidates = [Self.candidate("Example", sender: "info@merchant.example")]
+        try store.save(sample)
+        let account = AccountLogosTests.saved("you@gmail.com", .gmail)
+        let mailImport = MailImport()
+        mailImport.services = Self.catalog
+        mailImport.begin(model: host, store: store, reportsDirectory: nil,
+                         accounts: InMemoryEmailAccountStore([(account, "test")]), resolver: OfflineDNSResolver(),
+                         serviceLogoDirectory: directory.appendingPathComponent("catalog"))
+
+        mailImport.startServiceLogos(host)
+        mailImport.fetchLogos(host)
+        mailImport.fetchAccountLogos(host)
+        #expect(!mailImport.serviceLogos.started)
+        #expect(mailImport.logos.done.isEmpty && mailImport.accountLogos.done.isEmpty)
+
+        host.allowsCatalogPrefetch = true
+        mailImport.startServiceLogos(host)
+        try await Self.waitUntil { host.asked.count >= 2 }
+        #expect(Set(host.asked) == Set(Self.catalog.domains))
+
+        host.allowsImportLogoRequests = true
+        mailImport.fetchLogos(host)
+        mailImport.fetchAccountLogos(host)
+        try await Self.waitUntil { host.asked.count >= 4 }
+        #expect(Set(host.asked) == Set(Self.catalog.domains + ["merchant.example", "gmail.com"]))
     }
 
     @Test func thePrefetchStartsOnlyOutsideADemoOnceTheLibraryIsLoaded() async throws {

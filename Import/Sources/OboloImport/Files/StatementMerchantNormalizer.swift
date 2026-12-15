@@ -314,12 +314,14 @@ enum StatementMerchantNormalizer {
 
     // MARK: - On-Device FoundationModels Batch Normalizer
 
+    @available(macOS 26.0, iOS 26.0, *)
     @Generable
     struct GeneratedMerchantList {
         @Guide(description: "One entry per numbered bank descriptor, in the same order.")
         var items: [GeneratedMerchant]
     }
 
+    @available(macOS 26.0, iOS 26.0, *)
     @Generable
     struct GeneratedMerchant {
         @Guide(description: "1-based index matching the numbered input line.")
@@ -343,6 +345,7 @@ enum StatementMerchantNormalizer {
     /// Apple Intelligence is unavailable so deterministic cleaning stands in seamlessly.
     static let onDeviceNormalizer: BatchNormalizer = { descriptors in
         guard !descriptors.isEmpty else { return [:] }
+        guard #available(macOS 26.0, iOS 26.0, *) else { return [:] }
         let model = MailExtraction.sharedModel
         guard case .available = model.availability else { return [:] }
 

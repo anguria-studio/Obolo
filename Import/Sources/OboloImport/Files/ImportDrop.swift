@@ -93,10 +93,6 @@ public enum ImportDrop {
 
     public enum CSVKind: Equatable, Sendable { case backup, statement }
 
-    /// Billing-cycle headers the statement reader refuses outright (`StatementCSVParser`):
-    /// a file with one is never read as a statement, so it can only be a subscription list.
-    private static let cycleHeaders: Set<String> = ["billing cycle", "cycle", "billing period"]
-
     /// Header words only a bank or card export uses.
     private static let statementWords = ["balance", "saldo", "debit", "credit", "iban", "transaction", "booking",
                                          "valuta", "value date", "posted", "posting"]
@@ -114,7 +110,7 @@ public enum ImportDrop {
         let cells = header.map(CSVField.normalize)
         let fields = Set(header.compactMap(CSVField.matching(header:)))
         guard fields.contains(.name), fields.contains(.price) || fields.contains(.cycle) else { return .statement }
-        if cells.contains(where: cycleHeaders.contains) { return .backup }
+        if fields.contains(.cycle) { return .backup }
         if isStatement { return .statement }
         if cells.contains(where: { cell in statementWords.contains { cell.contains($0) } }) { return .statement }
         return .backup

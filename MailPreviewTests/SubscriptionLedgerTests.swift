@@ -1665,6 +1665,18 @@ struct LedgerPrefillTests {
                                                          next: "2026-12-20")]).candidates.first)
         #expect(candidate.firstCharge == nil && candidate.prefill.anchorDate == nil)
         #expect(candidate.prefill.nextRenewalDate == day("2026-12-20"))
+
+        let template = Subscription(name: "", categoryID: UUID(), price: 0, currency: "EUR", cycle: .monthly)
+        var draft = SubscriptionDraft(template, isNew: true, prefill: MailFinderPresentation.prefill(candidate),
+                                      calendar: Fixture.calendar)
+        #expect(!draft.hasAnchor)
+        let start = try #require(PriceCardPresentation.trackingStart(draft))
+        #expect(start == day("2026-12-20"))
+        draft.anchorDate = start
+        draft.hasAnchor = true
+        #expect(PriceCardPresentation.trackingStart(draft) == nil)
+        let saved = try #require(draft.subscription())
+        #expect(saved.scheduleAnchors(calendar: Fixture.calendar) == [Fixture.day("2026-12-20")])
     }
 
     // First payment on the 3rd, then twelve on the 30th: track from the first on the 30th.

@@ -143,6 +143,16 @@ import Testing
         #expect(D.csvKind(text: Self.csv([["Subscription", "Cycle", "Notes"], ["Sample News", "yearly", ""]])) == .backup)
     }
 
+    @Test(arguments: CSVField.cycle.aliases)
+    func subscriptionCycleAliasesWinOverStatementHeaders(_ header: String) throws {
+        let csv = Self.csv([["Name", "Amount", "Date", header.capitalized], ["Sample Cloud", "9.99", "2026-01-01", "monthly"]])
+        let preview = try CSVImporter.preview(data: Data(csv.utf8), document: .initial())
+        #expect(preview.rows.first?.isImportable == true)
+        #expect(!StatementCSVParser.recognizesLayout(csv))
+        #expect(D.csvKind(text: csv) == .backup)
+        #expect(D.csvKind(header: ["Name", "Amount", "Date", header], isStatement: true) == .backup)
+    }
+
     @Test func bankExportsAreStatements() {
         // A transaction table the statement reader recognises, with any delimiter.
         #expect(D.csvKind(text: Self.csv([["Date", "Name", "Amount"], ["2026-07-10", "Sample Music", "-9.99"]])) == .statement)

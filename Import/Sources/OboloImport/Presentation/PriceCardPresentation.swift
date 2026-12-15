@@ -1,7 +1,7 @@
 import Foundation
 import OboloCore
 
-/// Every word and decision of the form's price card in the preview app, worked out from
+/// Every word and decision of the Mac form's price card, worked out from
 /// the draft with no view involved, so tests can check each one.
 ///
 /// The draft keeps what it always kept: a first price (at the first payment) and the dated
@@ -45,6 +45,15 @@ public enum PriceCardPresentation {
     public static let newPriceTitle = "New price"
     public static let priceRequired = "Price is required"
     public static let dateRequired = "Earlier price needs a date"
+    public static let dateOutOfOrder = "Earlier price must start before the next price"
+
+    /// A renewal notice can confirm a future charge without establishing a first payment.
+    /// Only the user's explicit choice starts a schedule from that charge.
+    public static func trackingStart(_ draft: SubscriptionDraft) -> BillingDay? {
+        guard draft.status == .active, !draft.hasAnchor, let next = draft.nextRenewalDate,
+              draft.priceChanges.allSatisfy({ $0.date > next }) else { return nil }
+        return next
+    }
 
     // MARK: - Rows
 
@@ -141,7 +150,7 @@ public enum PriceCardPresentation {
     /// an earlier price still waits for its date; and no "Earlier price" when the oldest
     /// price has no date to be earlier than.
     public static func buttons(_ draft: SubscriptionDraft, earlierUnpicked: Bool, kind: Kind) -> Buttons? {
-        guard !earlierUnpicked,
+        guard blocker(draft, earlierUnpicked: earlierUnpicked) == nil,
               let current = rows(draft).first,
               let price = SubscriptionDraft.parsePrice(priceText(current.source, in: draft),
                                                        currency: currency(current.source, in: draft)),
@@ -302,14 +311,22 @@ public enum PriceCardPresentation {
 
     // MARK: - Saving
 
-    /// What keeps the sheet from saving, for the footer, or nil: a price left empty
-    /// ("Price is required"), else an earlier price whose date is not picked yet.
-    public static func blocker(_ draft: SubscriptionDraft, earlierUnpicked: Bool) -> String? {
+    /// The footer and Save button share this validation. An existing subscription
+    /// can have historical rates before tracking started. Preserve those dates when
+    /// editing unrelated fields, but never let a newly entered start cross a change.
+    public static func blocker(_ draft: SubscriptionDraft, earlierUnpicked: Bool, original: Subscription? = nil) -> String? {
         let isEmpty = { (text: String) in text.trimmingCharacters(in: .whitespaces).isEmpty }
         if isEmpty(draft.priceText) || draft.priceChanges.contains(where: { isEmpty($0.priceText) }) {
             return priceRequired
         }
-        return earlierUnpicked ? dateRequired : nil
+        if earlierUnpicked { return dateRequired }
+        if draft.hasAnchor, draft.priceChanges.contains(where: { $0.date <= draft.anchorDate }) {
+            guard let original, original.anchorDate == draft.anchorDate,
+                  !original.priceChanges.isEmpty, let current = original.currentPriceStart else { return dateOutOfOrder }
+            let saved = original.priceChanges.dropFirst().map(\.effectiveFrom) + [current]
+            if draft.priceChanges.map(\.date).sorted() != saved.sorted() { return dateOutOfOrder }
+        }
+        return nil
     }
 
     // MARK: Date pills

@@ -171,8 +171,13 @@ private struct ImportDropOverlay: View {
 
     var body: some View {
         ZStack {
-            ConcentricRectangle()
-                .fill(DS.Palette.bg100.opacity(0.9))
+            if #available(macOS 26.0, *) {
+                ConcentricRectangle()
+                    .fill(DS.Palette.bg100.opacity(0.9))
+            } else {
+                Rectangle()
+                    .fill(DS.Palette.bg100.opacity(0.9))
+            }
             outline
                 .padding(10)
                 .accessibilityHidden(true)

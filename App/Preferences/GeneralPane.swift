@@ -42,6 +42,22 @@ struct GeneralPane: View {
             }
             #if OBOLO_DIRECT
             PrefToggleRow(
+                "Prefetch catalog logos",
+                "Opening New Subscription or Import downloads icons from the public service list, even if you cancel.",
+                isOn: $settings.prefetchServiceLogos
+            )
+            .onChange(of: settings.prefetchServiceLogos) { _, enabled in
+                if enabled { model.mailImport.startServiceLogos(model) }
+            }
+            PrefToggleRow(
+                "Fetch logos for import results",
+                "Contact suggested merchants’ and email providers’ websites before you add a subscription. Google lookup also applies if enabled.",
+                isOn: $settings.fetchImportLogos
+            )
+            .onChange(of: settings.fetchImportLogos) { _, enabled in
+                if !enabled { model.mailImport.logos.cancel() }
+            }
+            PrefToggleRow(
                 "Look up missing logos with Google",
                 "If a website’s icon is missing or too small, Obolo sends its domain to Google to look for a better copy.",
                 isOn: $settings.useGoogleFaviconFallback

@@ -28,6 +28,9 @@ public protocol MailImportHost: AnyObject {
     var importBaseCurrency: String { get }
     /// The user's categories, which a service from Obolo's list is filed under.
     var importCategories: [OboloCore.Category] { get }
+    /// Public catalog prefetch and lookups based on private results are independent.
+    var allowsCatalogPrefetch: Bool { get }
+    var allowsImportLogoRequests: Bool { get }
     var isImportLibraryLoaded: Bool { get }
     var isImportFormPresented: Bool { get }
     var activeImportSheetID: UUID? { get }
@@ -43,6 +46,8 @@ public protocol MailImportHost: AnyObject {
 }
 
 public extension MailImportHost {
+    var allowsCatalogPrefetch: Bool { true }
+    var allowsImportLogoRequests: Bool { true }
     var importBaseCurrency: String { "EUR" }
     var importCategories: [OboloCore.Category] { OboloCore.Category.seeded }
     func presentImportEdit(_ id: Subscription.ID, prefill: SubscriptionFormPrefill?) {

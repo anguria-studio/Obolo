@@ -1,6 +1,6 @@
 # Obolo privacy policy
 
-Last updated November 27, 2026.
+Last updated December 15, 2026.
 
 Obolo is a macOS subscription tracker from Anguria Studio. Your library starts on your Mac. Obolo requires no Obolo account and sends no analytics or crash reports to Anguria Studio. Anguria Studio does not use Obolo data for advertising, tracking or sale.
 
@@ -13,6 +13,12 @@ Obolo schedules renewal notifications on your Mac. They can show the subscriptio
 Turn on **Add payments to a calendar** in **Settings → Reminders** to write renewal events to your chosen calendar. Obolo requests full Calendar access so it can update and remove its events later. The events include the subscription name, amount and currency, dates, recurrence, notes and any alerts you set. Your calendar provider and people who share that calendar may see those details even if Obolo’s iCloud sync is off. Use **Remove calendar reminders** in the same pane to remove Obolo’s events and turn calendar sync off. You can also manage calendar and notification permissions in macOS System Settings.
 
 Obolo reads CSVs and backup files you choose on your Mac. In **Settings → Data**, you can export a CSV or save a JSON backup to a location you choose. A JSON backup excludes logo images. Your exports and backups are separate copies that you can manage in Finder.
+
+## Email and file import
+
+When you start an email scan, Obolo connects to your mail provider over read-only IMAP. Account setup may use DNS to find your mail server. If you choose to remember an account, Obolo stores its sign-in details in this Mac’s Keychain. Remove an account in **Settings → Data**.
+
+Obolo analyzes messages, PDFs, statements and screenshots on your Mac, using Apple Intelligence when available. It keeps the last scan’s results locally. These can include sender and account details, message subjects, short excerpts, dates, amounts and filenames. Obolo leaves full messages and source documents out of the results. **Settings → Data → Last scan → Clear** removes the saved results. Subscriptions you have already added stay in your library.
 
 ## Optional iCloud sync
 
@@ -32,7 +38,11 @@ Turning **Sync with iCloud** off stops Obolo’s sync on that Mac. Your local li
 
 **Website icons in both editions.** Obolo starts at the home page of the domain in the subscription’s Website field. If that field is empty, it uses the host from the management link. It follows redirects, looks for icon links in the page, and tries common icon paths such as `/favicon.ico`. The website can direct Obolo to another host, such as its content delivery network. Those hosts can see your IP address, the requested address and standard request headers. Obolo makes cookie-free requests directly from your Mac. Anguria Studio receives no copy of your icon requests. Obolo reads the page and icon files without running the site’s scripts.
 
-Obolo can fetch a logo when you save a subscription in logo mode, use **Fetch logos**, or leave **Fetch logos after import** selected. For an existing or newly synced logo, it may also check the site for a dark version. A host name can include a subdomain specific to your organization. The sites that receive these requests apply their own privacy policies and may keep server logs. To avoid website icon requests for a subscription, leave its website and management link empty.
+**Catalog icons.** GitHub and Homebrew distribute the same direct edition. Opening New Subscription or Import can start a background download of logos for the public service catalog, even if you cancel. The list is the same for everyone and independent of your email, files and library. To disable it, turn off **Settings → General → Prefetch catalog logos**. The Mac App Store edition skips these downloads.
+
+**Import results.** Automatic logo requests for suggested merchants and email providers start off. In the direct edition, **Settings → General → Fetch logos for import results** lets Obolo contact their websites before you add a subscription. These requests can reveal which services appeared in a scan. If Google lookup is enabled, it also applies to catalog and import requests. The Mac App Store edition uses cached logos for Import. In both editions you can request a logo with **Fetch** in the subscription’s icon picker.
+
+**Library icons.** Obolo can fetch a logo when you save a subscription in logo mode outside Import, use **Fetch logos**, or leave **Fetch logos after import** selected for CSV imports. For an existing or newly synced logo, it may also check the site for a dark version. A host name can include a subdomain specific to your organization. The sites that receive these requests apply their own privacy policies and may keep server logs. To avoid lookups based on a subscription, keep its website and management link empty and leave automatic import lookups off.
 
 **Google icon lookup in the direct-download edition.** If the site’s icon is missing or small, the direct edition can also send Google the service domain and requested icon size. Google receives normal connection information, including your IP address. This fallback starts on. Turn it off in **Settings → General → Look up missing logos with Google** to use website icons alone. The Mac App Store edition uses the website lookup described above and has no Google fallback. [Google’s privacy policy](https://policies.google.com/privacy)
 

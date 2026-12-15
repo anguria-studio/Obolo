@@ -7,7 +7,7 @@ import PackageDescription
 // ServiceCatalog, and the MailImport coordinator.
 let package = Package(
     name: "OboloImport",
-    platforms: [.macOS("26.0"), .iOS("26.0")],
+    platforms: [.macOS("15.0"), .iOS("26.0")],
     products: [
         .library(name: "OboloImport", targets: ["OboloImport"])
     ],

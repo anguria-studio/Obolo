@@ -3,9 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
 import OboloCore
-#if OBOLO_MAIL_PREVIEW
 import OboloImport
-#endif
 
 @main
 struct OboloApp: App {
@@ -26,16 +24,12 @@ struct OboloApp: App {
         #endif
         let storeURL: URL
         let deviceStateURL: URL
-        #if !OBOLO_MAIL_PREVIEW
         let cloudSyncStateURL: URL
-        #endif
         let iconsDirectory: URL
         do {
             storeURL = try AppPaths.storeURL()
             deviceStateURL = try AppPaths.deviceStateURL()
-            #if !OBOLO_MAIL_PREVIEW
             cloudSyncStateURL = try AppPaths.cloudSyncStateURL()
-            #endif
             iconsDirectory = try AppPaths.iconsDirectory()
         } catch {
             preconditionFailure(
@@ -45,16 +39,12 @@ struct OboloApp: App {
 
         LogoStore.configureSharedDirectory(iconsDirectory)
         let store = DocumentStore(url: storeURL)
-        #if OBOLO_MAIL_PREVIEW
-        let cloudSyncService = DisabledCloudSyncService()
-        #else
         let cloudSyncService = CloudKitSyncService(
             stateStore: CloudSyncStateStore(url: cloudSyncStateURL),
             libraryStore: store,
             iconsDirectory: iconsDirectory,
             logos: LogoStore.shared
         )
-        #endif
         let model = AppModel(
             store: store,
             deviceStateStore: DeviceStateStore(url: deviceStateURL),
@@ -76,7 +66,6 @@ struct OboloApp: App {
             guard model.isLoaded else { return }
             try? await model.flushSave()
         }
-        #if OBOLO_MAIL_PREVIEW
         // The results kept from the last scan, never in a demo; then the scan is followed
         // for the bottom bar, the Dock and the notification. Must run before `MailFinderDemo.start`
         // so demo setup (e.g. `backgroundDone` unseen chip) is not overwritten.
@@ -121,7 +110,6 @@ struct OboloApp: App {
             MailFinderDemo.start(demo, in: model.mailImport, model: model)
             if demo.opensImport { model.openImport() }
         }
-        #endif
         // The one-time dark-logo pass, once the document has been read.
         Task { @MainActor in
             while !model.isLoaded { try? await Task.sleep(for: .milliseconds(100)) }
@@ -243,10 +231,8 @@ struct OboloApp: App {
 
         CommandGroup(replacing: .importExport) {
             Group {
-                #if OBOLO_MAIL_PREVIEW
                 Button("Import…") { openImport() }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
-                #endif
                 Button("Import CSV") { importCSV() }
                     .keyboardShortcut("i")
                 Button("Export CSV") { exportCSV() }
@@ -321,7 +307,6 @@ struct OboloApp: App {
         CSVExportPanel.run(model: model)
     }
 
-    #if OBOLO_MAIL_PREVIEW
     /// File › Import…: the main window, on Import.
     private func openImport() {
         MainWindowPresenter.present {
@@ -329,7 +314,6 @@ struct OboloApp: App {
         }
         model.openImport()
     }
-    #endif
 }
 
 // MARK: - Wiring
@@ -404,11 +388,9 @@ private struct AppWiring: ViewModifier {
                     model.closeSubscriptionDetail()
                     OpenMainWindow(model: model, openWindow: openWindow)()
                 }
-            #if OBOLO_MAIL_PREVIEW
             case .importMail:
                 OpenMainWindow(model: model, openWindow: openWindow)()
                 model.openImport()
-            #endif
             }
         }
     }
