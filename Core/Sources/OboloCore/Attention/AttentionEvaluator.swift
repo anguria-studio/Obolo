@@ -40,7 +40,7 @@ public enum AttentionEvaluator {
         if subscription.status == .trial, let endsOn = subscription.endsOn {
             return .trialEnds(endsOn.startOfDay(in: calendar))
         }
-        guard subscription.anchorDate != nil, let nextPayment else { return .noDate }
+        guard let nextPayment else { return .noDate }
 
         let days = RenewalSchedule.daysUntil(nextPayment, today: today, calendar: calendar)
         if days == 0 { return .dueToday }

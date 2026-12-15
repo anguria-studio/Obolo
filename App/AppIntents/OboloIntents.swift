@@ -59,12 +59,13 @@ struct NextRenewalReader: Sendable {
     ) -> NextRenewalResult {
         let ledger = Ledger(document: document, today: today, calendar: calendar)
         guard let renewal = ledger.upcoming(within: .max).first,
-              let date = renewal.nextPayment
+              let date = renewal.nextPayment,
+              let charge = renewal.nextCharge
         else { return .noRenewal }
 
         let amount = MoneyFormatting.amount(
-            renewal.price,
-            currency: renewal.currency,
+            charge.price,
+            currency: charge.currency,
             estimate: renewal.isEstimate,
             locale: locale
         )

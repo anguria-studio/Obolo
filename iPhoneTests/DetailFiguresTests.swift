@@ -171,6 +171,16 @@ struct DetailFiguresTests {
         #expect(figures(Self.plan(anchor: Self.day(2026, 11, 10))).onePrice?.payments == "1 payment")
     }
 
+    @Test("Two charges in one tray cell have distinct dates")
+    func twoPaymentsInAMonth() throws {
+        let start = Self.day(2026, 10, 3)
+        let detail = figures(Self.plan(15, anchor: start, changes: [(start, 10, "EUR")], since: Self.day(2026, 10, 29)))
+        let october = detail.history.items(year: 2026, month: 10)
+        try #require(october.count == 2)
+        #expect(detail.text(october[0], calendar: Self.calendar, locale: Self.locale).hasPrefix("3 ott 2026"))
+        #expect(detail.text(october[1], calendar: Self.calendar, locale: Self.locale).hasPrefix("29 ott 2026"))
+    }
+
     @Test("A picked payment is named by its month on trays, by its day otherwise")
     func payments() {
         let monthly = figures(Self.plan())

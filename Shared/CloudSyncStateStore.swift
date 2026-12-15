@@ -676,6 +676,22 @@ struct CloudSyncStateStore: Sendable {
         } catch {
             throw StoreError.unreadable(reason: error.localizedDescription)
         }
+        // The billing prototype used version 3 for optional overrides. Only accept
+        // a recognizable prototype, leaving unrelated newer files untouched.
+        if version == 3, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for key in ["baseDocument", "pendingRemoteDocument"] {
+                guard let document = json[key] as? [String: Any],
+                      let schema = document["schemaVersion"] as? Int, schema <= 2,
+                      let rows = document["subscriptions"] as? [[String: Any]],
+                      rows.contains(where: { row in
+                          let history = row["priceChanges"] as? [[String: Any]]
+                          return row["currentPriceBillingDate"] != nil || history?.contains { $0["newBillingDate"] != nil } == true
+                      }),
+                      var state = try? decoder.decode(CloudSyncStateFile.self, from: data) else { continue }
+                state.version = CloudSyncStateFile.currentVersion
+                return state
+            }
+        }
         guard version <= CloudSyncStateFile.currentVersion else {
             throw StoreError.unsupportedVersion(
                 found: version,

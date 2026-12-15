@@ -145,6 +145,66 @@ struct PriceHistoryTests {
         #expect(result.subscription.priceChanges.count == 2)
     }
 
+    @Test("Planned changes keep the intervening prices through the latest effective date", arguments: [
+        Fixed.day(2026, 3, 1), Fixed.day(2026, 9, 1)
+    ])
+    func plannedHistorySurvives(knownFirstPayment: Date) {
+        var plan = Fixed.subscription("Plan", price: "22", anchor: knownFirstPayment)
+        let first = PriceChange(effectiveFrom: BillingDay(knownFirstPayment, calendar: calendar), price: 10, currency: "EUR")
+        let september = PriceChange(effectiveFrom: Fixed.billingDay(2026, 9, 23), price: 13, currency: "EUR")
+        let october = PriceChange(effectiveFrom: Fixed.billingDay(2026, 10, 1), price: 15, currency: "EUR")
+        let sameDay = PriceChange(effectiveFrom: Fixed.billingDay(2026, 11, 1), price: 20, currency: "EUR")
+        let afterLatest = PriceChange(effectiveFrom: Fixed.billingDay(2026, 12, 15), price: 30, currency: "EUR")
+        plan.priceChanges = [first, september, october, sameDay, afterLatest]
+        plan.currentPriceSince = sameDay.effectiveFrom
+
+        let (kept, dropped) = plan.droppingFutureHistory(after: Fixed.billingDay(2026, 8, 22))
+
+        #expect(dropped == 1)
+        #expect(kept.priceChanges == [first, september, october, sameDay])
+        #expect(kept.price(on: Fixed.day(2026, 10, 23), calendar: calendar).price == 15)
+        #expect(kept.price(on: Fixed.day(2026, 11, 1), calendar: calendar).price == 22)
+        let occurrences = RenewalSchedule.occurrences(
+            anchors: kept.scheduleAnchors(calendar: calendar), cycle: kept.cycle, from: Fixed.day(2026, 9, 15), to: Fixed.day(2026, 12, 30), calendar: calendar
+        )
+        #expect(occurrences == [
+            Fixed.day(2026, 9, 23), Fixed.day(2026, 10, 1), Fixed.day(2026, 11, 1), Fixed.day(2026, 12, 1)
+        ])
+    }
+
+    @Test("With an original date, future changes alone cannot establish what past payments cost")
+    func plannedHistoryNeedsStartingPrice() {
+        var plan = Fixed.subscription("Plan", price: "22", anchor: Fixed.day(2026, 3, 1))
+        plan.priceChanges = [
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 9, 15), price: 13, currency: "EUR")
+        ]
+        plan.currentPriceSince = Fixed.billingDay(2026, 11, 1)
+
+        let (kept, dropped) = plan.droppingFutureHistory(after: Fixed.billingDay(2026, 8, 22))
+
+        #expect(dropped == 1)
+        #expect(kept.priceChanges.isEmpty)
+        #expect(kept.price(on: Fixed.today, calendar: calendar).price == 22)
+    }
+
+    @Test("An undated original price can share the future date of the first change", arguments: [false, true])
+    func undatedPlannedTimeline(hasIntermediatePrice: Bool) {
+        var plan = Fixed.subscription("Plan", price: "22")
+        let firstChange = Fixed.billingDay(2026, 9, 15)
+        plan.priceChanges = [PriceChange(effectiveFrom: firstChange, price: 10, currency: "EUR")]
+        plan.currentPriceSince = firstChange
+        if hasIntermediatePrice {
+            plan.priceChanges.append(PriceChange(effectiveFrom: firstChange, price: 15, currency: "EUR"))
+            plan.currentPriceSince = Fixed.billingDay(2026, 11, 1)
+        }
+        let (kept, dropped) = plan.droppingFutureHistory(after: Fixed.billingDay(2026, 8, 22))
+
+        #expect(dropped == 0)
+        #expect(kept.anchorDate == nil)
+        #expect(kept.price(on: Fixed.today, calendar: calendar).price == 10)
+        #expect(kept.scheduleAnchors(calendar: calendar).first == firstChange.startOfDay(in: calendar))
+    }
+
     @Test("Cancelling keeps paid history and stops future charges")
     func cancelledHistoryStops() throws {
         let subscription = Fixed.subscription(
@@ -463,11 +523,11 @@ struct PriceHistoryTests {
         #expect(row.subscription?.currentPriceSince == PriceHistoryTests.currentPriceFrom)
     }
 
-    @Test("An import drops price history dated after today and says how much it dropped")
+    @Test("An import drops a future period after the latest effective date and says how much it dropped")
     func csvDropsFutureHistory() throws {
         let csv = """
         Name,Price,Currency,Billing cycle,Anchor date,Price history,Current price since
-        Thing,20.00,EUR,Monthly,2025-03-20,2025-03-20=10.00;2026-12-01=15.00,2027-01-01
+        Thing,20.00,EUR,Monthly,2025-03-20,2025-03-20=10.00;2027-02-01=15.00,2027-01-01
         """
         let preview = try CSVImporter.preview(
             data: Data(csv.utf8),

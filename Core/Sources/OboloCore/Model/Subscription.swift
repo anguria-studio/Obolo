@@ -9,13 +9,12 @@ public struct Subscription: Identifiable, Codable, Hashable, Sendable {
     public var icon: Icon
     public var tint: Tint
     public var categoryID: Category.ID
-    /// Per billing cycle, as charged: `10.99`, not `9`. Always the **current** price —
-    /// what the All list, the totals and the next payment use. Earlier prices live in
-    /// `priceChanges`.
+    /// The latest recorded price per billing cycle. Use `price(on:calendar:)` to find
+    /// the price on a specific day.
     public var price: Decimal
     /// ISO 4217, uppercase. Normalised on the way in by `init`.
     public var currency: String
-    /// What this subscription used to cost, oldest first.
+    /// Prices before the latest recorded price, oldest first.
     ///
     /// Empty for almost every row. `price(on:calendar:)` is the one place that turns
     /// this list plus `currentPriceSince` into "what did this cost on that day", and
@@ -25,14 +24,13 @@ public struct Subscription: Identifiable, Codable, Hashable, Sendable {
     public var priceChanges: [PriceChange] {
         didSet { priceChanges.sort { $0.effectiveFrom < $1.effectiveFrom } }
     }
-    /// The day the current `price` took over.
+    /// The day the latest recorded price and its schedule start.
     ///
-    /// `nil` means "since the first payment" — the form's "Same as first payment"
-    /// toggle. See `currentPriceStart` for what that resolves to.
+    /// `nil` means "since the first payment". See `currentPriceStart` for the day.
     public var currentPriceSince: BillingDay?
     public var cycle: BillingCycle
-    /// Any known payment date, past or future. `nil` is a supported state — the
-    /// "no date" case: the item still counts in totals, and shows `—` for Next.
+    /// The original payment date, past or future. A dated price change can establish
+    /// a later schedule when the original date is unknown.
     public var anchorDate: BillingDay?
     public var status: Status
     /// The first day on which this subscription no longer billed.
@@ -151,10 +149,9 @@ public struct Subscription: Identifiable, Codable, Hashable, Sendable {
     /// 4. **Before the first entry** — that first entry's price. Obolo knows of no
     ///    earlier price and does not invent one.
     ///
-    /// Rule 4 only reads correctly while the first entry really is the oldest price
-    /// Obolo knows of. An entry dated in the future would sit below every settled
-    /// charge and rewrite all of them, so such an entry is refused where data comes in
-    /// — see `droppingFutureHistory(after:keeping:)`.
+    /// The first entry supplies the starting price. Planned changes can follow it
+    /// when it establishes the price of settled payments.
+    /// See `droppingFutureHistory(after:keeping:)`.
     ///
     /// Every comparison is at day granularity in `calendar`, so a change dated
     /// 20 January applies to the charge that lands on 20 January and not to the one
@@ -174,18 +171,31 @@ public struct Subscription: Identifiable, Codable, Hashable, Sendable {
         return (match.price, match.currency)
     }
 
-    /// New history can start on any day through the cutoff. An edit can also keep
-    /// dates already recorded on another device, even when its local day is ahead.
-    /// The current price may have a future start date for an announced price change.
+    /// Keeps entries through the cutoff and days already recorded on another device.
+    /// A planned timeline with a known starting price also keeps the intervening
+    /// price periods through the latest announced effective date.
     public func droppingFutureHistory(
         after cutoff: BillingDay,
         keeping recordedDays: Set<BillingDay> = []
     ) -> (subscription: Subscription, dropped: Int) {
         var result = self
-        let kept = priceChanges.filter { $0.effectiveFrom <= cutoff || recordedDays.contains($0.effectiveFrom) }
+        let through = plannedHistoryCutoff(after: cutoff)
+        let kept = priceChanges.filter { $0.effectiveFrom <= through || recordedDays.contains($0.effectiveFrom) }
         let dropped = priceChanges.count - kept.count
         if dropped > 0 { result.priceChanges = kept }
         return (result, dropped)
+    }
+
+    private func plannedHistoryCutoff(after cutoff: BillingDay) -> BillingDay {
+        guard let currentPriceSince, currentPriceSince > cutoff,
+              let startingDay = priceChanges.first?.effectiveFrom,
+              startingDay <= currentPriceSince
+        else { return cutoff }
+        if startingDay <= max(anchorDate ?? cutoff, cutoff) { return currentPriceSince }
+        // An older draft with no original payment could place its starting price on
+        // the same date as the first dated change.
+        let firstChange = min(priceChanges.dropFirst().first?.effectiveFrom ?? currentPriceSince, currentPriceSince)
+        return anchorDate == nil && startingDay == firstChange ? currentPriceSince : cutoff
     }
 
     /// The price rise this subscription has been told about but has not reached yet, or
@@ -193,8 +203,7 @@ public struct Subscription: Identifiable, Codable, Hashable, Sendable {
     ///
     /// `price` and `currency` are that rise once one is pending: the stored pair is the
     /// *latest known* price, and `currentPriceStart` says when it begins. Until that day
-    /// `price(on:)` answers with the last entry in `priceChanges`, so the All list, the
-    /// totals and this month's charge all stay on the price actually being paid.
+    /// `price(on:)` resolves the earlier prices by their effective dates.
     public func announcedPriceChange(
         on date: Date,
         calendar: Calendar = .current
@@ -366,20 +375,33 @@ extension Subscription {
         return result.inferringBillingStop(today: today, calendar: calendar)
     }
 
-    /// Ordered schedule anchors for this subscription, oldest first: `anchorDate`, followed by
-    /// every off-cycle price-change start date after it (`priceChanges` and `currentPriceStart`).
-    ///
-    /// A price change on an existing renewal date (including clamped month-end days such as 28 Feb
-    /// on a 31st plan) keeps the current anchor intact; a mid-cycle change (e.g. from the 8th to
-    /// the 17th) starts a new billing cycle on that day.
-    public func scheduleAnchors(calendar: Calendar) -> [Date] {
-        guard let first = anchorDate?.startOfDay(in: calendar) else { return [] }
-        guard !priceChanges.isEmpty else { return [first] }
-        var starts: [Date] = priceChanges.map { $0.effectiveFrom.startOfDay(in: calendar) }
-        if let start = currentPriceStart?.startOfDay(in: calendar) {
-            starts.append(start)
+    /// The first stored price is the baseline, not a second payment. Subsequent
+    /// effective dates can establish a schedule even without the original start.
+    public var billingPeriodStarts: [BillingDay] {
+        var days = anchorDate.map { [$0] } ?? []
+        guard let latest = currentPriceStart else { return days }
+        let changes = priceChanges.dropFirst()
+        for change in changes where change.effectiveFrom < latest {
+            if let last = days.last, change.effectiveFrom <= last { continue }
+            days.append(change.effectiveFrom)
         }
-        return RenewalSchedule.anchors(initial: first, changes: starts, cycle: cycle, calendar: calendar)
+        if currentPriceSince != nil || !changes.isEmpty {
+            if let last = days.last, latest <= last { return days }
+            days.append(latest)
+        }
+        return days
+    }
+
+    /// A price period can begin on a February renewal without moving a 31st plan
+    /// to the 28th. Only off-cycle changes start another recurrence.
+    public func scheduleAnchors(calendar: Calendar) -> [Date] {
+        let starts = billingPeriodStarts
+        guard let first = starts.first else { return [] }
+        return RenewalSchedule.anchors(
+            initial: first.startOfDay(in: calendar),
+            changes: starts.dropFirst().map { $0.startOfDay(in: calendar) },
+            cycle: cycle, calendar: calendar
+        )
     }
 
     /// The anchor governing the upcoming recurrence on or after `today` (used by EventKit

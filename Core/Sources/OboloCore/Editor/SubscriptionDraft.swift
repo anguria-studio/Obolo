@@ -68,6 +68,8 @@ public struct SubscriptionDraft: Equatable, Sendable {
     private let original: Subscription
     private let prefilledPriceStart: BillingDay?
     private let prefilledAnchor: BillingDay?
+    /// A single stored price may have a separate billing date but no older amount.
+    private let standalonePriceRowID: PriceChangeRow.ID?
 
     public var startingPrice: Decimal? { Self.parsePrice(priceText, currency: currency) }
 
@@ -136,6 +138,15 @@ public struct SubscriptionDraft: Equatable, Sendable {
                 currency: $0.currency
             )
         }
+        if prefilledRates.isEmpty, subscription.priceChanges.isEmpty,
+           let date = subscription.currentPriceSince,
+           subscription.anchorDate.map({ date > $0 }) ?? true {
+            let row = PriceChangeRow(date: date, priceText: priceText, currency: currency)
+            priceChanges.append(row)
+            standalonePriceRowID = row.id
+        } else {
+            standalonePriceRowID = nil
+        }
         cycle = subscription.cycle
         // A new row starts with no date rather than with today. Today is almost
         // never the first payment, and a field that already holds a plausible date
@@ -200,7 +211,8 @@ public struct SubscriptionDraft: Equatable, Sendable {
         // payment, then every change. Sorted here rather than on every keystroke, so
         // rows do not jump under the pointer while a date is being typed into one.
         var timeline: [(date: BillingDay, price: Decimal, currency: String)] = []
-        for row in enteredPriceChanges {
+        let changes = enteredPriceChanges
+        for row in changes {
             guard let value = row.price, value >= 0 else { return nil }
             let rowCurrency = Subscription.normalizedCurrency(row.currency)
             guard rowCurrency.count == 3 else { return nil }
@@ -216,17 +228,23 @@ public struct SubscriptionDraft: Equatable, Sendable {
         let retainedStart = anchor == original.anchorDate
             ? original.priceChanges.first?.effectiveFrom ?? original.currentPriceSince
             : nil
-        let startDate = importedStart ?? retainedStart ?? anchor ?? timeline.first?.date ?? anchorDate
+        let start = importedStart ?? retainedStart ?? anchor ?? anchorDate
+        let startDate = min(start, timeline.first?.date ?? start)
         timeline.insert((startDate, price, code), at: 0)
 
         // The store keeps the *current* price plus everything before it.
         let current = timeline[timeline.count - 1]
-        let history = timeline.dropLast().map {
+        var history = timeline.dropLast().map {
             PriceChange(effectiveFrom: $0.date, price: $0.price, currency: $0.currency)
         }
         let currentPriceSince: BillingDay?
-        if history.isEmpty {
-            currentPriceSince = importedStart ?? (original.priceChanges.isEmpty ? original.currentPriceSince : nil)
+        if let standalonePriceRowID, changes.count == 1, changes.first?.id == standalonePriceRowID,
+           current.price == price, current.currency == code {
+            history = []
+            currentPriceSince = current.date
+        } else if history.isEmpty {
+            currentPriceSince = importedStart ?? (standalonePriceRowID == nil && original.priceChanges.isEmpty
+                ? original.currentPriceSince : nil)
         } else if !original.priceChanges.isEmpty, current.date == original.currentPriceStart, anchor == original.anchorDate {
             currentPriceSince = original.currentPriceSince
         } else {
@@ -304,8 +322,9 @@ public struct SubscriptionDraft: Equatable, Sendable {
     /// Schedule anchors implied by the draft so far: `anchorDate`, followed by every off-cycle
     /// price-change start date after it.
     public func scheduleAnchors(calendar: Calendar) -> [Date] {
-        RenewalSchedule.anchors(
-            initial: anchorDate.startOfDay(in: calendar),
+        let first = hasAnchor ? anchorDate : (priceChanges.map(\.date).min() ?? anchorDate)
+        return RenewalSchedule.anchors(
+            initial: first.startOfDay(in: calendar),
             changes: priceChanges.map { $0.date.startOfDay(in: calendar) },
             cycle: cycle,
             calendar: calendar

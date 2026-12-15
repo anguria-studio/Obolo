@@ -1235,6 +1235,65 @@ struct CloudKitSyncServiceTests {
         #expect(result.lastSuccessfulSyncAt == state.lastSuccessfulSyncAt)
     }
 
+    @Test("A prototype subscription envelope reads and writes back in the original CloudKit shape")
+    func readsPrototypeSubscriptionPayload() throws {
+        let directory = temporaryDirectory()
+        var subscription = syncedSubscription(name: "Cloud plan")
+        subscription.currentPriceSince = BillingDay(isoDate: "2026-07-15")
+        let original = SyncRecord.subscription(subscription)
+        let record = try CloudKitRecordCodec.makeRecord(for: original, systemFields: nil, iconsDirectory: directory)
+        let encoded = try #require(record[CloudKitRecordCodec.payloadKey] as? Data)
+        let envelope = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let legacy = try #require(envelope["subscription"] as? [String: Any])
+        var fields = try #require(legacy["_0"] as? [String: Any])
+        fields["currentPriceBillingDate"] = "2026-07-25"
+        record[CloudKitRecordCodec.payloadKey] = try JSONSerialization.data(withJSONObject: ["subscriptionV2": fields])
+
+        let decoded = try CloudKitRecordCodec.decode(record).record
+        #expect(decoded == original)
+        let rewritten = try CloudKitRecordCodec.makeRecord(
+            for: decoded, systemFields: CloudKitRecordCodec.systemFields(for: record), iconsDirectory: directory
+        )
+        #expect(rewritten[CloudKitRecordCodec.payloadKey] as? Data == encoded)
+        #expect(rewritten.recordID == record.recordID)
+    }
+
+    @Test("A cached prototype batch is readable and saves in the original state format", arguments: [false, true])
+    func stateStoreReadsPrototypeState(nested: Bool) throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CloudSyncStateStore(url: directory.appending(path: AppPaths.cloudSyncStateFileName))
+        var state = CloudSyncStateFile(baseDocument: emptyDocument())
+        state.version = 3
+        var subscription = syncedSubscription(name: "Cloud plan")
+        subscription.currentPriceSince = BillingDay(isoDate: "2026-07-15")
+        subscription.priceChanges = [PriceChange(effectiveFrom: BillingDay(isoDate: "2026-03-01")!, price: 5, currency: "EUR")]
+        state.stageRemoteChanges(SyncChangeSet(changes: [.save(.subscription(subscription))]))
+        state.pendingRemoteDocument?.schemaVersion = 2
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any])
+        var pending = try #require(json["pendingRemoteDocument"] as? [String: Any])
+        var rows = try #require(pending["subscriptions"] as? [[String: Any]])
+        if nested {
+            var history = try #require(rows[0]["priceChanges"] as? [[String: Any]])
+            history[0]["newBillingDate"] = "2026-03-12"
+            rows[0]["priceChanges"] = history
+        } else {
+            rows[0]["currentPriceBillingDate"] = "2026-07-25"
+        }
+        pending["subscriptions"] = rows
+        json["pendingRemoteDocument"] = pending
+        try JSONSerialization.data(withJSONObject: json).write(to: store.url)
+
+        let loaded = try #require(try store.load())
+        #expect(loaded.version == CloudSyncStateFile.currentVersion)
+        #expect(loaded.pendingRemoteDocument?.schemaVersion == 2)
+        #expect(loaded.pendingRemoteDocument?.subscriptions == [subscription])
+
+        try store.save(loaded)
+        #expect(try store.load()?.version == 2)
+    }
+
     @Test("The state store refuses a file from a newer adapter")
     func stateStoreRefusesNewerVersion() throws {
         let directory = temporaryDirectory()

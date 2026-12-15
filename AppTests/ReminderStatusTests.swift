@@ -28,6 +28,34 @@ struct ReminderStatusTests {
         return NotificationScheduler.requests(for: Ledger(document: document, today: today, calendar: calendar)).count
     }
 
+    @Test("A reminder uses the announced price and its From date instead of the old billing day")
+    func reminderUsesPriceChangeDate() throws {
+        let first = BillingDay(isoDate: "2026-08-30")!
+        let subscription = Subscription(
+            name: "Music",
+            categoryID: OboloCore.Category.unknown.id,
+            price: 15,
+            currency: "EUR",
+            priceChanges: [PriceChange(effectiveFrom: first, price: 10, currency: "EUR")],
+            currentPriceSince: BillingDay(isoDate: "2026-11-28"),
+            cycle: .monthly,
+            anchorDate: first,
+            reminderLeadDays: 2
+        )
+        var document = StoreDocument.initial()
+        document.settings.notificationTime = DateComponents(hour: 9, minute: 0)
+        document.subscriptions = [subscription]
+        let ledger = Ledger(document: document, today: day(2026, 11, 25), calendar: calendar)
+
+        let requests = NotificationScheduler.requests(for: ledger)
+        #expect(requests.count == 1)
+        let request = try #require(requests.first)
+        let trigger = try #require(request.trigger as? UNCalendarNotificationTrigger)
+        let expected = DateComponents(year: 2026, month: 11, day: 26, hour: 9, minute: 0)
+        #expect(calendar.date(from: trigger.dateComponents) == calendar.date(from: expected))
+        #expect(request.content.body == MoneyFormatting.amount(15, currency: "EUR"))
+    }
+
     @Test(
         "An empty queue with eligible renewals reflects the current notification permission",
         arguments: [

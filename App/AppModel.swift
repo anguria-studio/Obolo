@@ -954,7 +954,7 @@ final class AppModel {
             subscription.status = .active
             subscription.billingStoppedOn = nil
             subscription.endsOn = nil
-            if subscription.anchorDate == nil { subscription.anchorDate = BillingDay(today, calendar: calendar) }
+            if subscription.billingPeriodStarts.isEmpty { subscription.anchorDate = BillingDay(today, calendar: calendar) }
             presentSheet(.reactivate(subscription))
 
         default:

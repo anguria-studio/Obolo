@@ -34,6 +34,75 @@ struct LedgerDetailTests {
         #expect(payments.first { $0.change != nil }?.date == Fixed.day(2026, 6, 10))
     }
 
+    @Test("Next payment, paid totals, history, and spending share the billing-date changes")
+    func billingDateChanges() {
+        var subscription = Fixed.subscription("Plan", price: "14", currency: "USD", anchor: Fixed.day(2026, 1, 5))
+        subscription.priceChanges = [
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 1, 5), price: 10, currency: "EUR"),
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 3, 31), price: 12, currency: "GBP"),
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 10, 1), price: 13, currency: "GBP")
+        ]
+        subscription.currentPriceSince = Fixed.billingDay(2026, 11, 1)
+
+        let today = Fixed.day(2026, 10, 1)
+        let yearStart = Fixed.day(2026, 1, 1)
+        let yearEnd = Fixed.day(2027, 1, 1)
+        let rates = ["GBP": Decimal(1), "USD": Decimal(1)]
+        let ledger = Fixed.ledger([subscription], rates: rates, today: today)
+        let summary = ledger.summary(id: subscription.id)
+        let payments = ledger.payments(for: subscription.id)
+        let history = DetailHistory(subscription: subscription, payments: payments, today: today, calendar: Fixed.calendar)
+        let expectedDates = [
+            Fixed.day(2026, 1, 5), Fixed.day(2026, 2, 5), Fixed.day(2026, 3, 5), Fixed.day(2026, 3, 31),
+            Fixed.day(2026, 4, 30), Fixed.day(2026, 5, 31), Fixed.day(2026, 6, 30),
+            Fixed.day(2026, 7, 31), Fixed.day(2026, 8, 31), Fixed.day(2026, 9, 30),
+            today, Fixed.day(2026, 11, 1), Fixed.day(2026, 12, 1)
+        ]
+
+        #expect(summary?.nextPayment == today)
+        #expect(summary?.nextCharge == PricePoint(price: 13, currency: "GBP"))
+        #expect(summary?.paidSoFar == PaidHistory(count: 10, totalsByCurrency: ["EUR": 30, "GBP": 84]))
+        #expect(ledger.upcoming(within: 0).map(\.nextPayment) == [today])
+        #expect(payments.map(\.date) == Array(expectedDates.dropLast(2)))
+        #expect(history.items.map(\.date) == expectedDates)
+        #expect(history.items.suffix(3).map(\.state) == [.next, .toCome, .toCome])
+        #expect(history.items.suffix(3).map(\.amount) == [13, 14, 14])
+        #expect(ledger.occurrences(from: yearStart, to: yearEnd).map(\.date) == expectedDates)
+        #expect(ledger.monthTotal(containing: Fixed.day(2026, 11, 5)).count == 1)
+        #expect(ledger.timeline(from: yearStart, to: yearEnd, interval: .month).charged == 155)
+
+        let nextDay = Fixed.ledger([subscription], rates: rates, today: Fixed.day(2026, 10, 2))
+        #expect(nextDay.summary(id: subscription.id)?.nextPayment == Fixed.day(2026, 11, 1))
+        #expect(nextDay.summary(id: subscription.id)?.nextCharge == PricePoint(price: 14, currency: "USD"))
+
+        subscription.status = .cancelled
+        subscription.billingStoppedOn = Fixed.billingDay(2026, 10, 1)
+        let stopped = Fixed.ledger([subscription], rates: rates, today: yearEnd)
+        #expect(stopped.summary(id: subscription.id)?.nextPayment == nil)
+        #expect(stopped.summary(id: subscription.id)?.paidSoFar == summary?.paidSoFar)
+        #expect(stopped.payments(for: subscription.id).map(\.date) == Array(expectedDates.dropLast(3)))
+        #expect(stopped.occurrences(from: yearStart, to: yearEnd).map(\.date) == Array(expectedDates.dropLast(3)))
+    }
+
+    @Test("A From date establishes a schedule even when the original first payment is unknown")
+    func datedChangeWithNoOriginalPayment() throws {
+        var subscription = Fixed.subscription("Plan", price: "15")
+        subscription.priceChanges = [
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 1, 1), price: 10, currency: "EUR"),
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 6, 14), price: 12, currency: "EUR")
+        ]
+        subscription.currentPriceSince = Fixed.billingDay(2026, 8, 5)
+        let ledger = Fixed.ledger([subscription])
+        let summary = try #require(ledger.summary(id: subscription.id))
+        #expect(summary.subscription.anchorDate == nil)
+        #expect(summary.attention != .noDate)
+        #expect(summary.paidSoFar == PaidHistory(count: 3, totalsByCurrency: ["EUR": 39]))
+        #expect(ledger.recordBegins == Fixed.day(2026, 6, 14))
+        #expect(ledger.payments(for: subscription.id).map(\.date) == [
+            Fixed.day(2026, 6, 14), Fixed.day(2026, 7, 14), Fixed.day(2026, 8, 5), Fixed.day(2026, 9, 5)
+        ])
+    }
+
     @Test("Plans billed once a year or less often get the year strip; the rest keep trays or columns")
     func chartKindRule() {
         func kind(_ cycle: BillingCycle, anchor: Date = Fixed.day(2025, 3, 10), status: Status = .active, paid: Int = 3) -> DetailChartKind {

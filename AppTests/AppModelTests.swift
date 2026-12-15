@@ -2090,6 +2090,40 @@ struct AppModelTests {
         #expect(model.selectedCalendarDay == fixture.day(2026, 11, 13))
     }
 
+    @Test("Announced price changes keep their From dates and charges after saving and reopening")
+    func announcedPriceChangesSurviveWrites() async throws {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let model = fixture.makeModel()
+        var plan = fixture.subscription(name: "Plan")
+        plan.anchorDate = BillingDay(isoDate: "2026-01-03")
+        model.add(plan)
+
+        let septemberEffectiveDay = BillingDay(isoDate: "2026-09-01")!
+        let octoberEffectiveDay = BillingDay(isoDate: "2026-10-10")!
+        var draft = SubscriptionDraft(plan, isNew: false, calendar: fixture.calendar)
+        draft.priceChanges.append(.init(date: septemberEffectiveDay, priceText: "15", currency: "EUR"))
+        model.update(try #require(draft.subscription()))
+
+        draft = SubscriptionDraft(try #require(model.subscription(plan.id)), isNew: false, calendar: fixture.calendar)
+        draft.priceChanges.append(.init(date: octoberEffectiveDay, priceText: "18", currency: "EUR"))
+        model.update(try #require(draft.subscription()))
+        try await model.flushSave()
+        await model.load()
+
+        let stored = try #require(model.subscription(plan.id))
+        #expect(stored.anchorDate == plan.anchorDate)
+        #expect(stored.priceChanges.map(\.effectiveFrom) == [plan.anchorDate!, septemberEffectiveDay])
+        #expect(stored.currentPriceSince == octoberEffectiveDay)
+        let occurrences = model.ledger.occurrences(
+            from: fixture.day(2026, 9, 1), to: fixture.day(2026, 12, 1)
+        )
+        #expect(occurrences.map(\.date) == [
+            fixture.day(2026, 9, 1), fixture.day(2026, 10, 1), fixture.day(2026, 10, 10), fixture.day(2026, 11, 10)
+        ])
+        #expect(occurrences.map(\.amount) == [15, 15, 18, 18])
+    }
+
     @Test("Opening either service on a calendar day keeps that day and month when going back")
     func closeCalendarSubscriptionDetail() {
         let fixture = TestFixture()

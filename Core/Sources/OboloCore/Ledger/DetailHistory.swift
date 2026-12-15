@@ -32,7 +32,7 @@ public enum DetailChartKind: Equatable, Sendable {
         if subscription.status == .trial, paidCount == 0 { return .yearTrays }
         if let months = subscription.cycle.months, months >= 12 { return .yearStrip }
         guard subscription.cycle == .monthly else { return .coinColumns }
-        guard let anchor = subscription.anchorDate?.startOfDay(in: calendar) else { return .yearTrays }
+        guard let anchor = subscription.billingPeriodStarts.first?.startOfDay(in: calendar) else { return .yearTrays }
         let years = calendar.component(.year, from: today) - calendar.component(.year, from: anchor) + 1
         return years <= maxTrayYears ? .yearTrays : .coinColumns
     }
@@ -99,10 +99,15 @@ public struct DetailHistory: Sendable {
 
     public func item(id: Date?) -> Item? { id.flatMap { id in items.first { $0.id == id } } }
 
-    /// The item in a month (1–12), the last one when a month holds several.
-    public func item(year: Int, month: Int) -> Item? {
-        items.last {
+    /// A change of billing day can put two charges in the same calendar month.
+    public func items(year: Int, month: Int) -> [Item] {
+        items.filter {
             calendar.component(.year, from: $0.date) == year && calendar.component(.month, from: $0.date) == month
         }
+    }
+
+    /// The last payment in a month (1–12).
+    public func item(year: Int, month: Int) -> Item? {
+        items(year: year, month: month).last
     }
 }

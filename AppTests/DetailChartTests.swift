@@ -97,6 +97,19 @@ struct DetailChartTests {
         Self.expectAgreement(plan, payment: Self.day(2026, 11, 30), paidBefore: 10, nextAfter: Self.day(2026, 12, 31))
     }
 
+    @Test("A price change draws its first charge alongside an earlier payment in the same chart cell", arguments: [BillingCycle.monthly, .yearly])
+    func priceChangeStartsANewCycle(_ cycle: BillingCycle) throws {
+        let original = Self.plan(cycle: cycle, anchor: Self.day(2026, 10, 3))
+        let changeDay = BillingDay(Self.day(2026, 10, 29), calendar: Self.calendar)
+        var draft = SubscriptionDraft(original, isNew: false, calendar: Self.calendar)
+        draft.priceChanges.append(.init(date: changeDay, priceText: "15", currency: "EUR"))
+        let edited = try #require(draft.subscription())
+
+        Self.expectAgreement(edited, payment: Self.day(2026, 10, 3), paidBefore: 0, nextAfter: Self.day(2026, 10, 29))
+        let next = cycle == .monthly ? Self.day(2026, 11, 29) : Self.day(2027, 10, 29)
+        Self.expectAgreement(edited, payment: Self.day(2026, 10, 29), paidBefore: 1, nextAfter: next)
+    }
+
     @Test("A first payment today")
     func firstPaymentToday() {
         let plan = Self.plan(cycle: .monthly, anchor: Self.day(2026, 11, 26))

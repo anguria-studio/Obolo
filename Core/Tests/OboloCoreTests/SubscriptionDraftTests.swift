@@ -229,6 +229,69 @@ struct SubscriptionDraftTests {
         #expect(saved.currentPriceSince == BillingDay(isoDate: "2026-06-20")!)
     }
 
+    @Test("Adding another price change suggests a payment on the revised schedule")
+    func nextPriceChangeUsesRevisedBillingDay() {
+        var draft = SubscriptionDraft(chatGPT(), isNew: false)
+        draft.priceChanges[0].date = Fixed.billingDay(2026, 8, 31)
+        #expect(draft.nextPriceChangeDay(calendar: calendar) == Fixed.billingDay(2026, 9, 30))
+
+        draft.priceChanges.append(.init(date: Fixed.billingDay(2026, 10, 2), priceText: "25", currency: "USD"))
+        #expect(draft.nextPriceChangeDay(calendar: calendar) == Fixed.billingDay(2026, 11, 2))
+    }
+
+    @Test("A standalone price date is editable and survives later price changes", arguments: [true, false])
+    func standalonePriceDateSurvivesEditing(hasAnchor: Bool) throws {
+        var original = chatGPT()
+        original.priceChanges = []
+        if !hasAnchor { original.anchorDate = nil }
+        let date = try #require(original.currentPriceSince)
+        var draft = SubscriptionDraft(original, isNew: false, calendar: calendar)
+        #expect(draft.priceChanges.map(\.date) == [date])
+        #expect(draft.nextPriceChangeDay(calendar: calendar) == Fixed.billingDay(2026, 9, 25))
+        #expect(draft.subscription() == original)
+
+        let revisedDate = Fixed.billingDay(2026, 8, 31)
+        draft.priceChanges[0].date = revisedDate
+        let revised = try #require(draft.subscription())
+        #expect(revised.priceChanges.isEmpty)
+        #expect(revised.currentPriceSince == revisedDate)
+
+        draft.priceChanges.append(.init(date: Fixed.billingDay(2026, 10, 2), priceText: "150", currency: "USD"))
+        let saved = try #require(draft.subscription())
+        #expect(saved.anchorDate == original.anchorDate)
+        #expect(saved.priceChanges.last?.effectiveFrom == revisedDate)
+        #expect(saved.priceChanges.last?.price == original.price)
+
+        var reopened = SubscriptionDraft(saved, isNew: false, calendar: calendar)
+        reopened.priceChanges.removeLast()
+        #expect(reopened.subscription()?.currentPriceSince == revisedDate)
+
+        draft.priceChanges.removeAll()
+        #expect(draft.subscription()?.currentPriceSince == nil)
+    }
+
+    @Test("An earlier change keeps its price at the original first payment")
+    func backdatedPriceDoesNotReorderTheStartingPrice() throws {
+        var original = chatGPT()
+        original.priceChanges = []
+        original.currentPriceSince = nil
+        let originalFirst = try #require(original.anchorDate)
+        let backdated = Fixed.billingDay(2026, 3, 10)
+        var draft = SubscriptionDraft(original, isNew: false, calendar: calendar)
+        draft.priceChanges = [
+            .init(date: backdated, priceText: "130", currency: "USD"),
+            .init(date: Fixed.billingDay(2026, 5, 25), priceText: "150", currency: "USD"),
+        ]
+
+        let saved = try #require(draft.subscription())
+        #expect(saved.anchorDate == originalFirst)
+        #expect(saved.priceChanges.map(\.effectiveFrom) == [backdated, backdated])
+        #expect(saved.price(on: originalFirst.startOfDay(in: calendar), calendar: calendar).price == 130)
+        let reopened = SubscriptionDraft(saved, isNew: false, calendar: calendar)
+        #expect(reopened.startingPrice == original.price)
+        #expect(reopened.priceChanges.first?.date == backdated)
+    }
+
     @Test("A change typed out of order still saves as the current price")
     func changesSortOnTheWayOut() throws {
         var draft = SubscriptionDraft(chatGPT(), isNew: false)
@@ -312,8 +375,7 @@ struct SubscriptionDraftTests {
 
         #expect(saved.anchorDate == nil)
         #expect(saved.priceChanges.count == 1)
-        // Not after the change above it, which would make it answer for nothing.
-        #expect(saved.priceChanges[0].effectiveFrom <= BillingDay(isoDate: "2026-08-25")!)
+        #expect(saved.priceChanges[0].effectiveFrom == Fixed.billingDay(2026, 3, 25))
         #expect(saved.price == money("121.71"))
     }
 

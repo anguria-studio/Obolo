@@ -101,7 +101,17 @@ enum CloudKitRecordCodec {
             throw CodecError.missingPayload
         }
         if id == .preferences, hasNewerSchema(record, payload: data) { throw CodecError.newerSchema }
-        let value = try CloudSyncCoding.makeDecoder().decode(SyncRecord.self, from: data)
+        let decoder = CloudSyncCoding.makeDecoder()
+        let value: SyncRecord
+        do {
+            value = try decoder.decode(SyncRecord.self, from: data)
+        } catch {
+            // The billing-date prototype wrapped only subscription records this way.
+            struct LegacyPayload: Decodable { let subscriptionV2: SyncedSubscription }
+            guard case .subscription = id,
+                  let legacy = try? decoder.decode(LegacyPayload.self, from: data) else { throw error }
+            value = .subscription(legacy.subscriptionV2)
+        }
         guard value.id == id else { throw CodecError.recordIdentityMismatch }
 
         var iconData: Data?

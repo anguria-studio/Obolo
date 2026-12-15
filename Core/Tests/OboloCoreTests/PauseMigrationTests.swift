@@ -59,6 +59,15 @@ struct PauseMigrationTests {
         #expect(onTheDay.endsOn == Fixed.billingDay(2026, 3, 10))
     }
 
+    @Test("An inferred pause date follows the replacement billing schedule")
+    func lastPaymentUsesReplacementDate() {
+        var paused = Fixed.subscription("Gym", anchor: Fixed.day(2026, 3, 10), status: .paused)
+        paused.currentPriceSince = Fixed.billingDay(2026, 7, 22)
+        let read = paused.resolvingLegacyPause(today: Fixed.today, calendar: Fixed.calendar)
+        #expect(read.endsOn == Fixed.billingDay(2026, 7, 22))
+        #expect(read.billingStoppedOn == Fixed.billingDay(2026, 7, 22))
+    }
+
     @Test("A paused row before its first payment has no invented end or stop date")
     func pausedBeforeFirstPayment() {
         let paused = Fixed.subscription("Later", anchor: Fixed.day(2026, 9, 1), status: .paused)

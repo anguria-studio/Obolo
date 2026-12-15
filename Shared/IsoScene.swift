@@ -330,17 +330,23 @@ struct IsoScene {
             for month in 1...12 {
                 let x = ox + inset + CGFloat((month - 1) % 4) * pitch
                 let y = oy + inset + CGFloat((month - 1) / 4) * pitch
-                if let item = history.item(year: year, month: month) {
+                let payments = history.items(year: year, month: month)
+                if payments.isEmpty {
+                    trayTiles.append(Prism(
+                        x: x, y: y, w: tile, d: tile, z: 0, h: 0, style: .floor, id: nil,
+                        delay: trayDelay, duration: fadeDuration
+                    ))
+                }
+                for (index, item) in payments.enumerated() {
+                    let width = tile / CGFloat(payments.count)
                     let style: Style = switch item.state {
                     case .paid: .paid
                     case .next: .next
                     case .toCome: .toCome
                     }
-                    trayTiles.append(Prism(x: x, y: y, w: tile, d: tile, z: 0, h: height(item.amount), style: style, id: item.id))
-                } else {
                     trayTiles.append(Prism(
-                        x: x, y: y, w: tile, d: tile, z: 0, h: 0, style: .floor, id: nil,
-                        delay: trayDelay, duration: fadeDuration
+                        x: x + CGFloat(index) * width, y: y, w: width, d: tile, z: 0,
+                        h: height(item.amount), style: style, id: item.id
                     ))
                 }
             }
@@ -372,8 +378,8 @@ struct IsoScene {
     static let stripCell: CGFloat = 46
 
     /// One 1 × N tray of year cells for a plan billed once a year or less often, the
-    /// last eight years, oldest on the left. Each year with a
-    /// payment holds one block, 9 in from every side, 16 tall plus up to 30 more for the
+    /// last eight years, oldest on the left. Each cell holds its payments side by
+    /// side, 9 in from the edges, 16 tall plus up to 30 more for the
     /// dearest year, so it never grows past a small cube. A year with no payment (every
     /// two years) is an empty cell.
     static func yearStrip(_ history: DetailHistory) -> IsoScene {
@@ -390,15 +396,17 @@ struct IsoScene {
         }
         for (index, year) in years.enumerated() {
             let x = CGFloat(index) * cell
-            if let item = history.items(in: year).last {
-                let ratio = largest > 0 ? CGFloat(NSDecimalNumber(decimal: total(year) / largest).doubleValue) : 1
+            let payments = history.items(in: year)
+            for (position, item) in payments.enumerated() {
+                let width = (cell - 2 * inset) / CGFloat(payments.count)
+                let ratio = largest > 0 ? CGFloat(NSDecimalNumber(decimal: item.amount / largest).doubleValue) : 1
                 let style: Style = switch item.state {
                 case .paid: .paid
                 case .next: .next
                 case .toCome: .toCome
                 }
                 scene.prisms.append(Prism(
-                    x: x + inset, y: inset, w: cell - 2 * inset, d: cell - 2 * inset, z: 0,
+                    x: x + inset + CGFloat(position) * width, y: inset, w: width, d: cell - 2 * inset, z: 0,
                     h: 16 + 30 * min(1, ratio), style: style, id: item.id,
                     delay: 0.15 + Double(index) * 0.12
                 ))

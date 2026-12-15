@@ -23,6 +23,43 @@ struct DocumentStoreTests {
         }
     }
 
+    @Test("A prototype backup keeps its price change dates and saves in the original format")
+    func readsPrototypeBillingOverrides() async throws {
+        let sandbox = try Sandbox()
+        let store = DocumentStore(url: sandbox.url())
+        let backup = sandbox.url("prototype.json")
+        let json = """
+        {
+          "version": 2,
+          "subscriptions": [{
+            "name": "Example", "price": 20, "currency": "EUR", "cycle": "monthly",
+            "createdAt": "2026-01-05T09:30:00Z",
+            "anchorDate": "2026-01-05", "currentPriceSince": "2026-07-15",
+            "currentPriceBillingDate": "2026-07-20",
+            "priceChanges": [
+              {"effectiveFrom": "2026-01-05", "price": 10, "currency": "EUR"},
+              {"effectiveFrom": "2026-04-10", "price": 15, "currency": "EUR", "newBillingDate": "2026-04-20"}
+            ]
+          }]
+        }
+        """
+        try Data(json.utf8).write(to: backup)
+
+        let restored = try await store.restore(from: backup)
+        let plan = try #require(restored.subscriptions.first)
+        #expect(plan.anchorDate == Fixed.billingDay(2026, 1, 5))
+        #expect(plan.priceChanges.last?.effectiveFrom == Fixed.billingDay(2026, 4, 10))
+        #expect(plan.currentPriceSince == Fixed.billingDay(2026, 7, 15))
+        #expect(try await store.load() == restored)
+
+        let saved = try Data(contentsOf: store.url)
+        let header = try DocumentStore.makeDecoder().decode(StoreDocument.Header.self, from: saved)
+        #expect(header.version == 1)
+        let text = String(decoding: saved, as: UTF8.self)
+        #expect(!text.contains("currentPriceBillingDate"))
+        #expect(!text.contains("newBillingDate"))
+    }
+
     @Test("Moving categories uses display order and preserves the order of multiple selections")
     func moveCategories() {
         var document = StoreDocument.initial()
