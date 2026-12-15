@@ -23,7 +23,8 @@ struct ImportPreviewSheet: View {
     /// worse default than a few new categories the user can rename.
     @State private var createMissingCategories = true
     /// On by default: a freshly imported list of letters is exactly the moment a logo is
-    /// worth having. It runs after the import lands.
+    /// worth having. It runs after the import lands, and only while Fetch logos is on for
+    /// this Mac: otherwise the row shows off and cannot be turned on.
     @State private var fetchLogosAfterImport = true
     @FocusState private var closeFocused: Bool
 
@@ -279,11 +280,20 @@ struct ImportPreviewSheet: View {
                 )
                 Rectangle().fill(DS.Palette.line).frame(height: DS.hairline)
             }
-            optionRow(
-                "Fetch logos after import",
-                "Obolo connects once to each service's website.",
-                isOn: $fetchLogosAfterImport
-            )
+            if model.canFetchLogos {
+                optionRow(
+                    "Fetch logos after import",
+                    "Obolo connects once to each service's website.",
+                    isOn: $fetchLogosAfterImport
+                )
+            } else {
+                optionRow(
+                    "Fetch logos after import",
+                    "Logo fetching is off. Turn it on in Settings › General.",
+                    isOn: .constant(false)
+                )
+                .disabled(true)
+            }
         }
         .padding(.horizontal, 18)
         .importCard()
@@ -339,7 +349,7 @@ struct ImportPreviewSheet: View {
         _ = model.importCSV(preview.keeping(selected), createMissingCategories: createMissingCategories)
         // Detached from this view on purpose: the sheet is closing, and the pass reports
         // its progress through the model.
-        if fetchLogosAfterImport {
+        if fetchLogosAfterImport, model.canFetchLogos {
             Task { await model.fetchMissingLogos() }
         }
         close()

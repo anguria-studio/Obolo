@@ -324,6 +324,9 @@ struct DarkLogoVersionTests {
         )
         model.logos = store
         model.logoFetcher = fetcher
+        // These tests are about what a fetch does once allowed (`LogoFetchingSwitchTests`
+        // covers the switch itself).
+        model.fetchLogosByDefault = true
         return Setup(model: model, store: store, directory: directory, id: id, filename: filename)
     }
 

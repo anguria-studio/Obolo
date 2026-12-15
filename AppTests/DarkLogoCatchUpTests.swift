@@ -31,6 +31,8 @@ struct DarkLogoCatchUpTests {
             cloudSyncService: DisabledCloudSyncService(),
             autoload: false
         )
+        // Allowed, as in the direct download: the switch has its own tests.
+        model.fetchLogosByDefault = true
         return (model, directory)
     }
 

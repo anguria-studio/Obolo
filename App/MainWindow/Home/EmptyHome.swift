@@ -7,8 +7,9 @@ import OboloImport
 
 /// Home before the first subscription.
 ///
-/// The top card offers Add subscription and Import CSV. The bottom card offers notification
-/// and calendar setup. Both settings remain available after the first subscription.
+/// The top card offers Add subscription and Import CSV. The bottom card offers notification,
+/// calendar and logo setup. All three settings remain available after the first
+/// subscription.
 ///
 /// Right after the first subscription is saved, Home stays like this for a moment:
 /// the slab fills in that subscription's category colour and the text says so
@@ -194,8 +195,10 @@ struct EmptySlab: View {
 
 // MARK: - Set-up panel
 
-/// "SET UP · N OF 2": the first-run window's two steps, both optional. Each answers
-/// with "ON" or "CONNECTED" once done; Settings › Reminders holds them for later.
+/// "SET UP · N OF 3": the first-run window's three steps, all optional. Each answers
+/// with "ON" or "CONNECTED" once done; Settings › Reminders holds the first two for
+/// later, Settings › General the third. In the direct download logo fetching starts on,
+/// so its step shows done from the start.
 private struct SetupPanel: View {
     let model: AppModel
 
@@ -214,9 +217,9 @@ private struct SetupPanel: View {
     }
 
     var body: some View {
-        let done = (notificationsOn ? 1 : 0) + (calendarOn ? 1 : 0)
+        let done = (notificationsOn ? 1 : 0) + (calendarOn ? 1 : 0) + (model.canFetchLogos ? 1 : 0)
         VStack(alignment: .leading, spacing: 0) {
-            Text("Set up · \(Text("\(done) of 2").foregroundStyle(DS.Palette.ink))")
+            Text("Set up · \(Text("\(done) of 3").foregroundStyle(DS.Palette.ink))")
                 .dsLabel()
 
             SetupRow(
@@ -236,6 +239,16 @@ private struct SetupPanel: View {
                 doneText: "Connected",
                 isDone: calendarOn,
                 action: connectCalendar
+            )
+
+            // The same switch as Settings › General › "Fetch logos from websites".
+            SetupRow(
+                title: "Fetch logos",
+                detail: "Downloaded from the web",
+                button: "Allow",
+                doneText: "On",
+                isDone: model.canFetchLogos,
+                action: { model.setFetchLogos(true) }
             )
         }
         .padding(.horizontal, 22)

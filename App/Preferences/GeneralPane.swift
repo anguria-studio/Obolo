@@ -1,7 +1,7 @@
 import SwiftUI
 import OboloCore
 
-/// Preferences → General: logo lookup, startup and menu bar behavior.
+/// Preferences → General: appearance, logo fetching, startup and menu bar behavior.
 struct GeneralPane: View {
 
     @Bindable var settings: SettingsStore
@@ -35,11 +35,19 @@ struct GeneralPane: View {
 
     private var logos: some View {
         PrefSection("Logos") {
+            // Let people configure the Direct options before enabling the first batch.
+            PrefToggleRow(
+                "Fetch logos from websites",
+                "Turning this on fetches missing logos. Turn it off to stop new logo requests.",
+                isOn: Binding(get: { model.canFetchLogos }, set: { model.setFetchLogos($0) })
+            )
+            .accessibilityIdentifier("general.fetchLogos")
             PrefRow(logoTitle, logoDescription) {
                 Button(model.isFetchingLogos ? "Fetching" : "Fetch logos") { fetchLogos() }
                     .prefButton()
                     .disabled(model.isFetchingLogos || model.missingLogoCount == 0)
             }
+            .disabled(!model.canFetchLogos)
             #if OBOLO_DIRECT
             PrefToggleRow(
                 "Prefetch catalog logos",
@@ -48,6 +56,7 @@ struct GeneralPane: View {
             )
             .onChange(of: settings.prefetchServiceLogos) { _, enabled in
                 if enabled { model.mailImport.startServiceLogos(model) }
+                else { model.mailImport.serviceLogos.pause() }
             }
             PrefToggleRow(
                 "Fetch logos for import results",
@@ -55,7 +64,10 @@ struct GeneralPane: View {
                 isOn: $settings.fetchImportLogos
             )
             .onChange(of: settings.fetchImportLogos) { _, enabled in
-                if !enabled { model.mailImport.logos.cancel() }
+                if !enabled {
+                    model.mailImport.logos.cancel()
+                    model.mailImport.accountLogos.cancel()
+                }
             }
             PrefToggleRow(
                 "Look up missing logos with Google",
@@ -90,6 +102,7 @@ struct GeneralPane: View {
         logoMessage = nil
         Task {
             let result = await model.fetchMissingLogos()
+            guard model.canFetchLogos, !model.isFetchingLogos else { return }
             let fetched = result.fetched == 1 ? "1 logo" : "\(result.fetched) logos"
             let failed = result.failed == 1 ? "1 subscription" : "\(result.failed) subscriptions"
             logoMessage = result.failed == 0

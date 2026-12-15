@@ -134,12 +134,15 @@ actor LogoFetcher: LogoFetching {
 
     private let session: URLSession
     private let judge: LogoJudge
+    private let canRequest: @Sendable () async -> Bool
 
     init(
         configuration: URLSessionConfiguration = .ephemeral,
         judge: LogoJudge = .platform,
-        userAgent: String = LogoJudge.userAgent
+        userAgent: String = LogoJudge.userAgent,
+        canRequest: @escaping @Sendable () async -> Bool = { true }
     ) {
+        self.canRequest = canRequest
         self.judge = judge
         configuration.timeoutIntervalForRequest = 8
         configuration.timeoutIntervalForResource = 20
@@ -318,6 +321,8 @@ actor LogoFetcher: LogoFetching {
     /// Streamed rather than fetched whole so the cap is real: `data(for:)` would have
     /// downloaded the whole of a 30 MB page before this could decline it.
     private func get(_ url: URL, byteCap: Int, accept: String) async -> (Data, HTTPURLResponse)? {
+        // One lookup can make several requests, including retries and the Google fallback.
+        guard await canRequest(), !Task.isCancelled else { return nil }
         var request = URLRequest(url: url)
         request.setValue(accept, forHTTPHeaderField: "Accept")
         request.httpShouldHandleCookies = false

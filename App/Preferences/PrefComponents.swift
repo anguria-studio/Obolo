@@ -158,12 +158,14 @@ struct PrefRowLabel: View {
     let title: String
     var description: String?
     var isMonoDescription = false
+    /// A row disabled as a whole (its label, not only its control) dims its title.
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(DSFonts.font(DSFonts.sansRegular, size: 13))
-                .foregroundStyle(DS.Palette.ink)
+                .foregroundStyle(isEnabled ? DS.Palette.ink : DS.Palette.inkDisabled)
                 .fixedSize(horizontal: false, vertical: true)
             if let description {
                 Text(description)
