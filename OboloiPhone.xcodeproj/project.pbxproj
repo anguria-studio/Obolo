@@ -27,6 +27,7 @@
 		1840DF4284D924FD0BDA769F /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 4BCEF7C10AE6836C1DEE9BF6 /* AppIcon.icon */; };
 		1962730836AFBCE9111C3CE7 /* ImportSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10445EA934B2E8C26C34D878 /* ImportSelection.swift */; };
 		1DE7BD0BE7E0DCCB3328A2A8 /* PanelDismissal.swift in Sources */ = {isa = PBXBuildFile; fileRef = D808E3888E3DF8572BA3B104 /* PanelDismissal.swift */; };
+		1E1C1AB0AC71B41EFA0C0BD8 /* RingBlueprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABA15AB83F6CA8D7CD1F8E87 /* RingBlueprint.swift */; };
 		210D195710C8FA5377E855B7 /* HomeFigures.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF2FE75E0CC47A5618596369 /* HomeFigures.swift */; };
 		217DFEB18ADA75877748F3EB /* BackupLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3E9A1FD262E859D16964362 /* BackupLibrary.swift */; };
 		225A13B25FEA4BE898315E44 /* CloudKitRecordCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = A602B59B83C00788649A9807 /* CloudKitRecordCodec.swift */; };
@@ -115,6 +116,7 @@
 		87C5A3D92C69FB10B96431A3 /* PhoneLogoPixels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E896FC561A8A6A5EACA32262 /* PhoneLogoPixels.swift */; };
 		895F2A5BCF72685A03C3AFEA /* DetailFigures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E47304038F1FA833CEED3F6 /* DetailFigures.swift */; };
 		8A1720A61461DF1592A10A56 /* CalendarModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3460B602DCCA213C1AD6804 /* CalendarModelTests.swift */; };
+		8A6FE59882830FF02CA0A75A /* RingBlueprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABA15AB83F6CA8D7CD1F8E87 /* RingBlueprint.swift */; };
 		8AF5B0B9017810B4E8BCAFA4 /* HomeGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 026123477088BC79150F0180 /* HomeGeometry.swift */; };
 		8C9F55B40913A91A5D164F28 /* CloudSyncTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C8EAFF868E4CF4004C8A9CB /* CloudSyncTrace.swift */; };
 		8D0891D07CDA370C7B2E4793 /* PhoneLogoJudge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22CE70FA06B529356CAB9FFD /* PhoneLogoJudge.swift */; };
@@ -343,6 +345,7 @@
 		A434860F3D335FF03CD52414 /* RatesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RatesPage.swift; sourceTree = "<group>"; };
 		A602B59B83C00788649A9807 /* CloudKitRecordCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitRecordCodec.swift; sourceTree = "<group>"; };
 		A8A7A4E708FA08AC93BE7BDA /* SyncWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncWords.swift; sourceTree = "<group>"; };
+		ABA15AB83F6CA8D7CD1F8E87 /* RingBlueprint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RingBlueprint.swift; sourceTree = "<group>"; };
 		ADE7B27C19525E2B2840B178 /* TabAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabAction.swift; sourceTree = "<group>"; };
 		AE4C8703D7865D6DE81C132C /* CloudSyncStateStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncStateStore.swift; sourceTree = "<group>"; };
 		AEFF992B62C1B6374F43D477 /* MonthSlide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonthSlide.swift; sourceTree = "<group>"; };
@@ -606,6 +609,7 @@
 				AEFF992B62C1B6374F43D477 /* MonthSlide.swift */,
 				1D7C152F8732F0265072D956 /* RateService.swift */,
 				801711480D4F630FBCDB7A8E /* ReminderWords.swift */,
+				ABA15AB83F6CA8D7CD1F8E87 /* RingBlueprint.swift */,
 				024A9E779B0A24DD3E458A00 /* SubscriptionReminderSwitch.swift */,
 			);
 			path = Shared;
@@ -1022,6 +1026,7 @@
 				8363873224A1AE8EEB3A8A9D /* ReminderWords.swift in Sources */,
 				53F9D16CF56CFCA760170703 /* RemindersSection.swift in Sources */,
 				5E2F229F0D3C60AE5F497906 /* RestorePage.swift in Sources */,
+				8A6FE59882830FF02CA0A75A /* RingBlueprint.swift in Sources */,
 				77F5C10CA7A25A94D02A8668 /* RingHit.swift in Sources */,
 				35C2D583E19F3C7A1B7CEB84 /* SettingsParts.swift in Sources */,
 				2418B2404D3C599A392AF7AD /* SettingsSheet.swift in Sources */,
@@ -1113,6 +1118,7 @@
 				A49A2F671BEA0E75FBE73684 /* ReminderRoute.swift in Sources */,
 				6224688658F5141099EFE628 /* ReminderWords.swift in Sources */,
 				63C386FDD794CDA656108D5F /* RemindersTests.swift in Sources */,
+				1E1C1AB0AC71B41EFA0C0BD8 /* RingBlueprint.swift in Sources */,
 				15A7AE620CD2316EB447CC05 /* RingHit.swift in Sources */,
 				BFD85BE97E9AEEC82AA63287 /* RingHitTests.swift in Sources */,
 				A7490B7EF8DAF0CFA474644D /* SettingsTests.swift in Sources */,

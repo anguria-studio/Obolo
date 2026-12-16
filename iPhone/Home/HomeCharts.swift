@@ -754,7 +754,9 @@ private struct RingCanvas: View, Animatable {
             // 1. Polar blueprint drafting grid (fades smoothly out as we pitch into isometric)
             let polarAlpha = max(0, 1 - t * 1.25)
             if polarAlpha > 0.01 {
-                drawPolarGrid(ctx: &ctx, floorColor: floorColor, edgeColor: edgeColor, alpha: polarAlpha)
+                RingBlueprint(isLight: isLight).grid(in: &ctx, floor: floorColor, edge: edgeColor, alpha: polarAlpha) {
+                    RingTilt.project(radius: $0, degrees: $1, z: 0, tilt: tilt)
+                }
             }
 
             // 2. Isometric square floor grid (fades smoothly in as we pitch into isometric)
@@ -764,10 +766,9 @@ private struct RingCanvas: View, Animatable {
             }
 
             // 3. Twelve o'clock signal-orange origin tick
-            var origin = Path()
-            origin.move(to: RingTilt.project(radius: 144, degrees: 0, z: 0, tilt: tilt))
-            origin.addLine(to: RingTilt.project(radius: 153, degrees: 0, z: 0, tilt: tilt))
-            ctx.stroke(origin, with: .color(accentColor), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            RingBlueprint.origin(in: &ctx, accent: accentColor) {
+                RingTilt.project(radius: $0, degrees: $1, z: 0, tilt: tilt)
+            }
 
             // 4. Inner category arcs
             let brightCategories = resolveBrightCategories()
@@ -795,32 +796,6 @@ private struct RingCanvas: View, Animatable {
         if let selected, let cat = ring.items[at: selected]?.category { return [cat] }
         if !highlighted.isEmpty { return Set(highlighted.compactMap { ring.items[at: $0]?.category }) }
         return []
-    }
-
-    private func drawPolarGrid(ctx: inout GraphicsContext, floorColor: Color, edgeColor: Color, alpha: Double) {
-        let gridOpacity = (isLight ? 0.85 : 0.75) * alpha
-        let outerR = RingTilt.blueprintOuterRadius
-
-        // 12 radial drafting lines
-        for index in 0..<12 {
-            let deg = Double(index) * 30
-            var path = Path()
-            path.move(to: RingTilt.project(radius: 78, degrees: deg, z: 0, tilt: tilt))
-            path.addLine(to: RingTilt.project(radius: outerR, degrees: deg, z: 0, tilt: tilt))
-            ctx.stroke(path, with: .color(floorColor.opacity(gridOpacity)), lineWidth: 1)
-        }
-        // Concentric guide ellipses (projected cleanly as tilt begins)
-        for radius in [78.0, 99.0, 141.0] as [CGFloat] {
-            let path = closedEllipsePath(radius: radius, z: 0)
-            ctx.stroke(path, with: .color(floorColor.opacity(gridOpacity)), lineWidth: 1)
-        }
-        // Dashed outer drafting perimeter (matches CubeChart's [3, 4] dash)
-        let outerPath = closedEllipsePath(radius: outerR, z: 0)
-        ctx.stroke(
-            outerPath,
-            with: .color(edgeColor.opacity((isLight ? 0.9 : 0.8) * alpha)),
-            style: StrokeStyle(lineWidth: 1, dash: [3, 4])
-        )
     }
 
     private func drawIsometricFloor(ctx: inout GraphicsContext, floorColor: Color, edgeColor: Color, alpha: Double) {
@@ -904,11 +879,8 @@ private struct RingCanvas: View, Animatable {
                 )
             } else {
                 let path = flatSectorPath(start: piece.sub.start, end: piece.sub.end, inner: piece.inner, outer: piece.outer)
-                let fillOp = piece.isLit ? (isLight ? 0.50 : 0.55) : 0.15
-                let strokeOp = piece.isLit ? 0.95 : 0.25
-                if isLight, piece.isLit { ctx.fill(path, with: .color(backingColor.opacity(0.65))) }
-                ctx.fill(path, with: .color(color.opacity(fillOp)))
-                ctx.stroke(path, with: .color(color.opacity(strokeOp)), style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+                RingBlueprint(isLight: isLight).category(lit: piece.isLit)
+                    .draw(path, in: &ctx, color: color, background: backingColor)
             }
         }
     }
@@ -963,24 +935,8 @@ private struct RingCanvas: View, Animatable {
                 )
             } else {
                 let path = flatSectorPath(start: piece.sub.start, end: piece.sub.end, inner: piece.inner, outer: piece.outer)
-                let fillOp: Double = if isDim {
-                    0.10
-                } else if piece.isLit && isDimming {
-                    isLight ? 0.56 : 0.62
-                } else {
-                    isLight ? 0.26 : 0.30
-                }
-                let strokeOp: Double = if isDim {
-                    0.28
-                } else if piece.isLit && isDimming {
-                    1.0
-                } else {
-                    isLight ? 0.85 : 0.95
-                }
-                let strokeW: CGFloat = (piece.isLit && isDimming) ? 1.5 : 1.0
-                if isLight, !isDim { ctx.fill(path, with: .color(backingColor.opacity(0.72))) }
-                ctx.fill(path, with: .color(color.opacity(fillOp)))
-                ctx.stroke(path, with: .color(color.opacity(strokeOp)), style: StrokeStyle(lineWidth: strokeW, lineJoin: .round))
+                RingBlueprint(isLight: isLight).segment(lit: piece.isLit, dimming: isDimming)
+                    .draw(path, in: &ctx, color: color, background: backingColor)
             }
         }
     }

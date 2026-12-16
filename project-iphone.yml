@@ -45,6 +45,7 @@ targets:
       - path: Shared/EmptySlabDrawing.swift
       - path: Shared/MonthSlide.swift
       - path: Shared/IsoScene.swift
+      - path: Shared/RingBlueprint.swift
       - path: Shared/SubscriptionReminderSwitch.swift
       - path: Shared/LogoFetcher.swift
       - path: Shared/LogoRaster.swift
@@ -113,6 +114,7 @@ targets:
       - path: iPhone/Reminders/ReminderPlan.swift
       - path: iPhone/Reminders/PhoneReminders.swift
       - path: Shared/IsoScene.swift
+      - path: Shared/RingBlueprint.swift
       - path: Shared/LogoFetcher.swift
       - path: Shared/LogoRaster.swift
       - path: Shared/RateService.swift
