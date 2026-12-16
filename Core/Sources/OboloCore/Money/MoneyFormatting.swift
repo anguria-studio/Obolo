@@ -11,6 +11,10 @@ public enum MoneyFormatting {
     /// The `~` an estimated price carries everywhere it appears.
     public static let estimatePrefix = "~"
 
+    public static func currencyStyle(for currency: String, locale: Locale = .current) -> Decimal.FormatStyle.Currency {
+        .currency(code: Subscription.normalizedCurrency(currency)).locale(locale).presentation(.narrow)
+    }
+
     /// The currency's standard number of minor-unit digits, such as 0 for JPY and 3 for KWD.
     public static func fractionDigits(of currency: String) -> Int {
         let formatter = NumberFormatter()
@@ -35,8 +39,7 @@ public enum MoneyFormatting {
         locale: Locale = .current,
         wholeUnits: Bool = false
     ) -> String {
-        let code = Subscription.normalizedCurrency(currency)
-        let style = Decimal.FormatStyle.Currency(code: code).locale(locale).presentation(.narrow)
+        let style = currencyStyle(for: currency, locale: locale)
         let rendered = wholeUnits
             ? value.formatted(style.precision(.fractionLength(0)).rounded(rule: .toNearestOrAwayFromZero))
             : value.formatted(style)

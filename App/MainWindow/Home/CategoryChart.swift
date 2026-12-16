@@ -378,7 +378,7 @@ struct IsoStack: View {
 
     private var accessibilityText: String {
         let parts = entries.prefix(3).map { "\($0.name) \(SharePercent.text($0.share, spoken: true))" }
-        return "Monthly spend stacked by category: " + parts.joined(separator: ", ")
+        return "Average monthly spend stacked by category: " + parts.joined(separator: ", ")
     }
 
     // MARK: Floor

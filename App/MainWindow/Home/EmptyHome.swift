@@ -60,7 +60,7 @@ private struct EmptySpendPanel: View {
     var body: some View {
         let summary = summary
         VStack(alignment: .leading, spacing: 0) {
-            Text("Monthly spend").dsLabel()
+            Text("Average monthly spend").dsLabel()
             HeroAmount(text: MoneyFormatting.amount(0, currency: currency), color: DS.Palette.inkDisabled)
                 .padding(.top, 6)
 

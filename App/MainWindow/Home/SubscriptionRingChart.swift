@@ -310,7 +310,7 @@ struct SubscriptionRing: View {
         // Data changes: segments resize in place.
         .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: items.map(\.share))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Monthly spend by subscription, grouped by category")
+        .accessibilityLabel("Average monthly spend by subscription, grouped by category")
     }
 
     private func opacity(for item: SubscriptionRingChart.Item) -> Double {

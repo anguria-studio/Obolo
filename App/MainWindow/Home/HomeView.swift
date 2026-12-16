@@ -3,7 +3,7 @@ import OboloCore
 
 /// Home: the monthly spend card with its three charts, and this month's tick meter.
 ///
-/// Two panels. The top one has one hero figure (Monthly spend) with Yearly and the
+/// Two panels. The top one has one hero figure (Average monthly spend) with Yearly and the
 /// change since last month beside it, then one chart picked with the switch at the
 /// bottom of the card. The bottom one is the current month's payments as 100 ticks.
 /// Nothing on Home scrolls except the month bars, sideways.
@@ -157,7 +157,7 @@ private struct SpendPanel: View {
 
 // MARK: - Metric header
 
-/// "MONTHLY SPEND", the 44pt hero, the change since the month before, and Yearly on
+/// "AVERAGE MONTHLY SPEND", the 44pt hero, the change since the month before, and Yearly on
 /// the right. For another month the label names it.
 private struct MetricHeader: View {
     let ledger: Ledger
@@ -188,9 +188,9 @@ private struct MetricHeader: View {
         HStack(alignment: .lastTextBaseline) {
             VStack(alignment: .leading, spacing: 6) {
                 if isCurrentMonth {
-                    Text("Monthly spend").dsLabel()
+                    Text("Average monthly spend").dsLabel()
                 } else {
-                    Text("Monthly spend · \(Text(ledger.today.formatted(.dateTime.month(.abbreviated).year())).foregroundStyle(DS.Palette.ink))")
+                    Text("Average monthly spend · \(Text(ledger.today.formatted(.dateTime.month(.abbreviated).year())).foregroundStyle(DS.Palette.ink))")
                         .dsLabel()
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 18) {

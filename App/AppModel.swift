@@ -333,6 +333,17 @@ final class AppModel {
         selectedCalendarDay = selectedCalendarDay == day ? nil : day
     }
 
+    func openCalendarSubscriptionDetail(_ id: Subscription.ID, on date: Date) {
+        let day = calendar.startOfDay(for: date)
+        guard section == .calendar,
+              calendar.isDate(day, equalTo: shownMonth, toGranularity: .month),
+              calendarOccurrences(on: day).contains(where: { $0.subscriptionID == id })
+        else { return }
+
+        selectedCalendarDay = day
+        selectSubscriptionRow(id)
+    }
+
     private func shiftMonth(by steps: Int) {
         // Stepping from the month's first day rather than from the anchor: adding a
         // month to the 31st clamps to the 28th and never comes back.

@@ -8,7 +8,8 @@ import OboloCore
 /// 7 × 6 grid of day cells; and the Monthly / Yearly key with the month's count and total.
 /// A day shows the logos of what charges on it and a square marker for the cycle
 /// (violet monthly, yellow for anything longer). Clicking a day puts its payments in
-/// the bottom bar's status line; clicking it again clears that.
+/// the bottom bar's status line; clicking it again clears that. The day's menu opens
+/// the subscription for any of its payments.
 ///
 /// The arrows, scroll wheel and swipe gesture change the month. Select a day to see its payments in the status line.
 ///
@@ -299,6 +300,7 @@ private struct CalendarMonthGrid: View {
     let month: Date
     /// The month on screen, the only one whose days can be picked.
     let isCurrent: Bool
+    @State private var menuIcons = CalendarMenuIcons()
 
     private var calendar: Calendar { model.calendar }
 
@@ -327,8 +329,10 @@ private struct CalendarMonthGrid: View {
                         CalendarDayCell(
                             model: model,
                             day: day,
+                            menuIcons: menuIcons,
                             occurrences: inMonth ? (byDay[day] ?? []) : [],
                             isInMonth: inMonth,
+                            isInteractive: isCurrent && inMonth,
                             isToday: day == today,
                             isSelected: isCurrent && inMonth && model.selectedCalendarDay == day
                         )
@@ -342,15 +346,22 @@ private struct CalendarMonthGrid: View {
 
 // MARK: - Day
 
-private struct CalendarDayCell: View {
+struct CalendarDayCell: View {
     let model: AppModel
     let day: Date
+    let menuIcons: CalendarMenuIcons
     let occurrences: [RenewalOccurrence]
     let isInMonth: Bool
+    let isInteractive: Bool
     let isToday: Bool
     let isSelected: Bool
 
     @Environment(\.self) private var environment
+    @State private var isHovering = false
+    @FocusState private var focus: Control?
+    @AccessibilityFocusState private var accessibilityFocus: Control?
+
+    private enum Control { case day, payments }
 
     private static let maxLogos = 3
 
@@ -358,53 +369,142 @@ private struct CalendarDayCell: View {
         Date.FormatStyle(calendar: model.calendar, timeZone: model.calendar.timeZone)
     }
 
-    private var subscriptions: [Subscription] {
-        occurrences.compactMap { model.subscription($0.subscriptionID) }
+    private var dayShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+    }
+
+    private var isMenuVisible: Bool {
+        isHovering || (focus != nil && InputModality.shared.isKeyboard) || accessibilityFocus != nil
     }
 
     var body: some View {
-        let subscriptions = subscriptions
+        let payments = occurrences.compactMap { occurrence in
+            model.subscription(occurrence.subscriptionID).map {
+                CalendarDayPayment(occurrence: occurrence, subscription: $0)
+            }
+        }
+        let subscriptions = payments.map(\.subscription)
+        // Keep the same drawing throughout the slide. Only the current page
+        // overlays a focusable hit target, independent of native button styling.
+        dayContent(subscriptions)
+            .opacity(isInMonth ? 1 : 0.5)
+            .accessibilityHidden(true)
+            .overlay {
+                if isInteractive {
+                    if payments.isEmpty {
+                        dayButton(subscriptions)
+                    } else {
+                        dayButton(subscriptions)
+                            .overlay(alignment: .topLeading) { paymentMenu(payments) }
+                            .onHover { isHovering = $0 }
+                            .onDisappear { isHovering = false }
+                            .contextMenu { paymentChoices(payments) }
+                    }
+                }
+            }
+    }
+
+    private func dayButton(_ subscriptions: [Subscription]) -> some View {
         Button {
+            focus = .day
             model.selectCalendarDay(day)
         } label: {
-            VStack(spacing: 3) {
-                Text(day.formatted(dateStyle.day()))
-                    .dsStyle(.data)
-                    .font(DSFonts.font(DSFonts.monoRegular, size: 13))
-                    .foregroundStyle(numberColor(hasPayments: !subscriptions.isEmpty))
-                    .frame(height: 18)
-                if !subscriptions.isEmpty {
-                    logos(subscriptions)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 6)
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(background)
-            .overlay(alignment: .topTrailing) { markers(subscriptions) }
-            .overlay(
-                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: DS.hairline)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+            Color.clear.contentShape(dayShape)
         }
         .buttonStyle(.plain)
-        .dsFocusRing(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-        .disabled(!isInMonth)
+        .focusEffectDisabled()
+        .focused($focus, equals: .day)
+        .overlay {
+            dayShape.strokeBorder(DS.Palette.ink, lineWidth: 1.5)
+                .opacity(focus == .day && InputModality.shared.isKeyboard ? 1 : 0)
+                .allowsHitTesting(false)
+        }
+        .onAppear {
+            // Detail replaces Calendar. Restore the selected day when Back remounts it.
+            if isSelected && InputModality.shared.isKeyboard { focus = .day }
+        }
         .accessibilityLabel(accessibilityText(subscriptions))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityFocused($accessibilityFocus, equals: .day)
+    }
+
+    private func dayContent(_ subscriptions: [Subscription]) -> some View {
+        VStack(spacing: 3) {
+            Text(day.formatted(dateStyle.day()))
+                .dsStyle(.data)
+                .font(DSFonts.font(DSFonts.monoRegular, size: 13))
+                .foregroundStyle(numberColor(hasPayments: !subscriptions.isEmpty))
+                .frame(height: 18)
+            if !subscriptions.isEmpty {
+                logos(subscriptions)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 6)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(background)
+        .overlay(alignment: .topTrailing) { markers(subscriptions) }
+        .overlay(dayShape.strokeBorder(borderColor, lineWidth: DS.hairline))
+        .contentShape(dayShape)
+    }
+
+    private func paymentMenu(_ payments: [CalendarDayPayment]) -> some View {
+        Menu {
+            paymentChoices(payments)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(DS.Palette.ink)
+                .frame(width: 22, height: 20)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .focusEffectDisabled()
+        .focused($focus, equals: .payments)
+        .overlay {
+            RoundedRectangle(cornerRadius: DS.Radius.xs)
+                .strokeBorder(DS.Palette.ink, lineWidth: 1.5)
+                .opacity(focus == .payments && InputModality.shared.isKeyboard ? 1 : 0)
+                .allowsHitTesting(false)
+        }
+        .opacity(isMenuVisible ? 1 : 0)
+        .allowsHitTesting(isMenuVisible)
+        .padding(2)
+        .help("Show subscriptions with payments on this day")
+        .accessibilityLabel("Payments for \(day.formatted(dateStyle.day().month(.wide)))")
+        .accessibilityFocused($accessibilityFocus, equals: .payments)
+    }
+
+    private func paymentChoices(_ payments: [CalendarDayPayment]) -> some View {
+        ForEach(payments, id: \.occurrence) { payment in
+            Button {
+                model.openCalendarSubscriptionDetail(payment.occurrence.subscriptionID, on: day)
+            } label: {
+                Label {
+                    Text("\(payment.subscription.name) · \(payment.price)")
+                } icon: {
+                    if let icon = menuIcons.image(for: payment.subscription, colorScheme: environment.colorScheme) {
+                        Image(nsImage: icon).renderingMode(.original)
+                    } else {
+                        Image(systemName: "app")
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder
     private var background: some View {
-        let shape = RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
         if !isInMonth {
             // Outside the month: hatched, the one meaning hatching has.
-            shape.fill(DS.Palette.bg200)
-                .overlay(Hatching().stroke(DS.Palette.line, lineWidth: 1).clipShape(shape))
+            dayShape.fill(DS.Palette.bg200)
+                .overlay(Hatching().stroke(DS.Palette.line, lineWidth: 1).clipShape(dayShape))
         } else {
-            shape.fill(dayFill)
+            dayShape.fill(dayFill)
         }
     }
 
@@ -476,6 +576,66 @@ private struct CalendarDayCell: View {
         let date = day.formatted(dateStyle.day().month(.wide))
         guard !subscriptions.isEmpty else { return date }
         return date + ", " + subscriptions.map(\.name).joined(separator: " and ")
+    }
+}
+
+private struct CalendarDayPayment {
+    let occurrence: RenewalOccurrence
+    let subscription: Subscription
+
+    var price: String {
+        MoneyFormatting.amount(occurrence.amount, currency: occurrence.currency, estimate: subscription.isEstimate)
+    }
+}
+
+/// The ellipsis and context menus share one rendered tile per subscription in this grid.
+@MainActor
+final class CalendarMenuIcons {
+    private struct Appearance: Equatable {
+        let name: String
+        let icon: Icon
+        let tint: Tint
+        let cancelled: Bool
+        let colorScheme: ColorScheme
+        let logoRevision: Int
+    }
+
+    private var tiles: [Subscription.ID: (appearance: Appearance, image: NSImage)] = [:]
+
+    func image(for subscription: Subscription, colorScheme: ColorScheme) -> NSImage? {
+        let appearance = Appearance(
+            name: subscription.name, icon: subscription.icon, tint: subscription.tint,
+            cancelled: subscription.status == .cancelled, colorScheme: colorScheme,
+            logoRevision: subscription.icon.imageFilename == nil ? 0 : LogoStore.shared.revision
+        )
+        if let cached = tiles[subscription.id], cached.appearance == appearance { return cached.image }
+
+        let icon = SubscriptionIcon(subscription: subscription, size: 16, isCancelled: appearance.cancelled)
+            .environment(\.colorScheme, colorScheme)
+        guard let bitmap = Self.bitmap(of: icon, scale: 2) else { return nil }
+        let representation = NSBitmapImageRep(cgImage: bitmap)
+        representation.size = NSSize(width: 16, height: 16)
+        let image = NSImage(size: representation.size)
+        image.addRepresentation(representation)
+        tiles[subscription.id] = (appearance, image)
+        return image
+    }
+
+    /// Draw directly into a bitmap. ImageRenderer's image getters can ask
+    /// RenderBox for a Metal texture even on a Mac without a usable GPU.
+    static func bitmap(of content: some View, scale: CGFloat = 1) -> CGImage? {
+        var image: CGImage?
+        ImageRenderer(content: content).render(rasterizationScale: scale) { size, draw in
+            guard let context = CGContext(
+                data: nil, width: Int(ceil(size.width * scale)), height: Int(ceil(size.height * scale)),
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return }
+            context.scaleBy(x: scale, y: scale)
+            draw(context)
+            image = context.makeImage()
+        }
+        return image
     }
 }
 
