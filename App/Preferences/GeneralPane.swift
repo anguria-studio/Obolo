@@ -22,11 +22,16 @@ struct GeneralPane: View {
     private var appearance: some View {
         PrefSection("Appearance") {
             PrefRow("Theme", "Dynamic follows macOS.") {
-                PrefPicker(
-                    selection: $settings.appearance,
+                DSSegmentedSwitch(
                     options: AppearanceSetting.allCases.map { ($0, $0.displayName) },
-                    accessibilityLabel: "Theme"
+                    selection: settings.appearance,
+                    onSelect: { settings.appearance = $0 },
+                    accessibilityLabel: "Theme",
+                    itemHeight: 24,
+                    itemPadding: 12,
+                    trackFill: DS.Palette.bg100
                 )
+                .fixedSize()
             }
         }
     }
