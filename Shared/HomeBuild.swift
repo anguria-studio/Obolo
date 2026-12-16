@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// The launch animation's timings, the Mac's (`CategoryChart`, `MonthBarsChart`,
 /// `SubscriptionRingChart`, `TickMeterPanel`). Seconds and points.
@@ -62,4 +62,72 @@ struct BuildClock: Equatable {
         let eased = 1 - pow(1 - time, 3)
         return eased + (1 - eased) * min(1, max(0, settle))
     }
+}
+
+extension EnvironmentValues {
+    /// Shared by Home charts for one Mac window or iPhone launch.
+    @Entry var homeBuildLog = HomeBuildLog()
+}
+
+/// Plays a chart's build once per window or launch, and shows it whole
+/// ever after: coming back to it, changing month and returning from the background
+/// included. A touch (`settles` goes up) hurries it to its end.
+///
+/// It waits for `isOnScreen`, so that none of it is spent under the launch screen. A
+/// touch before then settles it straight away.
+///
+/// The build is drawing only. What it draws is hit, scrubbed and read as if it were
+/// already there.
+struct BuildStage<Content: View>: View {
+    let chart: HomeBuildLog.Chart
+    let total: Double
+    var isOnScreen = true
+    /// Counts the touches on Home.
+    var settles = 0
+    @ViewBuilder let content: (BuildClock) -> Content
+
+    @State private var clock = BuildClock(elapsed: 0, settle: 0)
+    @State private var isPlaying = false
+    @Environment(\.homeBuildLog) private var log
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let isWhole = reduceMotion || (log.hasPlayed(chart) && !isPlaying)
+        BuildDriver(clock: isWhole ? .done : clock, content: content)
+            .onAppear { if isOnScreen { play() } }
+            .onChange(of: isOnScreen) { if isOnScreen { play() } }
+            .onChange(of: settles) {
+                // Still waiting: the touch has the build, and it is over at once.
+                if !isPlaying, log.claim(chart), !reduceMotion { isPlaying = true }
+                guard isPlaying else { return }
+                withAnimation(.easeOut(duration: HomeBuild.settleDuration)) {
+                    clock.settle = 1
+                } completion: {
+                    isPlaying = false
+                }
+            }
+    }
+
+    private func play() {
+        guard log.claim(chart), !reduceMotion else { return }
+        isPlaying = true
+        withAnimation(.linear(duration: total)) {
+            clock.elapsed = total
+        } completion: {
+            isPlaying = false
+        }
+    }
+}
+
+/// Re-draws its content on every frame of the build, with the clock as it stands.
+private struct BuildDriver<Content: View>: View, Animatable {
+    var clock: BuildClock
+    let content: (BuildClock) -> Content
+
+    nonisolated var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(clock.elapsed, clock.settle) }
+        set { clock = BuildClock(elapsed: newValue.first, settle: newValue.second) }
+    }
+
+    var body: some View { content(clock) }
 }

@@ -150,17 +150,7 @@ struct IsoStack: View {
     let onSelect: (OboloCore.Category.ID) -> Void
     var onHoverSlab: (OboloCore.Category.ID) -> Void = { _ in }
 
-    /// False until the stack has been built: each slab then drops 40 units into place,
-    /// biggest first, 180 ms apart, and the call-out fades in once they have landed.
-    @State private var built = false
-    /// While the stack builds, how many slabs (from the bottom) have landed; `Int.max`
-    /// outside the build. A roof stays until the slab above has landed on it.
-    @State private var landed = Int.max
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.homeBuildLog) private var buildLog
-
-    /// Built already if this window has shown the stack before: then it appears whole.
-    private var isBuilt: Bool { built || buildLog.hasPlayed(.category) }
 
     // Geometry, in design units.
     nonisolated private static let scale: CGFloat = 0.8
@@ -270,38 +260,9 @@ struct IsoStack: View {
         ZStack(alignment: .topLeading) {
             floor
 
-            ForEach(Array(slabs.enumerated()), id: \.element.entry.id) { index, slab in
-                SlabView(
-                    color: slab.entry.color, bottom: slab.bottom, height: slab.height,
-                    showsRoof: Self.showsRoof(index, count: slabs.count, lifted: hoveredIndex, landed: landed),
-                    isBacked: Self.isBacked(index),
-                    reduceMotion: reduceMotion
-                )
-                    // Data changes: a slab that grows, shrinks or moves eases into place.
-                    .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: slab.height)
-                    .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: slab.bottom)
-                    // Hover: 0.4 s to move, 0.25 s to dim.
-                    .animation(reduceMotion ? nil : DSMotion.glide) {
-                        $0.offset(y: lift(index) * Self.scale)
-                    }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
-                        $0.opacity(hoveredIndex == nil || hoveredIndex == index ? 1 : 0.3)
-                    }
-                    // Build: drop from 40 above, slow, no overshoot.
-                    .offset(y: isBuilt ? 0 : -40 * Self.scale)
-                    .opacity(isBuilt ? 1 : 0)
-                    .animation(reduceMotion ? nil : DSMotion.settle.delay(0.18 * Double(index)), value: isBuilt)
-                    // A category that appears later drops in on its own.
-                    .transition(.opacity.combined(with: .offset(y: -40 * Self.scale)))
-                    // Hover and taps go through the stack's hit test below: each slab is
-                    // a full-frame layer, so the top one would take every event.
-                    .allowsHitTesting(false)
+            BuildStage(chart: .category, total: max(HomeBuild.categoryTotal(slabs: slabs.count), 2.3)) { build in
+                layers(slabs, build: build)
             }
-
-            callout(slabs)
-                .opacity(isBuilt ? 1 : 0)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.5).delay(1.8), value: isBuilt)
-                .allowsHitTesting(false)
         }
         .frame(width: 240, height: 216, alignment: .topLeading)
         .contentShape(Rectangle())
@@ -319,50 +280,60 @@ struct IsoStack: View {
             if let id = Self.slabID(at: value.location, in: entries) { onSelect(id) }
         })
         .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: entries.map(\.id))
-        // Builds the first time this window shows the stack (see `HomeBuildLog`).
-        .onAppear {
-            guard buildLog.claim(.category) else { return }
-            // Reduce Motion drops nothing: only the top roof shows from the start.
-            if !reduceMotion { landed = 0 }
-            built = true
-        }
-        .task(id: built) { await countLandings() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
     }
 
-    /// Whether slab `index` (from the bottom) of `count` shows its roof in the light
-    /// theme, with slab `lifted` raised out of the stack (`nil` at rest) and `landed`
-    /// slabs down so far in the build. A roof shows only where nothing sits on it: the
-    /// top slab's always, one whose slab above has not yet landed, and with a slab
-    /// lifted, its own and the one just below it, which the lift opens a gap over.
-    /// Covered roofs would only stack translucent greys; their front edges come from the
-    /// side faces.
-    nonisolated static func showsRoof(_ index: Int, count: Int, lifted: Int?, landed: Int = .max) -> Bool {
+    private func layers(_ slabs: [(entry: Entry, bottom: CGFloat, height: CGFloat)], build: BuildClock) -> some View {
+        let hoveredIndex = hoveredIndex
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(slabs.enumerated()), id: \.element.entry.id) { index, slab in
+                let progress = build.progress(delay: HomeBuild.slabDelay(index), duration: HomeBuild.slabDuration)
+                SlabView(
+                    color: slab.entry.color, bottom: slab.bottom, height: slab.height,
+                    exposed: Self.showsRoof(index, count: slabs.count, lifted: hoveredIndex),
+                    landingRoofOpacity: Self.landingRoofOpacity(index, build: build),
+                    isBacked: Self.isBacked(index),
+                    reduceMotion: reduceMotion
+                )
+                    // Data changes: a slab that grows, shrinks or moves eases into place.
+                    .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: slab.height)
+                    .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: slab.bottom)
+                    // Hover: 0.4 s to move, 0.25 s to dim.
+                    .animation(reduceMotion ? nil : DSMotion.glide) {
+                        $0.offset(y: lift(index) * Self.scale)
+                    }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                        $0.opacity(hoveredIndex == nil || hoveredIndex == index ? 1 : 0.3)
+                    }
+                    .offset(y: -HomeBuild.slabDrop * Self.scale * (1 - progress))
+                    .opacity(progress)
+                    // A category that appears later drops in on its own.
+                    .transition(.opacity.combined(with: .offset(y: -HomeBuild.slabDrop * Self.scale)))
+                    // Hover and taps go through the stack's hit test below: each slab is
+                    // a full-frame layer, so the top one would take every event.
+                    .allowsHitTesting(false)
+            }
+
+            callout(slabs)
+                .opacity(build.progress(delay: 1.8, duration: 0.5))
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// The top slab and the two faces exposed by a lift keep their roofs at rest.
+    nonisolated static func showsRoof(_ index: Int, count: Int, lifted: Int?) -> Bool {
         guard (0..<count).contains(index) else { return false }
-        if index == count - 1 || landed <= index + 1 { return true }
+        if index == count - 1 { return true }
         guard let lifted, (0..<count).contains(lifted) else { return false }
         return index == lifted || index == lifted - 1
     }
 
-    /// When slab `index` counts as landed in the build: 180 ms apart, then 90% through
-    /// its 1 s eased drop (`DSMotion.settle`), 4 units above its place.
-    nonisolated static func landing(_ index: Int) -> Double {
-        0.18 * Double(index) + (1 - pow(0.1, 1.0 / 3))
-    }
-
-    /// Counts the slabs down as they land, so each roof below fades out in turn; at the
-    /// end, or if the stack leaves the screen, the resting rule takes over.
-    private func countLandings() async {
-        guard built, landed != .max else { return }
-        let count = slabs.count, start = Date.now
-        for index in 0..<count {
-            let wait = Self.landing(index) - Date.now.timeIntervalSince(start)
-            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-            if Task.isCancelled { break }
-            landed = index + 1
-        }
-        landed = .max
+    /// Fade the roof over the final 10% of the drop above it. Use the same animation
+    /// frame as the slab itself so that the remaining gap always has a visible surface.
+    nonisolated static func landingRoofOpacity(_ index: Int, build: BuildClock) -> Double {
+        let above = build.progress(delay: HomeBuild.slabDelay(index + 1), duration: HomeBuild.slabDuration)
+        return min(1, (1 - above) / (1 - HomeBuild.slabLanded))
     }
 
     /// Whether slab `index` gets the light theme's white backing under its colour:
@@ -485,8 +456,9 @@ struct IsoStack: View {
         let color: Color
         var bottom: CGFloat
         var height: CGFloat
-        /// Light theme: whether nothing sits on the roof, so it is drawn.
-        let showsRoof: Bool
+        /// In light mode the roof is visible while exposed or while the next slab lands.
+        let exposed: Bool
+        let landingRoofOpacity: Double
         /// Light theme: whether the faces have the white backing.
         let isBacked: Bool
         let reduceMotion: Bool
@@ -542,7 +514,7 @@ struct IsoStack: View {
         /// fades in as a lift uncovers it and out as the slab lands.
         private func lightSlab(right: [CGPoint], left: [CGPoint], top: [CGPoint]) -> some View {
             let shading = Shading.light
-            let roof: Double = showsRoof ? 1 : 0
+            let roof = exposed ? 1 : landingRoofOpacity
             let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.3)
             let line = StrokeStyle(lineWidth: 1, lineJoin: .round)
             return ZStack {
@@ -550,13 +522,13 @@ struct IsoStack: View {
                 wash(left, opacity: shading.left)
                 wash(top, opacity: shading.top)
                     .opacity(roof)
-                    .animation(fade, value: showsRoof)
+                    .animation(fade, value: exposed)
                 ZStack {
                     polygon(right).stroke(color, style: line)
                     polygon(left).stroke(color, style: line)
                     polygon(top).stroke(color, style: line)
                         .opacity(roof)
-                        .animation(fade, value: showsRoof)
+                        .animation(fade, value: exposed)
                 }
                 .compositingGroup()
                 .opacity(shading.edge)

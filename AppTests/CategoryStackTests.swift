@@ -183,20 +183,23 @@ struct CategoryStackHitTests {
         #expect(shown(count: 1, lifted: nil) == [0])
         #expect(shown(count: 6, lifted: 7) == [5])
         #expect(shown(count: 0, lifted: nil).isEmpty)
-        // While the stack builds, a roof stays until the slab above has landed on it.
-        func building(_ landed: Int) -> [Int] {
-            (0..<4).filter { IsoStack.showsRoof($0, count: 4, lifted: nil, landed: landed) }
-        }
-        #expect(building(0) == [0, 1, 2, 3])
-        #expect(building(1) == [0, 1, 2, 3])
-        #expect(building(2) == [1, 2, 3])
-        #expect(building(3) == [2, 3])
-        #expect(building(4) == [3])
-        #expect(building(.max) == [3])
-        // A slab counts as landed 90% through its eased drop: about 0.54 s, 180 ms apart.
-        #expect(abs(IsoStack.landing(0) - 0.536) < 0.001)
-        #expect(abs(IsoStack.landing(2) - IsoStack.landing(1) - 0.18) < 0.000_1)
         // The bottom slab alone has no backing, so the floor grid shows through it.
         #expect(!IsoStack.isBacked(0) && (1..<6).allSatisfy(IsoStack.isBacked))
+    }
+
+    @Test("A light slab keeps its roof until the slab above lands, even across skipped frames")
+    func buildingRoofs() {
+        func opacity(_ index: Int, at elapsed: Double) -> Double {
+            IsoStack.landingRoofOpacity(index, build: BuildClock(elapsed: elapsed, settle: 0))
+        }
+        // Slab 1 starts at 0.18 s. Its last 10% of distance takes roughly 0.46 s.
+        #expect(opacity(0, at: 0) == 1)
+        #expect(opacity(0, at: 0.70) == 1)
+        #expect(abs(opacity(0, at: 0.78) - 0.64) < 0.001)
+        #expect(opacity(1, at: 0.78) == 1)
+        #expect(opacity(0, at: 1.19) == 0)
+        #expect(opacity(1, at: 1.19) > 0)
+        #expect(opacity(2, at: 1.55) == 0)
+        #expect(IsoStack.landingRoofOpacity(0, build: .done) == 0)
     }
 }
