@@ -384,18 +384,24 @@ struct CalendarDayCell: View {
             }
         }
         let subscriptions = payments.map(\.subscription)
-        if isInMonth && !isInteractive {
-            // Sliding neighbours need the same pixels without a focusable button.
-            dayContent(subscriptions)
-        } else if isInteractive && !payments.isEmpty {
-            dayButton(subscriptions)
-                .overlay(alignment: .topLeading) { paymentMenu(payments) }
-                .onHover { isHovering = $0 }
-                .onDisappear { isHovering = false }
-                .contextMenu { paymentChoices(payments) }
-        } else {
-            dayButton(subscriptions)
-        }
+        // Keep the same drawing throughout the slide. Only the current page
+        // overlays a focusable hit target, independent of native button styling.
+        dayContent(subscriptions)
+            .opacity(isInMonth ? 1 : 0.5)
+            .accessibilityHidden(true)
+            .overlay {
+                if isInteractive {
+                    if payments.isEmpty {
+                        dayButton(subscriptions)
+                    } else {
+                        dayButton(subscriptions)
+                            .overlay(alignment: .topLeading) { paymentMenu(payments) }
+                            .onHover { isHovering = $0 }
+                            .onDisappear { isHovering = false }
+                            .contextMenu { paymentChoices(payments) }
+                    }
+                }
+            }
     }
 
     private func dayButton(_ subscriptions: [Subscription]) -> some View {
@@ -403,7 +409,7 @@ struct CalendarDayCell: View {
             focus = .day
             model.selectCalendarDay(day)
         } label: {
-            dayContent(subscriptions)
+            Color.clear.contentShape(dayShape)
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
@@ -413,7 +419,6 @@ struct CalendarDayCell: View {
                 .opacity(focus == .day && InputModality.shared.isKeyboard ? 1 : 0)
                 .allowsHitTesting(false)
         }
-        .disabled(!isInMonth)
         .onAppear {
             // Detail replaces Calendar. Restore the selected day when Back remounts it.
             if isSelected && InputModality.shared.isKeyboard { focus = .day }
@@ -608,7 +613,10 @@ final class CalendarMenuIcons {
         let icon = SubscriptionIcon(subscription: subscription, size: 16, isCancelled: appearance.cancelled)
             .environment(\.colorScheme, colorScheme)
         guard let bitmap = Self.bitmap(of: icon, scale: 2) else { return nil }
-        let image = NSImage(cgImage: bitmap, size: NSSize(width: 16, height: 16))
+        let representation = NSBitmapImageRep(cgImage: bitmap)
+        representation.size = NSSize(width: 16, height: 16)
+        let image = NSImage(size: representation.size)
+        image.addRepresentation(representation)
         tiles[subscription.id] = (appearance, image)
         return image
     }
