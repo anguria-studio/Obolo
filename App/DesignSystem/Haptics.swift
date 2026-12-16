@@ -13,13 +13,13 @@ enum Haptics {
     private static let minimumTickInterval: TimeInterval = 0.04
     private static var lastTick: TimeInterval = 0
 
-    /// A chart's pointer has moved onto a new item. Call it only when the hovered item
-    /// changes; it drops ticks that come closer than 40 ms.
-    static func tick() {
+    /// Home category rows use the firmer level-change pulse. All chart
+    /// items share the same 40 ms limit, even across the list and stack.
+    static func tick(_ pattern: NSHapticFeedbackManager.FeedbackPattern = .alignment) {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastTick >= minimumTickInterval else { return }
         lastTick = now
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
     }
 
     /// A calendar swipe or scroll has turned to the next or previous month.

@@ -51,8 +51,6 @@ struct CategoryChart: View {
             // pointer leaves the whole chart. Clearing per row left a dead strip between
             // rows (and between lifted slabs) where the stack dropped back and jumped.
             .onHover { inside in if !inside { hovered = nil } }
-            // A trackpad tick each time a slab or row takes over.
-            .onChange(of: hovered) { _, id in if id != nil { Haptics.tick() } }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: hovered)
         }
     }
@@ -116,7 +114,9 @@ struct CategoryChart: View {
         .buttonStyle(.plain)
         .dsFocusRing(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
         .onHover { inside in
-            if inside { hovered = entry.id }
+            guard inside, hovered != entry.id else { return }
+            hovered = entry.id
+            Haptics.tick(.levelChange)
         }
         .help("Show \(entry.name)")
         .accessibilityLabel("\(entry.name), \(MoneyFormatting.amount(entry.monthly, currency: currency)) a month, \(SharePercent.text(entry.share, spoken: true))")
@@ -313,6 +313,7 @@ struct IsoStack: View {
                   id != hovered
             else { return }
             hovered = id
+            Haptics.tick()
             onHoverSlab(id)
         }
         .gesture(SpatialTapGesture().onEnded { value in
