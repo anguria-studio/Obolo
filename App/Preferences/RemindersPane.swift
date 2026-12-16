@@ -224,7 +224,7 @@ struct RemindersPane: View {
         PrefSection("Calendar events") {
             PrefToggleRow(
                 "Add payments to a calendar",
-                "One repeating all-day event per subscription. Obolo only touches its own events.",
+                "All-day events follow each price and billing date. Obolo only updates its own events.",
                 isOn: $settings.calendarSyncEnabled
             )
             .disabled(isResyncing || isRemovingCalendarReminders)

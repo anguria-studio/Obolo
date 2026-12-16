@@ -31,7 +31,7 @@
 ## What you can track
 
 - **Spending.** Compare costs by category or subscription. The Months view shows when annual renewals push spending up.
-- **Renewals.** Pick a day to see what renews. Right-click a day or use its menu to open a subscription. Set reminders or add payments to Apple Calendar.
+- **Renewals.** Pick a day to see what renews. Right-click a day or use its menu to open a subscription. Set reminders or add payments to Apple Calendar. Each price period has its own calendar events.
 - **Price changes.** Record the first charge at a new price. A mid-cycle change moves future renewals to that day. Earlier payments keep their dates and currencies. A “Current price since” date on its own never creates payments.
 - **Multiple currencies.** Keep original prices, compare totals in your chosen currency and see which subscriptions lack an exchange rate.
 

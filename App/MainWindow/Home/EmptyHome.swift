@@ -234,7 +234,7 @@ private struct SetupPanel: View {
 
             SetupRow(
                 title: "Add payments to a calendar",
-                detail: "One repeating event per subscription, in a calendar you pick.",
+                detail: "Payment dates and amounts in a calendar you pick.",
                 button: "Connect",
                 doneText: "Connected",
                 isDone: calendarOn,

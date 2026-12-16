@@ -405,8 +405,7 @@ extension Subscription {
         )
     }
 
-    /// The anchor governing the upcoming recurrence on or after `today` (used by EventKit
-    /// `CalendarSync` so recurring calendar events land on the current billing day).
+    /// The anchor governing the upcoming recurrence on or after `today`.
     public func activeScheduleAnchor(today: Date, calendar: Calendar) -> Date? {
         let anchors = scheduleAnchors(calendar: calendar)
         guard !anchors.isEmpty else { return nil }
