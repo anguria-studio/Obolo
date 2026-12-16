@@ -97,6 +97,34 @@ struct DetailChartTests {
         Self.expectAgreement(plan, payment: Self.day(2026, 11, 30), paidBefore: 10, nextAfter: Self.day(2026, 12, 31))
     }
 
+    @Test("A price change draws its first charge alongside an earlier payment in the same chart cell", arguments: [BillingCycle.monthly, .yearly])
+    func priceChangeStartsANewCycle(_ cycle: BillingCycle) throws {
+        let original = Self.plan(cycle: cycle, anchor: Self.day(2026, 10, 3))
+        let changeDay = BillingDay(Self.day(2026, 10, 29), calendar: Self.calendar)
+        var draft = SubscriptionDraft(original, isNew: false, calendar: Self.calendar)
+        draft.priceChanges.append(.init(date: changeDay, priceText: "15", currency: "EUR"))
+        let edited = try #require(draft.subscription())
+
+        Self.expectAgreement(edited, payment: Self.day(2026, 10, 3), paidBefore: 0, nextAfter: Self.day(2026, 10, 29))
+        let next = cycle == .monthly ? Self.day(2026, 11, 29) : Self.day(2027, 10, 29)
+        Self.expectAgreement(edited, payment: Self.day(2026, 10, 29), paidBefore: 1, nextAfter: next)
+    }
+
+    @Test("The largest individual payment fills the year strip even with two charges in one year")
+    func yearStripScale() {
+        let today = Self.day(2026, 11, 1)
+        var plan = Self.plan(cycle: .yearly, anchor: Self.day(2026, 1, 3))
+        plan.priceChanges = [PriceChange(effectiveFrom: plan.anchorDate!, price: 5, currency: "EUR")]
+        plan.currentPriceSince = BillingDay(isoDate: "2026-10-29")
+        let ledger = Ledger(document: StoreDocument(
+            subscriptions: [plan], categories: OboloCore.Category.seeded,
+            rates: RateTable(base: "EUR"), settings: OboloCore.Settings(baseCurrency: "EUR")
+        ), today: today, calendar: Self.calendar)
+        let history = DetailHistory(subscription: plan, payments: ledger.payments(for: plan.id), today: today, calendar: Self.calendar)
+        let paid = IsoScene.yearStrip(history).prisms.filter { $0.style == .paid }
+        #expect(paid.map(\.h) == [31, 46])
+    }
+
     @Test("A first payment today")
     func firstPaymentToday() {
         let plan = Self.plan(cycle: .monthly, anchor: Self.day(2026, 11, 26))

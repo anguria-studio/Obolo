@@ -109,13 +109,17 @@ struct EditorPresentationTests {
         #expect(model.document == document)
     }
 
-    @Test("Plain Edit replaces a reactivation request on the same row")
-    func editReplacesReactivation() throws {
+    @Test("Plain Edit replaces a reactivation request on the same row", arguments: [false, true])
+    func editReplacesReactivation(knownPriceChange: Bool) throws {
         let fixture = TestFixture()
         defer { fixture.remove() }
         var subscription = fixture.subscription(name: "Cancelled plan")
         subscription.status = .cancelled
         subscription.anchorDate = nil
+        if knownPriceChange {
+            subscription.priceChanges = [PriceChange(effectiveFrom: BillingDay(isoDate: "2026-01-20")!, price: 5, currency: "EUR")]
+            subscription.currentPriceSince = BillingDay(isoDate: "2026-07-20")
+        }
         subscription.billingStoppedOn = BillingDay(isoDate: "2026-08-22")!
         subscription.endsOn = BillingDay(isoDate: "2026-08-29")!
         var document = fixture.document
@@ -126,7 +130,9 @@ struct EditorPresentationTests {
         let reactivation = try #require(model.activeSheet)
         var expected = subscription
         expected.status = .active
-        expected.anchorDate = BillingDay(fixture.now, calendar: fixture.calendar)
+        if !knownPriceChange {
+            expected.anchorDate = BillingDay(fixture.now, calendar: fixture.calendar)
+        }
         expected.billingStoppedOn = nil
         expected.endsOn = nil
         #expect(reactivation.content == .reactivate(expected))

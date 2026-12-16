@@ -339,6 +339,60 @@ struct CSVImportExportTests {
         }
     }
 
+    @Test("CSV rate dates neither create a payment nor move an existing payment")
+    func importedRateDates() throws {
+        let csv = """
+        Name,Price,Current price since,First payment
+        No date,20,2026-05-12,
+        Existing date,20,2026-05-12,2026-01-03
+        """
+        let preview = try CSVImporter.preview(
+            data: Data(csv.utf8), document: .initial(), calendar: calendar, locale: Fixed.locale, now: Fixed.today
+        )
+        let plans = preview.rows.compactMap(\.subscription)
+        try #require(plans.count == 2)
+        #expect(plans.allSatisfy { $0.currentPriceSince == Fixed.billingDay(2026, 5, 12) })
+        #expect(plans[0].billingPeriodStarts.isEmpty)
+        #expect(plans[1].billingPeriodStarts == [Fixed.billingDay(2026, 1, 3)])
+    }
+
+    @Test("Planned price periods survive CSV export and import")
+    func plannedPricesRoundTrip() throws {
+        var plan = Fixed.subscription("Plan", price: "18", anchor: Fixed.day(2026, 1, 5))
+        plan.priceChanges = [
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 1, 5), price: 10, currency: "EUR"),
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 9, 3), price: 15, currency: "EUR")
+        ]
+        plan.currentPriceSince = Fixed.billingDay(2026, 10, 7)
+        let data = CSVExporter.export(Fixed.document([plan]))
+
+        let preview = try CSVImporter.preview(
+            data: data, document: .initial(), calendar: calendar, locale: Fixed.locale, now: Fixed.today
+        )
+        let row = try #require(preview.rows.first)
+        #expect(row.issues.isEmpty)
+        #expect(row.subscription == plan)
+    }
+
+    @Test("Prototype CSV columns are ignored while effective dates are preserved")
+    func importsPrototypePriceHistory() throws {
+        let csv = """
+        Name,Price,Price history,Price history billing dates,Current price since,Current price billing date,First payment
+        Plan,20,2026-01-01=10.00 EUR;2026-02-01=15.00 EUR,2026-01-04;2026-01-31,2026-03-01,2026-02-26,2026-01-01
+        """
+        let preview = try CSVImporter.preview(
+            data: Data(csv.utf8), document: .initial(), calendar: calendar, locale: Fixed.locale, now: Fixed.today
+        )
+        let row = try #require(preview.rows.first)
+        let imported = try #require(row.subscription)
+        #expect(imported.priceChanges.map(\.price) == [10, 15])
+        #expect(imported.priceChanges.map(\.effectiveFrom) == [
+            Fixed.billingDay(2026, 1, 1), Fixed.billingDay(2026, 2, 1)
+        ])
+        #expect(imported.currentPriceSince == Fixed.billingDay(2026, 3, 1))
+        #expect(row.issues.isEmpty)
+    }
+
     /// To rewrite the fixture after a deliberate format change, run
     /// `OBOLO_REGENERATE_FIXTURES=1 swift test --filter sampleFixtureIsCurrent` in `Core/`.
     /// Without that variable the test only compares.

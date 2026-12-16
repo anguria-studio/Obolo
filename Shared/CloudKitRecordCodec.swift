@@ -63,10 +63,18 @@ enum CloudKitRecordCodec {
         return nil
     }
 
+    // Older builds discard future entries inside priceChanges and upload the
+    // shortened row. An unfamiliar payload makes them retain the server record
+    // and exclude its ID from uploads, even if preferences arrive on a later page.
+    private struct PlannedSubscription: Codable {
+        let subscriptionV3: SyncedSubscription
+    }
+
     static func makeRecord(
         for value: SyncRecord,
         systemFields: Data?,
-        iconsDirectory: URL
+        iconsDirectory: URL,
+        now: Date = Date()
     ) throws -> CKRecord {
         let id = recordID(for: value.id)
         let cloudRecord: CKRecord
@@ -81,7 +89,14 @@ enum CloudKitRecordCodec {
             throw CodecError.recordTypeMismatch
         }
 
-        cloudRecord[payloadKey] = try CloudSyncCoding.makeEncoder().encode(value)
+        let encoder = CloudSyncCoding.makeEncoder()
+        if case .subscription(let subscription) = value,
+           let last = subscription.priceChanges.map(\.effectiveFrom).max(),
+           last > BillingDay.latestWorldwide(at: now) {
+            cloudRecord[payloadKey] = try encoder.encode(PlannedSubscription(subscriptionV3: subscription))
+        } else {
+            cloudRecord[payloadKey] = try encoder.encode(value)
+        }
         cloudRecord[iconAssetKey] = nil
         if case .subscription(let subscription) = value,
            let url = iconAssetURL(for: subscription, in: iconsDirectory) {
@@ -101,7 +116,22 @@ enum CloudKitRecordCodec {
             throw CodecError.missingPayload
         }
         if id == .preferences, hasNewerSchema(record, payload: data) { throw CodecError.newerSchema }
-        let value = try CloudSyncCoding.makeDecoder().decode(SyncRecord.self, from: data)
+        let decoder = CloudSyncCoding.makeDecoder()
+        let value: SyncRecord
+        do {
+            value = try decoder.decode(SyncRecord.self, from: data)
+        } catch {
+            // The billing-date prototype wrapped only subscription records this way.
+            struct LegacyPayload: Decodable { let subscriptionV2: SyncedSubscription }
+            guard case .subscription = id else { throw error }
+            if let plan = try? decoder.decode(PlannedSubscription.self, from: data) {
+                value = .subscription(plan.subscriptionV3)
+            } else if let legacy = try? decoder.decode(LegacyPayload.self, from: data) {
+                value = .subscription(legacy.subscriptionV2)
+            } else {
+                throw error
+            }
+        }
         guard value.id == id else { throw CodecError.recordIdentityMismatch }
 
         var iconData: Data?

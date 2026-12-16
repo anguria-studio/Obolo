@@ -146,7 +146,7 @@ final class PhoneLibrary {
         result.status = .active
         result.billingStoppedOn = nil
         result.endsOn = nil
-        if result.anchorDate == nil { result.anchorDate = BillingDay(now(), calendar: calendar) }
+        if result.billingPeriodStarts.isEmpty { result.anchorDate = BillingDay(now(), calendar: calendar) }
         return result
     }
 

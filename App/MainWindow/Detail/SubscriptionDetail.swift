@@ -275,14 +275,12 @@ private struct PriceHistoryCard: View {
 
     // MARK: Header
 
-    /// "By month · 231,82 € since Feb 2025"; on hover, "By month · Mar 2025 · 14,99 € paid".
+    /// Hover shows the exact payment date, including when two charges share a month.
     private func headerText(_ history: DetailHistory, kind: DetailChartKind) -> Text {
         let title = kind == .yearTrays ? "By month" : "By year"
         let detail: String
         if let item = history.item(id: hovered) {
-            let when = kind == .yearTrays
-                ? item.date.formatted(Date.FormatStyle(calendar: model.calendar, timeZone: model.calendar.timeZone).month(.abbreviated).year())
-                : DateFormatting.full(item.date, calendar: model.calendar)
+            let when = DateFormatting.full(item.date, calendar: model.calendar)
             let amount = MoneyFormatting.amount(item.amount, currency: item.currency)
             let state = switch item.state {
             case .paid: "paid"

@@ -20,7 +20,7 @@ extension Ledger {
     /// absence of spending.
     public var recordBegins: Date? {
         document.subscriptions
-            .compactMap(\.anchorDate)
+            .compactMap { $0.billingPeriodStarts.first }
             .min()
             .map { $0.startOfDay(in: calendar) }
     }

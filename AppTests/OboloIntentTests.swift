@@ -56,6 +56,32 @@ struct OboloIntentTests {
         #expect(result.message == "Music renews tomorrow for €12.99.")
     }
 
+    @Test("Shortcuts reports the old renewal until the next payment falls on the price change date")
+    func usesAnnouncedBillingChange() {
+        let fixture = IntentFixture()
+        var subscription = fixture.subscription(name: "Music", month: 7, day: 26)
+        subscription.priceChanges = [PriceChange(effectiveFrom: subscription.anchorDate!, price: 10, currency: "EUR")]
+        subscription.currentPriceSince = BillingDay(isoDate: "2026-08-31")
+        var document = StoreDocument.initial()
+        document.subscriptions = [subscription]
+
+        let oldRenewal = NextRenewalReader.result(
+            for: document,
+            today: fixture.today,
+            calendar: fixture.calendar,
+            locale: fixture.locale
+        )
+        #expect(oldRenewal.message == "Music renews tomorrow for €10.00.")
+
+        let newRenewal = NextRenewalReader.result(
+            for: document,
+            today: fixture.day(2026, 8, 27),
+            calendar: fixture.calendar,
+            locale: fixture.locale
+        )
+        #expect(newRenewal.message == "Music renews in 4 days for €12.99.")
+    }
+
     @Test("A document with no dated billing item has no renewal")
     func reportsNoRenewal() {
         let fixture = IntentFixture()

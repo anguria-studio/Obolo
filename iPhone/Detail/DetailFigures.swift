@@ -159,9 +159,12 @@ struct DetailFigures: Equatable {
 
     // MARK: Payments
 
-    /// "Mar 2025 · 14,99 € paid": by the month on trays, by the day otherwise.
+    /// Keep the short tray label unless two payments share the same month.
     func text(_ item: DetailHistory.Item, calendar: Calendar, locale: Locale = .current) -> String {
-        let when = kind == .yearTrays
+        let byMonth = kind == .yearTrays && history.items(
+            year: history.year(of: item), month: calendar.component(.month, from: item.date)
+        ).count == 1
+        let when = byMonth
             ? HomeText.monthAndYear(item.date, calendar: calendar, abbreviated: true, locale: locale)
             : DateFormatting.full(item.date, calendar: calendar, locale: locale)
         let state = switch item.state {

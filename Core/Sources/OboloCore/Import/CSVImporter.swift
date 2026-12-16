@@ -297,10 +297,8 @@ public enum CSVImporter {
             createdAt: createdAt
         )
 
-        // A price history entry dated after today is not history. Left in, it would sit
-        // below every charge the row has already made and answer for all of them, so a
-        // sheet with a typed year in it would rewrite a settled record. The row still
-        // imports, without those entries, and the warning says how many went.
+        // Keep planned changes when the timeline makes their order clear. Drop other
+        // future entries so a mistyped date cannot change the price of settled payments.
         let (subscription, droppedHistory) = parsed.droppingFutureHistory(after: .latestWorldwide(at: now))
         if droppedHistory > 0 {
             issues.append(.warning(

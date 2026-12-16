@@ -64,6 +64,26 @@ struct SyncMergeTests {
         #expect(result.changesForRemoteStore.changes.map(\.recordID) == [.subscription(firstID)])
     }
 
+    @Test func plannedBillingDateChangesSurviveTheMerge() throws {
+        var subscription = Self.subscription(id: UUID(), name: "Plan").subscription
+        let start = try #require(subscription.anchorDate)
+        subscription.priceChanges = [
+            PriceChange(effectiveFrom: start, price: 10, currency: "EUR"),
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 9, 1), price: 15, currency: "EUR")
+        ]
+        subscription.price = 18
+        subscription.currentPriceSince = Fixed.billingDay(2026, 10, 1)
+        let synced = SyncedSubscription(subscription)
+        let base = Self.document()
+        let remote = Self.document(subscriptions: [synced])
+
+        let result = try Self.merge(base: base, local: base, remote: remote)
+
+        #expect(result.document.subscriptions == [synced])
+        #expect(result.changesForRemoteStore.changes.isEmpty)
+        #expect(result.changesForLocalStore.changes == [.save(.subscription(synced))])
+    }
+
     @Test func differentEditsToOneRecordCreateAConflict() throws {
         let id = UUID(uuidString: "10000000-0000-4000-A000-000000000001")!
         let base = Self.document(subscriptions: [Self.subscription(id: id, name: "Base")])

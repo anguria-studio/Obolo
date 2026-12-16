@@ -70,6 +70,12 @@ struct PhoneLibraryTests {
         #expect(model.subscription(plan.id)?.status == .active && model.subscription(plan.id)?.billingStoppedOn == nil)
         var undated = stored
         undated.anchorDate = nil
+        // The known price change still supplies the renewal date.
+        let restored = model.reactivated(undated)
+        #expect(restored.anchorDate == nil)
+        #expect(restored.billingPeriodStarts == [day(13)])
+        undated.currentPriceSince = nil
+        undated.priceChanges = []
         #expect(model.reactivated(undated).anchorDate == day(15))
     }
 

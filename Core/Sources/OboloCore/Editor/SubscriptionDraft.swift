@@ -68,6 +68,13 @@ public struct SubscriptionDraft: Equatable, Sendable {
     private let original: Subscription
     private let prefilledPriceStart: BillingDay?
     private let prefilledAnchor: BillingDay?
+    /// An observed rate start is independent of both the amount and the first payment.
+    public var standalonePriceSince: BillingDay?
+
+    public var showsStandalonePriceDate: Bool {
+        guard priceChanges.isEmpty, let standalonePriceSince else { return false }
+        return !hasAnchor || standalonePriceSince != anchorDate
+    }
 
     public var startingPrice: Decimal? { Self.parsePrice(priceText, currency: currency) }
 
@@ -94,7 +101,8 @@ public struct SubscriptionDraft: Equatable, Sendable {
         _ subscription: Subscription,
         isNew: Bool,
         prefill: SubscriptionFormPrefill? = nil,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        now: Date = Date()
     ) {
         name = subscription.name
         icon = subscription.icon
@@ -136,6 +144,8 @@ public struct SubscriptionDraft: Equatable, Sendable {
                 currency: $0.currency
             )
         }
+        standalonePriceSince = prefilledRates.isEmpty && subscription.priceChanges.isEmpty
+            ? subscription.currentPriceSince : nil
         cycle = subscription.cycle
         // A new row starts with no date rather than with today. Today is almost
         // never the first payment, and a field that already holds a plausible date
@@ -163,11 +173,18 @@ public struct SubscriptionDraft: Equatable, Sendable {
         if let website = prefill?.website { websiteText = website }
         if let categoryID = prefill?.categoryID { self.categoryID = categoryID }
         if let manageURLText = prefill?.manageURLText { self.manageURLText = manageURLText }
-        if prefilledRates.isEmpty {
-            if let price = prefill?.price {
-                priceText = Self.format(price, currency: prefill?.currency ?? currency)
+        if prefilledRates.isEmpty, let prefill {
+            // A scan with one amount overrides the price in force today. Leave
+            // settled rates and any announced changes on their original dates.
+            let today = BillingDay(now, calendar: calendar)
+            if let index = priceChanges.lastIndex(where: { $0.date <= today }) {
+                let code = prefill.currency ?? priceChanges[index].currency
+                if let price = prefill.price { priceChanges[index].priceText = Self.format(price, currency: code) }
+                priceChanges[index].currency = code
+            } else {
+                currency = prefill.currency ?? currency
+                if let price = prefill.price { priceText = Self.format(price, currency: currency) }
             }
-            if let currency = prefill?.currency { self.currency = currency }
         }
         if let cycle = prefill?.cycle { self.cycle = cycle }
         if let anchorDate = prefill?.anchorDate {
@@ -206,42 +223,42 @@ public struct SubscriptionDraft: Equatable, Sendable {
             guard rowCurrency.count == 3 else { return nil }
             timeline.append((row.date, value, rowCurrency))
         }
-        // Without a first payment the starting price still has to begin somewhere,
-        // and the honest day is the one before everything else in the list: that
-        // makes it answer for every charge below the first change, which is what it
-        // means, without inventing an anchor date the user did not give.
         let anchor = hasAnchor ? anchorDate : nil
-        // An observed rate start is independent of the first payment.
         let importedStart = anchor == prefilledAnchor ? prefilledPriceStart : nil
-        let retainedStart = anchor == original.anchorDate
-            ? original.priceChanges.first?.effectiveFrom ?? original.currentPriceSince
-            : nil
-        let startDate = importedStart ?? retainedStart ?? anchor ?? timeline.first?.date ?? anchorDate
-        timeline.insert((startDate, price, code), at: 0)
+        let currentPriceSince: BillingDay?
+        if let first = timeline.first, let latest = timeline.last {
+            // A cleared picker still holds its last selection. With no known
+            // start, let the baseline share the first change's date.
+            let retainedStart = anchor == original.anchorDate || anchor == nil
+                ? original.priceChanges.first?.effectiveFrom ?? standalonePriceSince
+                : nil
+            let start = importedStart ?? retainedStart ?? anchor ?? first.date
+            timeline.insert((min(start, first.date), price, code), at: 0)
+            if !original.priceChanges.isEmpty, latest.date == original.currentPriceStart, anchor == original.anchorDate {
+                currentPriceSince = original.currentPriceSince
+            } else {
+                currentPriceSince = latest.date
+            }
+        } else if let importedStart {
+            currentPriceSince = importedStart
+        } else if let previous = original.priceChanges.first {
+            currentPriceSince = previous.effectiveFrom == original.anchorDate ? nil : previous.effectiveFrom
+        } else {
+            currentPriceSince = standalonePriceSince
+        }
 
-        // The store keeps the *current* price plus everything before it.
-        let current = timeline[timeline.count - 1]
         let history = timeline.dropLast().map {
             PriceChange(effectiveFrom: $0.date, price: $0.price, currency: $0.currency)
         }
-        let currentPriceSince: BillingDay?
-        if history.isEmpty {
-            currentPriceSince = importedStart ?? (original.priceChanges.isEmpty ? original.currentPriceSince : nil)
-        } else if !original.priceChanges.isEmpty, current.date == original.currentPriceStart, anchor == original.anchorDate {
-            currentPriceSince = original.currentPriceSince
-        } else {
-            currentPriceSince = current.date
-        }
-
         return Subscription(
             id: original.id,
             name: trimmedName,
             icon: icon,
             tint: tint,
             categoryID: categoryID,
-            price: current.price,
-            currency: current.currency,
-            priceChanges: Array(history),
+            price: timeline.last?.price ?? price,
+            currency: timeline.last?.currency ?? code,
+            priceChanges: history,
             currentPriceSince: currentPriceSince,
             cycle: cycle,
             anchorDate: anchor,
@@ -304,9 +321,11 @@ public struct SubscriptionDraft: Equatable, Sendable {
     /// Schedule anchors implied by the draft so far: `anchorDate`, followed by every off-cycle
     /// price-change start date after it.
     public func scheduleAnchors(calendar: Calendar) -> [Date] {
-        RenewalSchedule.anchors(
-            initial: anchorDate.startOfDay(in: calendar),
-            changes: priceChanges.map { $0.date.startOfDay(in: calendar) },
+        let dates = priceChanges.map(\.date)
+        guard let first = hasAnchor ? anchorDate : dates.min() else { return [] }
+        return RenewalSchedule.anchors(
+            initial: first.startOfDay(in: calendar),
+            changes: dates.map { $0.startOfDay(in: calendar) },
             cycle: cycle,
             calendar: calendar
         )

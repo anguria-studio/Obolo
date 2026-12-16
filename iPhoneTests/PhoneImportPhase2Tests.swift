@@ -177,6 +177,29 @@ struct PhoneImportPhase2Tests {
         #expect(library.importRouter.isPresented)
     }
 
+    @Test("Import Override changes a standalone price without starting billing")
+    func overrideStandalonePrice() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = makeLibrary(store: DocumentStore(url: root.appending(path: DocumentStore.fileName)))
+        await library.load()
+        let since = try #require(BillingDay(isoDate: "2026-05-04"))
+        let initial = library.newDraft(prefill: SubscriptionFormPrefill(
+            name: "Video", priceTimeline: [PriceChange(effectiveFrom: since, price: 10, currency: "EUR")]
+        ))
+        let original = try await library.save(initial)
+        var edit = library.editDraft(original, prefill: SubscriptionFormPrefill(price: 12, currency: "EUR"))
+        #expect(edit[day: .priceSince] == since)
+        #expect(edit[day: .firstPayment] == nil)
+        #expect(edit.priceChanges.isEmpty)
+        let updated = try await library.save(edit, replacing: original)
+        #expect(updated.price == 12 && updated.currentPriceSince == since)
+        #expect(updated.priceChanges.isEmpty && updated.billingPeriodStarts.isEmpty)
+        #expect(library.ledger.summary(id: updated.id)?.nextPayment == nil)
+        edit[day: .priceSince] = nil
+        #expect(edit.subscription()?.currentPriceSince == nil)
+    }
+
     @Test("PhoneImportRouter routes presentImportEdit to detail or edit modal")
     func editRoutingBehavior() async throws {
         let root = temporaryDirectory()

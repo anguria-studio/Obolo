@@ -676,6 +676,15 @@ struct CloudSyncStateStore: Sendable {
         } catch {
             throw StoreError.unreadable(reason: error.localizedDescription)
         }
+        // The prototype marked the entire cache v3, even with no overrides.
+        // Its base and staged documents used schemas 1 and 2. Leave other
+        // newer files in place for the build that owns them.
+        if version == 3, var state = try? decoder.decode(CloudSyncStateFile.self, from: data),
+           (1...2).contains(state.baseDocument.schemaVersion),
+           state.pendingRemoteDocument.map({ (1...2).contains($0.schemaVersion) }) ?? true {
+            state.version = CloudSyncStateFile.currentVersion
+            return state
+        }
         guard version <= CloudSyncStateFile.currentVersion else {
             throw StoreError.unsupportedVersion(
                 found: version,

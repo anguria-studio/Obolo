@@ -12,6 +12,31 @@ struct RenewalScheduleTests {
 
     // MARK: - Month-end clamping
 
+    @Test("A starting price dated later than the first payment does not start a new schedule")
+    func laterStartingPrice() {
+        var plan = Fixed.subscription("Plan", anchor: Fixed.day(2026, 1, 15))
+        plan.priceChanges = [
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 2, 1), price: 12, currency: "EUR"),
+            PriceChange(effectiveFrom: Fixed.billingDay(2026, 3, 10), price: 13, currency: "EUR")
+        ]
+        plan.currentPriceSince = Fixed.billingDay(2026, 4, 1)
+        let anchors = plan.scheduleAnchors(calendar: calendar)
+        #expect(RenewalSchedule.occurrences(anchors: anchors, cycle: plan.cycle, from: Fixed.day(2026, 1, 1),
+                                            to: Fixed.day(2026, 6, 1), calendar: calendar) == [
+            Fixed.day(2026, 1, 15), Fixed.day(2026, 2, 15), Fixed.day(2026, 3, 10), Fixed.day(2026, 4, 1), Fixed.day(2026, 5, 1)
+        ])
+    }
+
+    @Test("A price change on a clamped day keeps the original month end")
+    func clampedPriceChange() {
+        var plan = Fixed.subscription("Plan", anchor: Fixed.day(2026, 1, 31))
+        plan.priceChanges = [PriceChange(effectiveFrom: Fixed.billingDay(2026, 1, 31), price: 5, currency: "EUR")]
+        plan.currentPriceSince = Fixed.billingDay(2026, 2, 28)
+        #expect(plan.billingPeriodStarts.count == 2)
+        #expect(plan.scheduleAnchors(calendar: calendar) == [Fixed.day(2026, 1, 31)])
+        #expect(Fixed.ledger([plan], today: Fixed.day(2026, 3, 1)).summary(id: plan.id)?.nextPayment == Fixed.day(2026, 3, 31))
+    }
+
     @Test("A 31st anchor clamps to each month's end, measured from the anchor")
     func clampsFromTheAnchor() {
         let anchor = Fixed.day(2026, 1, 31)

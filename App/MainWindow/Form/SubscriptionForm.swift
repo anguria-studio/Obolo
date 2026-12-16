@@ -118,7 +118,7 @@ struct SubscriptionForm: View {
             template.icon = .initial
             draft = SubscriptionDraft(template, isNew: true, prefill: prefill, calendar: model.calendar)
         case .edit(let subscription, _, let prefill):
-            draft = SubscriptionDraft(subscription, isNew: false, prefill: prefill, calendar: model.calendar)
+            draft = SubscriptionDraft(subscription, isNew: false, prefill: prefill, calendar: model.calendar, now: model.today)
         case .duplicate(let copy):
             // The copy shows the original's logo. `AppModel.add` gives it its own file on
             // Add, so Cancel leaves no file behind.
@@ -1440,6 +1440,22 @@ extension SubscriptionForm {
                 priceHint(for: row)
             }
 
+            if draft.showsStandalonePriceDate, let since = draft.standalonePriceSince {
+                FormDivider()
+                HStack {
+                    FormLabel("Price since", isFocused: false)
+                    Spacer()
+                    DatePill(
+                        date: Binding(get: { draft.standalonePriceSince ?? since }, set: { draft.standalonePriceSince = $0 }),
+                        isSet: Binding(get: { draft.standalonePriceSince != nil }, set: { if !$0 { draft.standalonePriceSince = nil } }),
+                        allowsClear: true, today: model.today, calendar: model.calendar
+                    )
+                }
+                .frame(height: 44)
+                .formRow()
+                .help("Changing this date does not move payments.")
+            }
+
             if let buttons = Prices.buttons(draft, earlierUnpicked: earlierDateUnpicked, kind: isEditing ? .edit : .add) {
                 FormDivider()
                 HStack(spacing: 6) {
@@ -1606,7 +1622,8 @@ extension SubscriptionForm {
     /// the left; PRICE SINCE takes what it needs.
     private func priceLabel(_ row: Prices.Row) -> some View {
         let tracking = row.source == .first && draft.hasAnchor && trackingStart == draft.anchorDate && !earlierDateUnpicked
-        return FormLabel(tracking ? "Tracking starts" : row.label, isFocused: focus == field(for: row.source))
+        let label = draft.showsStandalonePriceDate ? "First payment" : row.label
+        return FormLabel(tracking ? "Tracking starts" : label, isFocused: focus == field(for: row.source))
             .fixedSize()
             .frame(minWidth: 52, alignment: .leading)
             .padding(.trailing, 10)
