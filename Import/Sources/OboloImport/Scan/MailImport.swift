@@ -490,9 +490,9 @@ public final class MailImport {
     /// Settings › Data's Clear. The kept file and the done chip go; results of a scan that
     /// ended leave memory, with what was added from them (the rows stay in Obolo). A running
     /// scan or sign-in is left alone.
-    public func clearKeptResults() {
+    public func clearKeptResults(removingReports: Bool = true) {
         let ended = StoredImportResults.Ending(finder.phase) != nil || (finder.phase == .connect && finder.hasFileResults)
-        guard kept.clear(finder: finder) else { return }
+        guard kept.clear(finder: finder, removingReports: removingReports) else { return }
         guard ended else { return }
         added = [:]
         addedThisVisit = []

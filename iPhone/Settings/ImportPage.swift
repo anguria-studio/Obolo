@@ -6,8 +6,7 @@ import UIKit
 struct ImportPage: View {
     let model: PhoneLibrary
     let file: ImportFile
-    @Binding var path: [SettingsSheet.Page]
-    @Binding var notes: DataNotes
+    let onClose: (ImportResult?) -> Void
 
     @State private var preview: ImportPreview?
     @State private var selection: ImportPreviewSelection?
@@ -42,6 +41,7 @@ struct ImportPage: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { buttons }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
         .disabled(isImporting)
+        .interactiveDismissDisabled(isImporting)
         // The rows are the library's as it is: one that changes is read against again, and the
         // ticks stay.
         .onChange(of: model.document, initial: true) { _, document in
@@ -57,7 +57,7 @@ struct ImportPage: View {
     }
 
     private func close() {
-        if case .importing = path.last { path.removeLast() }
+        onClose(nil)
     }
 
     // MARK: Rows
@@ -197,10 +197,9 @@ struct ImportPage: View {
             defer { isImporting = false }
             do {
                 let result = try await model.importCSV(file.data, selected: selected, createMissingCategories: createsCategories)
-                notes.spreadsheet = result.summary
                 // Not this page's: it is closing.
                 if fetchesLogos { Task { [model] in await model.fetchMissingLogos() } }
-                close()
+                onClose(result)
             } catch {
                 problem = DataPage.words(error)
             }

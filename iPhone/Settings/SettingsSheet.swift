@@ -41,7 +41,11 @@ struct SettingsSheet: View {
                     case .cloud: if let sync = model.sync { CloudPage(model: model, sync: sync, path: $path) }
                     case .conflict(let id): if let sync = model.sync { CloudConflictPage(model: model, sync: sync, id: id, path: $path) }
                     case .restore: RestorePage(model: model, path: $path, notes: $notes)
-                    case .importing(let file): ImportPage(model: model, file: file, path: $path, notes: $notes)
+                    case .importing(let file):
+                        ImportPage(model: model, file: file) { result in
+                            if let result { notes.spreadsheet = result.summary }
+                            if case .importing = path.last { path.removeLast() }
+                        }
                     }
                 }
         }

@@ -31,7 +31,17 @@ struct PhoneImportSheet: View {
 
     var body: some View {
         Group {
-            if showsAppStore {
+            if let file = router.csvFile {
+                ImportPage(model: model, file: file) { result in
+                    if result != nil, router.pendingCSVs.isEmpty, router.pendingSharedURLs.isEmpty {
+                        dismiss()
+                    } else {
+                        router.csvFile = nil
+                        model.drainPendingImportFiles()
+                    }
+                }
+                .id(file.id)
+            } else if showsAppStore {
                 PhoneAppStoreImportView(
                     model: model,
                     onBack: { showsAppStore = false },
@@ -66,6 +76,7 @@ struct PhoneImportSheet: View {
                             onAppStoreScreenshots: { showsAppStore = true },
                             onClose: { dismiss() }
                         )
+                        .onAppear { model.importResultsViewed() }
                     }
                 }
             }
@@ -79,7 +90,20 @@ struct PhoneImportSheet: View {
             guard case .success(let urls) = result else { return }
             let staged = PhoneImportStaging.stage(urls: urls)
             guard !staged.isEmpty else { return }
-            mailImport.readFiles(staged)
+            model.handleSharedImportURLs(staged)
+        }
+        .alert("Import CSV", isPresented: Binding(
+            get: { router.csvError != nil },
+            set: { presented in
+                if !presented {
+                    router.csvError = nil
+                    model.drainPendingImportFiles()
+                }
+            }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: router.csvError ?? "")
         }
         .photosPicker(
             isPresented: $picksPhotos,
@@ -101,6 +125,7 @@ struct PhoneImportSheet: View {
             item: Binding(get: { router.modal }, set: { router.modal = $0 }),
             onDismiss: {
                 mailImport.sheetChanged(to: router.activeFormSheetID)
+                model.drainPendingImportFiles()
                 if router.triggerPendingAddedFeedback() {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 }
@@ -137,28 +162,19 @@ struct PhoneImportSheet: View {
         }
         .onAppear {
             mailImport.startServiceLogos(model)
-            mailImport.importShown(windowActive: true)
             mailImport.fetchLogos(model)
-            drainPendingSharedFiles()
-        }
-        .onDisappear {
-            mailImport.importHidden()
+            model.drainPendingImportFiles()
         }
         .onChange(of: mailImport.finder.candidates.count) { _, _ in
             mailImport.fetchLogos(model)
         }
         .onChange(of: mailImport.finder.phase) { _, phase in
             mailImport.fetchLogos(model)
-            if phase != .scanning {
-                drainPendingSharedFiles()
+            if phase == .scanning {
+                router.viewedEmptyResults = false
+            } else {
+                model.drainPendingImportFiles()
             }
         }
-    }
-
-    private func drainPendingSharedFiles() {
-        guard mailImport.canChooseFiles, !router.pendingSharedURLs.isEmpty else { return }
-        let urls = router.pendingSharedURLs
-        router.pendingSharedURLs = []
-        mailImport.readFiles(urls)
     }
 }

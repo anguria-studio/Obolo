@@ -315,10 +315,10 @@ public final class ImportKeptResults {
     /// goes, and results of a scan that ended leave memory too (Import is back on its Start
     /// screen). A running scan or sign-in is left alone; false then.
     @discardableResult
-    func clear(finder: MailFinder) -> Bool {
+    func clear(finder: MailFinder, removingReports: Bool = true) -> Bool {
         guard finder.phase != .scanning && finder.phase != .connecting else { return false }
         store?.remove()
-        if let reportsDirectory { try? FileManager.default.removeItem(at: reportsDirectory) }
+        if removingReports, let reportsDirectory { try? FileManager.default.removeItem(at: reportsDirectory) }
         keptEnd = nil
         unseen = false
         storedEnd = nil
