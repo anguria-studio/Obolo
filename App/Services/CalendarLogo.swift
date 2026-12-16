@@ -32,7 +32,8 @@ struct CalendarLogo {
                 image = original
                 treatment = .needsBacking
             }
-        } else if pixels.removeWhiteBackdrop(), let mark = pixels.readableMark(on: background) {
+        } else if pixels.removeWhiteBackdrop(),
+                  let mark = pixels.readableMark(on: background, removedWhiteBackdrop: true) {
             image = mark
             treatment = .mark
         } else {
@@ -144,8 +145,8 @@ private struct LogoPixels {
 
     func readableBounds(on background: Color.Resolved) -> CGRect? { raster.readableBounds(on: background) }
 
-    func readableMark(on background: Color.Resolved) -> NSImage? {
-        guard let bounds = readableBounds(on: background),
+    func readableMark(on background: Color.Resolved, removedWhiteBackdrop: Bool = false) -> NSImage? {
+        guard let bounds = raster.readableBounds(on: background, removedWhiteBackdrop: removedWhiteBackdrop),
               let cropped = bitmap.cgImage?.cropping(to: bounds) else { return nil }
         return NSImage(cgImage: cropped, size: bounds.size)
     }
