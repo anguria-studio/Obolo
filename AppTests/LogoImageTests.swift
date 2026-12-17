@@ -92,6 +92,30 @@ struct LogoImageTests {
         #expect(CalendarLogo(pale, on: lightCanvas.background).treatment == .needsBacking)
     }
 
+    @Test("A vivid gradient can shed its white tile on a light calendar cell")
+    func vividGradientOnWhite() throws {
+        // 45% of the mark contrasts strongly. Its pale side should survive the trim.
+        let gradient = ##"""
+        <rect x="18" y="28" width="60" height="40" fill="#90dbf8"/>
+        <rect x="51" y="28" width="27" height="40" fill="#368df0"/>
+        """##
+        let original = try #require(NSImage(data: svg(whiteTile + gradient)))
+        let logo = CalendarLogo(original, on: lightCanvas.background)
+        #expect(logo.treatment == .mark)
+        #expect(logo.image.size == CGSize(width: 60, height: 40))
+
+        // A faint mark or a small patch of colour still needs its backing.
+        let faint = gradient.replacingOccurrences(of: "#368df0", with: "#90dbf8")
+        let small = gradient.replacingOccurrences(of: "width=\"27\"", with: "width=\"18\"")
+        let neutral = gradient.replacingOccurrences(of: "#368df0", with: "#343434")
+        for body in [faint, small, neutral] {
+            let tile = try #require(NSImage(data: svg(whiteTile + body)))
+            #expect(CalendarLogo(tile, on: lightCanvas.background).treatment == .tile)
+        }
+        let clear = try #require(NSImage(data: svg(gradient)))
+        #expect(CalendarLogo(clear, on: lightCanvas.background).treatment == .needsBacking)
+    }
+
     @MainActor
     @Test("The calendar cache refreshes when original or dark logo files change")
     func storeKeepsOriginalAndRefreshesCalendarVariant() throws {

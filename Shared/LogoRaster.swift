@@ -44,7 +44,7 @@ struct LogoRaster {
         linearColor[min(255, max(0, Int(byte.rounded())))]
     }
 
-    func readableBounds(on background: Color.Resolved) -> CGRect? {
+    func readableBounds(on background: Color.Resolved, removedWhiteBackdrop: Bool = false) -> CGRect? {
         let backgroundLuminance = 0.2126 * Double(background.linearRed)
             + 0.7152 * Double(background.linearGreen) + 0.0722 * Double(background.linearBlue)
         let backgroundRed = Double(background.red) * 255
@@ -53,6 +53,7 @@ struct LogoRaster {
         var left = width, right = -1, top = height, bottom = -1
         var solid = 0
         var readable = 0
+        var vividReadable = 0
         for y in 0..<height {
             for x in 0..<width {
                 let i = offset(y * width + x)
@@ -79,10 +80,16 @@ struct LogoRaster {
                 let channelSpread = max(red, green, blue) - min(red, green, blue)
                 let hasColorContrast = backgroundLuminance > 0.5 && channelSpread >= 64
                 let minimumContrast = hasColorContrast ? 1.8 : 2.5
-                if contrast >= minimumContrast { readable += 1 }
+                if contrast >= minimumContrast {
+                    readable += 1
+                    if hasColorContrast { vividReadable += 1 }
+                }
             }
         }
-        guard solid > 0, readable * 2 >= solid else { return nil }
+        // A light gradient can have a pale side and still read clearly without its white
+        // tile. Only vivid pixels on a light cell qualify for the lower 40% threshold.
+        let vividMark = removedWhiteBackdrop && vividReadable * 5 >= solid * 2
+        guard solid > 0, readable * 2 >= solid || vividMark else { return nil }
         return CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
     }
 }
