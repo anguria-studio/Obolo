@@ -179,9 +179,10 @@ struct MonthBarsChart: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     let currentIndex = buckets.firstIndex { $0.phase == .current } ?? 0
+                    let years = Self.yearLabels(buckets.map { model.calendar.component(.year, from: $0.start) })
                     HStack(spacing: 0) {
                         ForEach(Array(buckets.enumerated()), id: \.element.id) { index, bucket in
-                            bar(bucket, index: index, isSelected: bucket.start == selection?.start,
+                            bar(bucket, yearLabel: years[index], isSelected: bucket.start == selection?.start,
                                 isPicked: bucket.start == focused?.start, isHovered: bucket.start == hovered,
                                 distance: abs(index - currentIndex), average: average, max: scale.max)
                                 .id(bucket.start)
@@ -243,9 +244,20 @@ struct MonthBarsChart: View {
             .allowsHitTesting(false)
     }
 
+    /// A four-digit year needs two 18-point month slots. Keep the label at the
+    /// start of each year, skipping a lone December or January at either edge.
+    nonisolated static func yearLabels(_ years: [Int]) -> [String] {
+        years.indices.map { index in
+            let year = years[index]
+            guard index == 0 || years[index - 1] != year,
+                  index + 1 < years.count, years[index + 1] == year else { return "" }
+            return String(year)
+        }
+    }
+
     private func bar(
         _ bucket: SpendTimeline.Bucket,
-        index: Int,
+        yearLabel: String,
         isSelected: Bool,
         isPicked: Bool,
         isHovered: Bool,
@@ -254,7 +266,6 @@ struct MonthBarsChart: View {
         max: Decimal
     ) -> some View {
         let isCurrent = bucket.phase == .current
-        let isJanuary = model.calendar.component(.month, from: bucket.start) == 1
         let isPeak = PlottedMonths.isPeak(bucket.charged, average: average)
 
         return Button {
@@ -317,7 +328,7 @@ struct MonthBarsChart: View {
                     }
                     .animation(Motion.snap, value: isPicked)
                     .padding(.top, 5)
-                Text(isJanuary || index == 0 ? String(model.calendar.component(.year, from: bucket.start)) : "")
+                Text(yearLabel)
                     .dsStyle(.labelSmall)
                     .foregroundStyle(DS.Palette.inkDisabled)
                     .fixedSize()
