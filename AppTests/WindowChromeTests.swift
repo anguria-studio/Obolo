@@ -146,8 +146,10 @@ struct WindowChromeTests {
         let drive = fixture.subscription(name: "Cloud Drive")
         var storage = fixture.subscription(name: "Cloud Storage")
         storage.currency = "USD"
+        storage.price = 10
         var archive = fixture.subscription(name: "Cloud Archive")
         archive.status = .cancelled
+        archive.price = 5
         document.subscriptions = [drive, storage, archive]
         let model = fixture.makeModel(document: document)
         model.section = .all
@@ -160,13 +162,15 @@ struct WindowChromeTests {
         #expect(model.allRows(scope: AllScope()).map(\.id) == [storage.id, drive.id])
         #expect(model.searchRows("cloud").map(\.id) == [storage.id, drive.id, archive.id])
 
-        model.applySort(.monthly, ascending: false)
+        model.applySort(.amount, ascending: false)
         #expect(model.allRows(scope: AllScope()).map(\.id) == [drive.id, storage.id])
         var rates = document.rates
         rates.setRate(2, for: "USD", updatedAt: fixture.now)
         model.updateRates(rates)
-        #expect(model.allRows(scope: AllScope()).map(\.id) == [storage.id, drive.id])
-        #expect(model.searchRows("cloud").map(\.id) == [storage.id, drive.id, archive.id])
+        let updated = model.allRows(scope: AllScope())
+        #expect(updated.map(\.id) == [drive.id, storage.id])
+        #expect(updated.last?.monthlyInBase == 20)
+        #expect(model.searchRows("cloud").map(\.id) == [drive.id, storage.id, archive.id])
 
         storage.name = "Offsite Storage"
         model.update(storage)
@@ -174,6 +178,34 @@ struct WindowChromeTests {
         model.section = .pausedCancelled
         #expect(model.allRows(scope: AllScope(pill: .dueSoon)).map(\.id) == [archive.id])
         #expect(model.searchRows("storage").map(\.id) == [storage.id])
+    }
+
+    @Test("Saved monthly sorts use Amount in the same direction on Mac", arguments: [true, false])
+    func previousMonthlySort(ascending: Bool) {
+        let fixture = WindowFixture()
+        defer { fixture.remove() }
+        var document = fixture.document
+        document.settings.sortOrder = .monthly
+        document.settings.sortAscending = ascending
+        let monthly = fixture.subscription(name: "Cloud Monthly")
+        var yearly = fixture.subscription(name: "Cloud Yearly")
+        yearly.price = 60
+        yearly.cycle = .yearly
+        document.subscriptions = [monthly, yearly]
+        let model = fixture.makeModel(document: document)
+        model.section = .all
+
+        let expected = ascending ? [monthly.id, yearly.id] : [yearly.id, monthly.id]
+        #expect(model.sortOrder == .amount)
+        #expect(model.isSortAscending == ascending)
+        #expect(model.allRows(scope: AllScope()).map(\.id) == expected)
+        #expect(model.searchRows("cloud").map(\.id) == expected)
+        #expect(model.document.settings.sortOrder == .monthly)
+
+        model.applySort(.name, ascending: true)
+        model.applySort(.monthly, ascending: false)
+        #expect(model.sortOrder == .name)
+        #expect(model.isSortAscending)
     }
 
     @Test("A selected row replaces the list panel, and back returns to the list")
