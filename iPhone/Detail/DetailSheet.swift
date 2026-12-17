@@ -1,7 +1,7 @@
 import OboloCore
 import SwiftUI
 
-/// One subscription, over All: what it costs, its facts, its payments and its prices.
+/// One subscription, over All: what it costs, its facts, its payments, and a card of what else fits.
 struct DetailSheet: View {
     let model: PhoneLibrary
     let id: Subscription.ID
@@ -100,14 +100,9 @@ struct DetailSheet: View {
                         .padding(.top, figures.underPrice == nil ? 24 : 14)
                     history(figures, subscription: subscription)
                         .padding(.top, 20)
-                    DetailPrices(figures: figures)
+                    DetailCardView(lines: figures.card)
                         .padding(.horizontal, 16)
                         .padding(.top, 14)
-                    if let reminder = figures.reminder {
-                        reminderRow(reminder)
-                            .padding(.horizontal, 22)
-                            .padding(.top, 14)
-                    }
                 }
                 .padding(.bottom, 20)
                 // A tap on anything else puts a lit payment out.
@@ -247,20 +242,6 @@ struct DetailSheet: View {
     }
 
     // MARK: Bottom
-
-    private func reminderRow(_ reminder: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "bell")
-                .phoneSymbol(15, weight: .light)
-                .foregroundStyle(PhoneDS.Palette.inkMuted)
-                .frame(minWidth: 18)
-            (Text("Remind ") + Text(reminder).foregroundStyle(PhoneDS.Palette.ink)).phoneLabel()
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(verbatim: "Remind \(reminder)"))
-        .accessibilityIdentifier("detail-reminder")
-    }
 
     private func buttons(_ figures: DetailFigures, subscription: Subscription) -> some View {
         HStack(spacing: 10) {
@@ -489,77 +470,84 @@ private struct DetailFacts: View {
     }
 }
 
-private struct DetailPrices: View {
-    let figures: DetailFigures
+/// The card under the chart: the rows `DetailCard.rows` picked, 42 pt each, a line between.
+private struct DetailCardView: View {
+    let lines: [DetailCard.Line]
     @Environment(\.dynamicTypeSize) private var textSize
 
-    private func rowLayout(spacing: CGFloat) -> AnyLayout {
+    private var layout: AnyLayout {
         textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(spacing: spacing))
+            : AnyLayout(HStackLayout(spacing: 0))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let one = figures.onePrice {
-                let layout = rowLayout(spacing: 0)
-                layout {
-                    // On a narrow phone the text shrinks a little, so its date, at the end,
-                    // is never cut off.
-                    Text(one.text)
-                        .font(PhoneDS.font(.sans, 14))
-                        .foregroundStyle(PhoneDS.Palette.inkMuted)
-                        .phoneLineLimit()
-                        .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.65)
-                    if !textSize.isAccessibilitySize { Spacer(minLength: 8) }
-                    if let payments = one.payments {
-                        Text(payments)
-                            .font(PhoneDS.font(.mono, 13))
-                            .tracking(0.26)
-                            .foregroundStyle(PhoneDS.Palette.ink)
-                            .fixedSize(horizontal: !textSize.isAccessibilitySize, vertical: true)
+            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                row(line)
+                    .monospacedDigit()
+                    .phoneLineLimit()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .largerTextPadding()
+                    .frame(minHeight: 42)
+                    .overlay(alignment: .top) {
+                        if index > 0 { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
                     }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .largerTextPadding()
-                .frame(minHeight: 42)
-                .accessibilityElement(children: .combine)
-            }
-            ForEach(figures.prices) { price in
-                let layout = rowLayout(spacing: 8)
-                layout {
-                    Text(price.start)
-                        .font(PhoneDS.font(.sans, 14))
-                        .foregroundStyle(price.isCurrent ? PhoneDS.Palette.ink : PhoneDS.Palette.inkMuted)
-                        .frame(width: textSize.isAccessibilitySize ? nil : 120, alignment: .leading)
-                    Text(price.amount)
-                        .font(PhoneDS.font(.mono, 14))
-                        .tracking(0.28)
-                        .foregroundStyle(PhoneDS.Palette.ink)
-                        .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(price.note)
-                        .font(PhoneDS.font(.mono, 13))
-                        .tracking(0.26)
-                        .foregroundStyle(
-                            price.direction > 0 ? PhoneDS.Palette.danger
-                                : price.direction < 0 ? PhoneDS.Palette.positive : PhoneDS.Palette.inkMuted
-                        )
-                        .fixedSize(horizontal: !textSize.isAccessibilitySize, vertical: true)
-                }
-                .monospacedDigit()
-                .phoneLineLimit()
-                .largerTextPadding()
-                .frame(minHeight: 42)
-                .overlay(alignment: .top) {
-                    if price.id > 0 { Rectangle().fill(PhoneDS.Palette.line).frame(height: 1) }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("detail-price-\(price.id)")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier(line.id == "reminder" ? "detail-reminder" : "detail-row-\(line.id)")
             }
         }
-        .padding(.horizontal, 19)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 18)
         .phoneCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("detail-card")
+    }
+
+    @ViewBuilder
+    private func row(_ line: DetailCard.Line) -> some View {
+        switch line.style {
+        case .year(let isCurrent):
+            layout {
+                HStack(spacing: 10) {
+                    Rectangle()
+                        .fill(isCurrent ? PhoneDS.Palette.accent : PhoneDS.Palette.lineStrong)
+                        .frame(width: 8, height: 8)
+                    Text(line.label)
+                        .font(PhoneDS.font(line.id == "earlier" ? .sans : .mono, 14))
+                        .tracking(line.id == "earlier" ? 0 : 0.28)
+                        .foregroundStyle(isCurrent ? PhoneDS.Palette.ink : PhoneDS.Palette.inkMuted)
+                        .fixedSize()
+                        .frame(minWidth: 44, alignment: .leading)
+                }
+                if let note = line.note {
+                    Text(note)
+                        .font(PhoneDS.font(line.id == "earlier" ? .mono : .sans, 14))
+                        .foregroundStyle(PhoneDS.Palette.inkMuted)
+                        .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, textSize.isAccessibilitySize ? 0 : 8)
+                }
+                value(line)
+            }
+        case .pair:
+            layout {
+                Text(line.label)
+                    .font(PhoneDS.font(.sans, 14))
+                    .foregroundStyle(PhoneDS.Palette.inkMuted)
+                    .fixedSize(horizontal: !textSize.isAccessibilitySize, vertical: true)
+                if !textSize.isAccessibilitySize { Spacer(minLength: 16) }
+                value(line)
+                    .truncationMode(.tail)
+            }
+        }
+    }
+
+    private func value(_ line: DetailCard.Line) -> some View {
+        Text(line.value)
+            .font(PhoneDS.font(.mono, 14))
+            .tracking(0.28)
+            .foregroundStyle(line.isWarning ? PhoneDS.Palette.warning : PhoneDS.Palette.ink)
+            .multilineTextAlignment(textSize.isAccessibilitySize ? .leading : .trailing)
+            .layoutPriority(line.id == "notes" ? 0 : 1)
     }
 }
