@@ -52,7 +52,7 @@ jobs:
                 verify_intel=true ;;
               Tools/*|project-direct.yml|project-store.yml|Scripts/*)
                 ;;
-              docs/*|Design/*|TestFlight/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
+              Docs/*|Design/*|TestFlight/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
                 ;;
               *)
                 # Unknown top-level path: run verification rather than risk skipping a needed check.

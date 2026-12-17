@@ -33,7 +33,7 @@
 	<true/>
 
 	<!-- Outbound access for website logos, exchange rates and user-initiated
-	     read-only IMAP scans. See docs/privacy.md for the edition defaults. -->
+	     read-only IMAP scans. See https://anguria.studio/obolo/privacy/ for the edition defaults. -->
 	<key>com.apple.security.network.client</key>
 	<true/>
 </dict>
