@@ -313,6 +313,20 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
         }
     }
 
+    func fetchForPush() async throws {
+        guard isRunning, state?.accountNeedsApproval != true else { return }
+        let session = sessionNumber
+        if accountObservation != nil { await startWhenAccountAvailable(in: session) }
+        guard isRunning, sessionNumber == session, state?.accountNeedsApproval == false else { return }
+        if let firstFetchTask {
+            // First sync owns its fetch and any review it produces.
+            await firstFetchTask.value
+        } else if let syncEngine, state?.initialMergeCompleted == true {
+            try Task.checkCancellation()
+            try await syncEngine.fetchChanges()
+        }
+    }
+
     func stop() async {
         guard !isStopping else { return }
         isStopping = true

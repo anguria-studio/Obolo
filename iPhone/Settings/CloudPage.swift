@@ -37,14 +37,14 @@ struct CloudPage: View {
                     status
                     if let date = sync.status.lastSuccessfulSyncAt { lastSync(date) }
                 }
+                #if OBOLO_PHONE_DEV
                 if sync.isOn, let environment = sync.environment {
                     fact("Test iCloud") { Text(verbatim: environment.zone) }
-                    #if OBOLO_PHONE_DEV
                     SettingsLinkRow(label: "Export trace", value: "") {
                         if let trace = try? CloudSyncTrace.shared.copyForExport() { ShareFile.present(trace) }
                     }
-                    #endif
                 }
+                #endif
             }
             notes
             if let stopped = SyncWords.stopped(sync.status, isOn: sync.isOn, remoteError: sync.remoteError) { again(stopped) }

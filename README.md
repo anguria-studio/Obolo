@@ -82,7 +82,7 @@ xcodegen generate --spec project-iphone.yml
 open OboloiPhone.xcodeproj
 ```
 
-iPhone iCloud sync is development-only. A Debug build signed for the Development environment can use the private `OboloPhoneDev` zone. The shipping Mac app syncs in a separate zone. Release and TestFlight builds of the iPhone app keep the library on the device and omit the sync controls and trace.
+On an empty Home screen, select **Turn on** beside **Sync with iCloud** and confirm **Start Sync**. Each device makes a local safety backup first. You can also start sync in Settings. Release and TestFlight builds use the Mac’s private `OboloData` zone. Sign the iPhone app with CloudKit for `iCloud.studio.anguria.obolo` and push notifications, and deploy the schema to Production before distribution. Debug builds use the separate Development zone `OboloPhoneDev` and a separate sync opt-in.
 
 For reminders, the phone queues the next 60 notifications and asks iOS for background time to refill them from the saved library. Opening Obolo also refreshes the schedule. If iOS delays background refresh long enough, queued reminders can run out.
 

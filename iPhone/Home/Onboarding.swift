@@ -80,14 +80,14 @@ struct CloudLook: Equatable {
     /// What sync says now. Returns how long until it can tell again, while the least time
     /// holds back an answer.
     @discardableResult
-    mutating func update(isOn: Bool, status: CloudSyncSnapshot, hasReview: Bool, now: Date) -> TimeInterval? {
+    mutating func update(isOn: Bool, status: CloudSyncSnapshot, hasReview: Bool, remoteError: String? = nil, now: Date) -> TimeInterval? {
         guard phase != .idle, let since, !isStarting else { return nil }
         let fetched = hasReview || status.lastSuccessfulSyncAt.map { $0 >= since } == true
         let next: Phase
         if fetched || (!isOn && status.phase == .disabled) {
             // In, or turned off meanwhile.
             next = .idle
-        } else if !isOn || [.failed, .paused].contains(status.phase) {
+        } else if !isOn || remoteError != nil || [.failed, .paused].contains(status.phase) {
             next = .failed
         } else {
             next = .looking

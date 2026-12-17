@@ -25,8 +25,33 @@ final class PhoneLibrary {
     let calendar: Calendar
     private let store: DocumentStore
     let logos: PhoneLogoFiles
-    /// Looks logos up for the form.
-    let logoFetcher: any LogoFetching
+    /// Device-only permission, independent of iCloud and restored libraries.
+    private(set) var canFetchLogos = false
+    @ObservationIgnored private var deferredLogoDefault: Bool?
+    @ObservationIgnored private let suppliedLogoFetcher: (any LogoFetching)?
+    @ObservationIgnored private var logoGeneration = 0
+    /// Only this phone's lookups have a known source. A synced image may be a custom upload.
+    private enum LogoSource: Equatable {
+        case fetched(String)
+        case synced(UUID)
+    }
+    @ObservationIgnored private var logoSources: [Subscription.ID: LogoSource] = [:]
+    @ObservationIgnored private var networkLogoFetcher: LogoFetcher?
+    var logoFetcher: any LogoFetching {
+        if let suppliedLogoFetcher { return suppliedLogoFetcher }
+        if let networkLogoFetcher { return networkLogoFetcher }
+        // A request made before revocation must not resume on a later opt-in.
+        let fetcher = LogoFetcher(canRequest: { [weak self, logoGeneration] in
+            await self?.permitsLogoRequest(logoGeneration) == true
+        })
+        networkLogoFetcher = fetcher
+        return fetcher
+    }
+
+    private func permitsLogoRequest(_ generation: Int) -> Bool {
+        canFetchLogos && generation == logoGeneration
+    }
+
     /// Email & file import coordinator, kept alive while sheets close.
     let mailImport = MailImport()
     /// Presentation state for the Import sheet and sheets opened from it.
@@ -63,7 +88,7 @@ final class PhoneLibrary {
     init(
         store: DocumentStore,
         logos: PhoneLogoFiles = .standard,
-        logoFetcher: any LogoFetching = LogoFetcher(),
+        logoFetcher: (any LogoFetching)? = nil,
         rateService: any RateFetching = RateService(),
         defaults: UserDefaults = .standard,
         calendar: Calendar = .autoupdatingCurrent,
@@ -72,9 +97,10 @@ final class PhoneLibrary {
     ) {
         self.store = store
         self.logos = logos
-        self.logoFetcher = logoFetcher
+        self.suppliedLogoFetcher = logoFetcher
         self.rateService = rateService
         self.defaults = defaults
+        canFetchLogos = defaults.bool(forKey: "fetchLogos")
         self.calendar = calendar
         self.now = now
         self.sync = sync
@@ -87,12 +113,18 @@ final class PhoneLibrary {
         }
     }
 
-    func load() async {
-        guard !isBusy else { return }
+    func load(inBackground: Bool = false) async {
+        let firstLoad = !isLoaded
+        guard firstLoad || !isBusy else { return }
         await turns.run {
-            defer { isLoaded = true }
+            // A push and the first foreground scene can arrive together.
+            if firstLoad && isLoaded { return }
+            // If protected files are unavailable during a push, retry in the foreground.
+            defer { isLoaded = !inBackground || loadError == nil }
             do {
                 apply(try await readDocument())
+                readLogoPreference(inBackground: inBackground)
+                guard !inBackground else { return }
                 // After the first figures, never before them.
                 Task { await refreshRates() }
                 if let sync { Task { await sync.libraryDidLoad() } }
@@ -198,15 +230,25 @@ final class PhoneLibrary {
         automaticRate: (currency: String, base: String, value: Decimal, asOf: Date)?
     ) async throws -> Subscription {
         var subscription = subscription
+        var logo = logo
         let stored = latest.subscription(id: subscription.id)
         if let original {
             guard let stored else { throw WriteError.missingSubscription }
             if stored != original {
-                // A logo that arrived after the form was opened is no one's edit.
+                // Only an icon change can be merged into an open draft.
                 var arrived = original
                 arrived.icon = stored.icon
                 guard arrived == stored else { throw WriteError.changedSubscription }
-                if subscription.icon == original.icon { subscription.icon = stored.icon }
+                // Discard a late download for the old site. Otherwise keep the newer
+                // choice, even if the form has already fetched a replacement.
+                if subscription.icon == original.icon, !isStaleDownload(stored, for: subscription.website) {
+                    subscription.icon = stored.icon
+                    logo = nil
+                }
+            }
+            if subscription.icon == original.icon, let version = syncedLogoVersion(for: stored.id),
+               logo?.syncedVersion != version {
+                logo = nil
             }
         } else if stored != nil {
             throw WriteError.changedSubscription
@@ -235,6 +277,7 @@ final class PhoneLibrary {
         }
         if let logo, let filename = logos.store(logo.logo, dark: logo.dark, for: subscription.id) {
             subscription.icon = .image(filename)
+            logoSources[subscription.id] = .fetched(logo.domain)
         }
         var rates = latest.rates
         if let rate, rate.base == rates.base {
@@ -262,6 +305,7 @@ final class PhoneLibrary {
             // An edit that dropped the logo leaves a file nothing names. One fetched again
             // keeps its name, and has already replaced it.
             if let previous = stored?.icon.imageFilename, previous != subscription.icon.imageFilename {
+                logoSources[subscription.id] = nil
                 logos.delete(previous)
             }
         } else if logo != nil {
@@ -276,11 +320,42 @@ final class PhoneLibrary {
         return subscription
     }
 
+    private func isStaleDownload(_ stored: Subscription, for website: String?) -> Bool {
+        guard stored.icon.imageFilename != nil, case let .fetched(domain) = logoSources[stored.id] else { return false }
+        return domain != Subscription.normalizedDomain(website)
+    }
+
+    /// Two different images can have the same filename. Track replacements only
+    /// while an editor could still be open, without changing the synced document.
+    func syncedLogoVersion(for id: Subscription.ID) -> UUID? {
+        guard case let .synced(version) = logoSources[id] else { return nil }
+        return version
+    }
+
+    /// A new row gets its own logo filename at save time, even when copied.
+    /// Edits keep the draft as the baseline so a synced icon wins over a late lookup.
+    @discardableResult
+    func applyFormLogo(
+        _ logo: FormLogo.Found, to saved: Subscription, from draft: SubscriptionDraft, replacing original: Subscription?
+    ) async -> Bool {
+        await applyLogo(logo, to: saved.id, expectedIcon: original == nil ? saved.icon : draft.icon)
+    }
+
     /// Gives a saved subscription the logo that was still being looked up when it was
     /// saved, unless it has been given another icon since.
     @discardableResult
-    func applyLogo(_ logo: FormLogo.Found, to id: Subscription.ID) async -> Bool {
-        (try? await queuedWrite { try await applyLogo(logo, to: id, in: $0) }) ?? false
+    func applyLogo(_ logo: FormLogo.Found, to id: Subscription.ID, generation: Int? = nil, expectedIcon: Icon? = nil) async -> Bool {
+        (try? await queuedWrite { latest in
+            if let generation, !permitsLogoRequest(generation) { return false }
+            // A pending form lookup may finish after a synced choice won the save.
+            if let expectedIcon, let current = latest.subscription(id: id) {
+                if let version = syncedLogoVersion(for: id), version != logo.syncedVersion { return false }
+                if current.icon != expectedIcon {
+                    guard current.icon.imageFilename != nil, logoSources[id] == .fetched(logo.domain) else { return false }
+                }
+            }
+            return try await applyLogo(logo, to: id, in: latest)
+        }) ?? false
     }
 
     private func applyLogo(_ logo: FormLogo.Found, to id: Subscription.ID, in latest: StoreDocument) async throws -> Bool {
@@ -289,6 +364,7 @@ final class PhoneLibrary {
               Subscription.normalizedDomain(subscription.website) == logo.domain,
               let filename = logos.store(logo.logo, dark: logo.dark, for: id)
         else { return false }
+        logoSources[id] = .fetched(logo.domain)
         // The file it already names, back in its place.
         guard subscription.icon != .image(filename) else {
             sync?.didSave(next)
@@ -321,6 +397,7 @@ final class PhoneLibrary {
             guard let index = next.subscriptions.firstIndex(where: { $0.id == id }) else { throw WriteError.missingSubscription }
             let removed = next.subscriptions.remove(at: index)
             try await commit(next)
+            logoSources[id] = nil
             if let filename = removed.icon.imageFilename { logos.delete(filename) }
         }
     }
@@ -522,6 +599,8 @@ final class PhoneLibrary {
             try await store.restore(data, backingUpTo: safetyCopy)
             // Read as any library is, with an older one's rows brought up to date.
             apply(try await readDocument())
+            logoSources.removeAll()
+            readLogoPreference()
             isLoaded = true
             // As any other edit, by the Mac's rule.
             sync?.didSave(document)
@@ -552,7 +631,54 @@ final class PhoneLibrary {
 
     // MARK: Missing logos
 
-    /// How far a pass over the missing logos has come; `nil` while none runs.
+    /// Only the first readable library determines the default. A later restore or sync
+    /// cannot grant permission by adding subscriptions.
+    func readLogoPreference(inBackground: Bool = false) {
+        if let saved = defaults.object(forKey: "fetchLogos") as? Bool {
+            canFetchLogos = saved
+            return
+        }
+        // A background wake can precede the first unlock. Remember the pre-sync default
+        // but wait for the foreground to check for a saved choice before writing it.
+        if inBackground {
+            if deferredLogoDefault == nil { deferredLogoDefault = !document.subscriptions.isEmpty }
+            return
+        }
+        canFetchLogos = deferredLogoDefault ?? !document.subscriptions.isEmpty
+        defaults.set(canFetchLogos, forKey: "fetchLogos")
+    }
+
+    @discardableResult
+    func setFetchLogos(_ enabled: Bool, excluding editedID: Subscription.ID? = nil) -> Task<Void, Never>? {
+        guard enabled != canFetchLogos else { return nil }
+        canFetchLogos = enabled
+        defaults.set(enabled, forKey: "fetchLogos")
+        logoFetchResult = nil
+        guard enabled else {
+            logoGeneration += 1
+            networkLogoFetcher = nil
+            logoFetchProgress = nil
+            arrivedLogos.removeAll()
+            arrivedLogosTask?.cancel()
+            arrivedLogosTask = nil
+            mailImport.logos.cancel()
+            mailImport.accountLogos.cancel()
+            mailImport.serviceLogos.pause()
+            return nil
+        }
+        // iCloud delivers the regular image only. Look up its dark version even if
+        // the website permission came much later, including after a relaunch.
+        for row in document.subscriptions where row.id != editedID {
+            if let file = row.icon.imageFilename, logos.has(file), !logos.hasDark(besideLogo: file) {
+                queueDarkLogo(for: row.id)
+            }
+        }
+        return Task { [logoGeneration] in
+            guard permitsLogoRequest(logoGeneration) else { return }
+            await fetchMissingLogos(excluding: editedID)
+        }
+    }
+
     private(set) var logoFetchProgress: (done: Int, total: Int)?
     /// What the last pass came to.
     private(set) var logoFetchResult: String?
@@ -595,10 +721,12 @@ final class PhoneLibrary {
 
     /// Every missing logo, four at a time, each written as it lands. It goes on while the app
     /// is open; asked again meanwhile, it does nothing.
-    func fetchMissingLogos() async {
-        guard logoFetchProgress == nil else { return }
-        let targets = document.subscriptions.compactMap { subscription in
-            logoDomain(for: subscription).map { (id: subscription.id, domain: $0) }
+    func fetchMissingLogos(excluding editedID: Subscription.ID? = nil) async {
+        guard canFetchLogos, logoFetchProgress == nil else { return }
+        let generation = logoGeneration
+        let targets = document.subscriptions.compactMap { subscription -> (id: Subscription.ID, domain: String)? in
+            guard subscription.id != editedID, let domain = logoDomain(for: subscription) else { return nil }
+            return (subscription.id, domain)
         }
         guard !targets.isEmpty else { return }
         logoFetchResult = nil
@@ -617,11 +745,24 @@ final class PhoneLibrary {
             }
             for _ in 0..<min(4, targets.count) { addNext() }
             for await (id, found) in group {
-                if let found, await applyLogo(found, to: id) { fetched += 1 } else { failed += 1 }
+                guard permitsLogoRequest(generation) else {
+                    group.cancelAll()
+                    break
+                }
+                if let found, await applyLogo(found, to: id, generation: generation) {
+                    fetched += 1
+                } else {
+                    failed += 1
+                }
+                guard permitsLogoRequest(generation) else {
+                    group.cancelAll()
+                    break
+                }
                 logoFetchProgress = (fetched + failed, targets.count)
                 addNext()
             }
         }
+        guard permitsLogoRequest(generation) else { return }
         logoFetchProgress = nil
         logoFetchResult = Self.words(fetched: fetched, failed: failed)
     }
@@ -797,12 +938,19 @@ final class PhoneLibrary {
     /// A logo came through iCloud, which doesn't carry its dark version: its site is asked for
     /// one, one site at a time.
     func logoDidArrive(for id: Subscription.ID) {
-        guard !arrivedLogos.contains(id) else { return }
+        logoSources[id] = .synced(UUID())
+        queueDarkLogo(for: id)
+    }
+
+    private func queueDarkLogo(for id: Subscription.ID) {
+        guard canFetchLogos, !arrivedLogos.contains(id) else { return }
         arrivedLogos.append(id)
         guard arrivedLogosTask == nil else { return }
         arrivedLogosTask = Task { [weak self] in
-            while let self, !self.arrivedLogos.isEmpty { await self.fetchDarkVersion(for: self.arrivedLogos.removeFirst()) }
-            self?.arrivedLogosTask = nil
+            while let self, !Task.isCancelled, !self.arrivedLogos.isEmpty {
+                await self.fetchDarkVersion(for: self.arrivedLogos.removeFirst())
+            }
+            if !Task.isCancelled { self?.arrivedLogosTask = nil }
         }
     }
 
@@ -812,6 +960,7 @@ final class PhoneLibrary {
               // Its own website only: an account page is never asked.
               let domain = Subscription.normalizedDomain(subscription.website),
               let dark = await logoFetcher.fetchDarkVersion(domain: domain),
+              !Task.isCancelled, canFetchLogos,
               // It may have changed while the site answered.
               let current = self.subscription(id), current.icon == subscription.icon,
               Subscription.normalizedDomain(current.website) == domain, !logos.hasDark(besideLogo: filename)

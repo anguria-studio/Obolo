@@ -146,6 +146,7 @@ struct FirstSyncChoiceTests {
             let sync = PhoneSync(
                 environment: CloudEnvironment(entitlements: [
                     "com.apple.developer.icloud-container-environment": "Development",
+                    "com.apple.developer.icloud-services": ["CloudKit"],
                     "com.apple.developer.icloud-container-identifiers": ["iCloud.studio.anguria.obolo"],
                 ]),
                 deviceStore: DeviceStateStore(url: root.appending(path: DeviceStateStore.fileName)),

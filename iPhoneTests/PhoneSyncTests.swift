@@ -12,6 +12,9 @@ private actor FakeSync: CloudSyncService {
     private(set) var resolved: [SyncRecordID] = []
     private(set) var stops = 0
     private(set) var latest = 0
+    private(set) var pushFetches = 0
+    var pushDelay: Duration = .zero
+    func delayPush() { pushDelay = .seconds(10) }
     private(set) var replays = 0
     private(set) var receive: CloudSyncRemoteChangeHandler?
     private(set) var report: CloudSyncStatusHandler?
@@ -30,6 +33,11 @@ private actor FakeSync: CloudSyncService {
 
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) { saved.append(snapshot) }
     func fetchLatest() { latest += 1 }
+    func fetchForPush() async throws {
+        pushFetches += 1
+        try await Task.sleep(for: pushDelay)
+        await replayRemoteChanges(approving: nil)
+    }
     func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice?) -> Bool {
         resolved.append(reviewed.recordID)
         return true
@@ -62,6 +70,7 @@ struct PhoneSyncTests {
     private static let now = Date(timeIntervalSince1970: 1_796_000_000)
     private static let entitlements: [String: Any] = [
         "com.apple.developer.icloud-container-environment": "Development",
+        "com.apple.developer.icloud-services": ["CloudKit"],
         "com.apple.developer.icloud-container-identifiers": ["iCloud.studio.anguria.obolo"],
     ]
 
@@ -87,7 +96,8 @@ struct PhoneSyncTests {
     }
 
     private func setUp(
-        _ subscriptions: [Subscription] = [one("Here")], isOn: Bool = false, entitlements: [String: Any]? = entitlements, in existing: Setup? = nil
+        _ subscriptions: [Subscription] = [one("Here")], isOn: Bool = false, entitlements: [String: Any]? = entitlements,
+        in existing: Setup? = nil, load: Bool = true
     ) async throws -> Setup {
         let setup = existing ?? Setup()
         if existing == nil {
@@ -108,6 +118,7 @@ struct PhoneSyncTests {
             store: setup.store, logos: PhoneLogoFiles(directory: setup.root.appending(path: "Icons", directoryHint: .isDirectory)),
             rateService: RatesStub([:], asOf: Self.now), defaults: UserDefaults(suiteName: UUID().uuidString)!, sync: sync
         ) { Self.now }
+        guard load else { return setup }
         await setup.library.load()
         await sync.libraryDidLoad()
         await sync.settle()
@@ -123,7 +134,7 @@ struct PhoneSyncTests {
 
     // MARK: Environment
 
-    @Test("Only Development, only with the container, only in the zone of its own")
+    @Test("Only the signed environment's zone, with CloudKit and the Obolo container")
     func environment() {
         let right = CloudEnvironment(entitlements: Self.entitlements)
         #expect(right?.name == "Development" && right?.zone == "OboloPhoneDev" && CloudKitRecordCodec.zoneName == "OboloPhoneDev")
@@ -131,6 +142,13 @@ struct PhoneSyncTests {
         var other = Self.entitlements
         other["com.apple.developer.icloud-container-environment"] = "Production"
         #expect(CloudEnvironment(entitlements: other) == nil)
+        let production = CloudEnvironment(entitlements: other, zone: "OboloData")
+        #expect(production?.stateFileName == "cloud-sync-Production-OboloData.json")
+        #expect(production?.deviceFileName != right?.deviceFileName)
+        #expect(CloudEnvironment(entitlements: other, zone: "OboloValidation38") == nil)
+        other["com.apple.developer.icloud-services"] = []
+        #expect(CloudEnvironment(entitlements: other, zone: "OboloData") == nil)
+        other = Self.entitlements
         other["com.apple.developer.icloud-container-environment"] = nil
         #expect(CloudEnvironment(entitlements: other) == nil && CloudEnvironment(entitlements: nil) == nil)
         other = Self.entitlements
@@ -203,6 +221,33 @@ struct PhoneSyncTests {
         _ = try await setUp(in: setup)
         #expect(!setup.sync.isOn)
         #expect(await setup.service.starts.count == 2)
+    }
+
+    @Test("Empty Home counts only a working sync and loads the Mac library after opt-in")
+    func emptyHome() async throws {
+        let setup = try await setUp([])
+        let sync = setup.sync
+        #expect(sync.setupStep == .off)
+        await sync.turnOn()
+        await sync.settle()
+        #expect(sync.backup != nil && sync.setupStep == .syncing)
+        let report = try #require(await setup.service.report)
+        await report(CloudSyncSnapshot(phase: .paused))
+        #expect(sync.setupStep == .retry)
+        await report(CloudSyncSnapshot(phase: .paused, requiresAccountApproval: true))
+        #expect(sync.setupStep == .review)
+        let base = SyncedDocument(document: setup.library.document)
+        var remote = base
+        let plan = Self.one("From Mac")
+        remote.subscriptions = [SyncedSubscription(plan)]
+        await setup.service.stage(base: base, remote: remote, id: UUID())
+        await setup.service.replayRemoteChanges(approving: nil)
+        await report(CloudSyncSnapshot(phase: .current, lastSuccessfulSyncAt: Self.now))
+        #expect(sync.setupStep == .on && sync.review == nil)
+        #expect(try await setup.store.load().subscriptions.map(\.id) == [plan.id])
+        #expect(!setup.library.canFetchLogos)
+        await sync.turnOff()
+        #expect(sync.setupStep == .off)
     }
 
     @Test("Without a backup nothing starts")
@@ -345,6 +390,86 @@ struct PhoneSyncTests {
         // The last that is told has everything.
         let last = try #require(await setup.service.saved.last)
         #expect(last.document == SyncedDocument(document: document) || last.remoteRevision == 0)
+    }
+
+    @Test("A website edit keeps a newer Mac icon, even when the new site returns a logo",
+          arguments: [Icon.letter(.rose), .emoji("🌙"), .symbol("star"), .initial], [false, true])
+    func concurrentIcon(icon: Icon, found: Bool) async throws {
+        var original = Self.one("Plan")
+        original.website = "old.com"
+        if icon == .initial { original.icon = .letter(.blue) }
+        let setup = try await setUp([original], isOn: true)
+        let library = try #require(setup.library)
+        var edit = library.editDraft(original)
+        edit.websiteText = "new.com"
+        let base = SyncedDocument(document: library.document)
+        var remote = base
+        remote.subscriptions[0].icon = icon
+        let receive = try #require(await setup.service.receive)
+        _ = await receive(base, remote, nil, nil)
+        #expect(library.subscription(original.id)?.icon == icon)
+
+        let logo = FormLogo.Found(domain: "new.com", logo: PhoneLogoTests.png(64), dark: nil)
+        let saved = try await library.save(edit, replacing: original, logo: found ? logo : nil)
+        #expect(await !library.applyFormLogo(logo, to: saved, from: edit, replacing: original))
+        #expect(saved.icon == icon && saved.website == "new.com")
+        #expect(!library.logos.has(PhoneLogoFiles.filename(for: original.id)))
+        #expect(try await setup.store.load().subscription(id: original.id)?.icon == icon)
+        await setup.sync.settle()
+        #expect(await setup.service.saved.last?.document.subscriptions.first?.icon == icon)
+    }
+
+    @Test("An explicit iPhone icon change still wins when the Mac changes the icon too")
+    func editedIcon() async throws {
+        let original = Self.one("Plan")
+        let setup = try await setUp([original], isOn: true)
+        let library = try #require(setup.library)
+        var edit = library.editDraft(original)
+        edit.icon = .letter(.blue)
+        edit.websiteText = "new.com"
+        let base = SyncedDocument(document: library.document)
+        var remote = base
+        remote.subscriptions[0].icon = .letter(.rose)
+        let receive = try #require(await setup.service.receive)
+        _ = await receive(base, remote, nil, nil)
+        #expect(library.subscription(original.id)?.icon == .letter(.rose))
+        let saved = try await library.save(edit, replacing: original)
+        #expect(saved.icon == .letter(.blue))
+    }
+
+    @Test("A website edit preserves a Mac upload, even under the same filename", arguments: [false, true])
+    func concurrentImage(replacingImage: Bool) async throws {
+        var original = Self.one("Plan")
+        original.website = "old.com"
+        let filename = PhoneLogoFiles.filename(for: original.id)
+        if replacingImage { original.icon = .image(filename) }
+        let setup = try await setUp([original], isOn: true)
+        let library = try #require(setup.library)
+        library.setFetchLogos(false)
+        let store = LogoStore(directory: library.logos.directory)
+        if replacingImage { try store.storeArrived(imageData: PhoneLogoTests.png(80), for: original.id) }
+        let version = library.syncedLogoVersion(for: original.id)
+        var edit = library.editDraft(original)
+        edit.websiteText = "new.com"
+        let base = SyncedDocument(document: library.document)
+        var remote = base
+        remote.subscriptions[0].icon = .image(filename)
+        let receive = try #require(await setup.service.receive)
+        _ = await receive(base, remote, nil, nil)
+        let uploaded = PhoneLogoTests.png(96)
+        try store.storeArrived(imageData: uploaded, for: original.id)
+        let logo = FormLogo.Found(domain: "new.com", logo: PhoneLogoTests.png(64), dark: nil, syncedVersion: version)
+        let saved = try await library.save(edit, replacing: original, logo: logo)
+        #expect(await !library.applyFormLogo(logo, to: saved, from: edit, replacing: original))
+        #expect(saved.icon == .image(filename) && saved.website == "new.com")
+        #expect(try store.containsArrivedImage(uploaded, for: original.id))
+
+        // A fresh editor can still replace the image.
+        let form = FormLogo(fetcher: library.logoFetcher, original: saved, syncedVersion: library.syncedLogoVersion(for: saved.id))
+        let reopened = library.editDraft(saved)
+        form.seed(logo.logo, dark: nil, for: logo.domain, draft: reopened)
+        try await library.save(reopened, replacing: saved, logo: form.logo(for: reopened))
+        #expect(try store.containsArrivedImage(logo.logo, for: original.id))
     }
 
     @Test("An open form keeps its draft, and saves over the newest library by its own rules")
@@ -592,6 +717,56 @@ struct PhoneSyncTests {
         let copy = try trace.copyForExport()
         defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
         #expect(try String(contentsOf: copy, encoding: .utf8) == text)
+    }
+
+    @Test("A cold push loads the opted-in library, applies the change, and waits for reminders")
+    func coldPush() async throws {
+        let setup = try await setUp([], isOn: true, load: false)
+        let reminders = PhoneReminders(center: NoReminderCenter(), delay: .milliseconds(10))
+        var scheduled: [Subscription.ID] = []
+        let library = try #require(setup.library)
+        library.didApply = { [weak library] in
+            reminders.reschedule {
+                scheduled = library?.document.subscriptions.map(\.id) ?? []
+                return library?.ledger
+            }
+        }
+        let base = SyncedDocument(document: try await setup.store.load())
+        var remote = base
+        let fromMac = Self.one("From Mac")
+        remote.subscriptions = [SyncedSubscription(fromMac)]
+        await setup.service.stage(base: base, remote: remote)
+        #expect(await setup.sync.receivePush(reminders: reminders) == .newData)
+        #expect(try await setup.store.load().subscriptions.map(\.id) == [fromMac.id])
+        library.readLogoPreference()
+        #expect(!library.canFetchLogos)
+        #expect(scheduled == [fromMac.id])
+        #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
+        #expect(await setup.service.pushFetches == 2)
+        #expect(setup.made == 1)
+    }
+
+    @Test("A stale push respects opt-out and account approval, and a slow fetch has a deadline")
+    func pushGuards() async throws {
+        let setup = try await setUp([], load: false)
+        let reminders = PhoneReminders(center: NoReminderCenter())
+        #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
+        #expect(!setup.library.isLoaded && setup.made == 0)
+        await setup.library.load()
+        await setup.sync.libraryDidLoad()
+        await setup.sync.turnOn()
+        await setup.sync.settle()
+        let report = try #require(await setup.service.report)
+        await report(CloudSyncSnapshot(phase: .paused, requiresAccountApproval: true))
+        #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
+        #expect(await setup.service.pushFetches == 0)
+        await report(CloudSyncSnapshot(phase: .current))
+        await setup.service.delayPush()
+        #expect(await setup.sync.receivePush(reminders: reminders, limit: .milliseconds(100)) == .failed)
+        #expect(await setup.service.pushFetches == 1)
+        await setup.sync.turnOff()
+        #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
+        #expect(await setup.service.pushFetches == 1)
     }
 
     @Test("Coming forward looks once more only while sync is on")

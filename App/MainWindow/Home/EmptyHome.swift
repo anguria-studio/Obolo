@@ -7,9 +7,7 @@ import OboloImport
 
 /// Home before the first subscription.
 ///
-/// The top card offers Add subscription and Import CSV. The bottom card offers notification,
-/// calendar and logo setup. All three settings remain available after the first
-/// subscription.
+/// The top card offers Add and Import. The four optional setup steps are also in Settings.
 ///
 /// Right after the first subscription is saved, Home stays like this for a moment:
 /// the slab fills in that subscription's category colour and the text says so
@@ -51,43 +49,33 @@ private struct EmptySpendPanel: View {
     /// How long the first-slab moment stays before Home moves on by itself.
     private static let beat: Duration = .seconds(4)
 
-    private var currency: String { model.document.settings.baseCurrency }
-
     private var summary: SubscriptionSummary? {
         firstSlab.flatMap { id in model.ledger.summaries.first { $0.subscription.id == id } }
     }
 
     var body: some View {
         let summary = summary
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Average monthly spend").dsLabel()
-            HeroAmount(text: MoneyFormatting.amount(0, currency: currency), color: DS.Palette.inkDisabled)
-                .padding(.top, 6)
+        HStack(spacing: 8) {
+            EmptySlab(layout: .home, fill: summary.map { DS.category($0.category.tint) })
+                .frame(width: EmptySlab.Layout.home.size.width, height: EmptySlab.Layout.home.size.height)
 
-            HStack(spacing: 8) {
-                EmptySlab(layout: .home, fill: summary.map { DS.category($0.category.tint) })
-                    .frame(width: EmptySlab.Layout.home.size.width, height: EmptySlab.Layout.home.size.height)
-
-                ZStack(alignment: .leading) {
-                    if let summary {
-                        filledText(summary)
-                            .transition(.asymmetric(
-                                insertion: .opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.3).delay(0.25)),
-                                removal: .identity
-                            ))
-                    } else {
-                        emptyText
-                            .transition(.identity)
-                    }
+            ZStack(alignment: .leading) {
+                if let summary {
+                    filledText(summary)
+                        .transition(.asymmetric(
+                            insertion: .opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.3).delay(0.25)),
+                            removal: .identity
+                        ))
+                } else {
+                    emptyText
+                        .transition(.identity)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 18)
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 18)
         }
+        .frame(maxHeight: .infinity)
         .padding(.horizontal, 22)
-        .padding(.top, 18)
-        .padding(.bottom, 20)
         // The moment holds for a beat, then Home moves on; "Go to Home" skips the wait.
         .task(id: firstSlab) {
             guard firstSlab != nil else { return }
@@ -107,7 +95,7 @@ private struct EmptySpendPanel: View {
                 .foregroundStyle(DS.Palette.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
-            EmptyStateActions(model: model)
+            EmptyStateActions(model: model, importTitle: "Import from email…")
                 .padding(.top, 16)
         }
     }
@@ -146,10 +134,10 @@ private struct EmptySpendPanel: View {
     }
 }
 
-/// "Add subscription" and "Import CSV" ("Import…" in the Mail preview), the two ways into
-/// an empty list: on Home and on All.
+/// The two ways into an empty list on Home and All.
 struct EmptyStateActions: View {
     let model: AppModel
+    var importTitle = "Import…"
 
     var body: some View {
         HStack(spacing: 8) {
@@ -157,7 +145,7 @@ struct EmptyStateActions: View {
                 .buttonStyle(DSPrimaryButtonStyle(height: 32))
                 .dsFocusRing(Capsule())
             // Import: email and files, the existing CSV import from File and Settings.
-            Button("Import…") { model.openImport() }
+            Button(importTitle) { model.openImport() }
                 .buttonStyle(DSSecondaryButtonStyle(height: 32))
                 .dsFocusRing(Capsule())
         }
@@ -195,15 +183,24 @@ struct EmptySlab: View {
 
 // MARK: - Set-up panel
 
-/// "SET UP · N OF 3": the first-run window's three steps, all optional. Each answers
-/// with "ON" or "CONNECTED" once done; Settings › Reminders holds the first two for
-/// later, Settings › General the third. In the direct download logo fetching starts on,
-/// so its step shows done from the start.
+/// Each check follows the device setting. In the direct download logo fetching starts on.
 private struct SetupPanel: View {
     let model: AppModel
 
     @State private var notificationStatus: UNAuthorizationStatus?
     @State private var calendarStatus = CalendarSync.authorizationStatus
+    @State private var asksCloud = false
+    @State private var cloudError: String?
+    @State private var retrying = false
+    @Environment(\.openSettings) private var openSettings
+
+    private var cloud: CloudSetupStep {
+        if model.isStartingCloudSync || retrying { return .syncing }
+        return CloudSetupStep(
+            isOn: model.isCloudSyncEnabled, status: model.cloudSyncStatus,
+            hasReview: model.firstSyncReview != nil, remoteError: model.cloudSyncRemoteChangesError
+        )
+    }
 
     private var settings: OboloCore.Settings { model.document.settings }
 
@@ -217,10 +214,12 @@ private struct SetupPanel: View {
     }
 
     var body: some View {
-        let done = (notificationsOn ? 1 : 0) + (calendarOn ? 1 : 0) + (model.canFetchLogos ? 1 : 0)
+        let steps = [notificationsOn, calendarOn, model.canFetchLogos, cloud == .on]
+        let done = steps.count(where: { $0 })
         VStack(alignment: .leading, spacing: 0) {
-            Text("Set up · \(Text("\(done) of 3").foregroundStyle(DS.Palette.ink))")
+            Text("Set up · \(Text("\(done) of \(steps.count)").foregroundStyle(DS.Palette.ink))")
                 .dsLabel()
+                .accessibilityLabel("Set up, \(done) of \(steps.count)")
 
             SetupRow(
                 title: "Remind me before renewals",
@@ -250,14 +249,59 @@ private struct SetupPanel: View {
                 isDone: model.canFetchLogos,
                 action: { model.setFetchLogos(true) }
             )
+
+            SetupRow(
+                title: "Sync with iCloud",
+                detail: cloud.detail,
+                button: cloud.button,
+                doneText: "On",
+                isDone: cloud == .on,
+                action: cloudAction
+            )
+            .disabled(cloud == .syncing || model.storeRecovery != nil)
+            .accessibilityIdentifier("home.setup.cloud")
         }
         .padding(.horizontal, 22)
         .padding(.top, 14)
         .padding(.bottom, 8)
+        .confirmCloudSync(isPresented: $asksCloud) {
+            Task {
+                do { try await model.enableCloudSync() }
+                catch { cloudError = error.localizedDescription }
+            }
+        }
+        .alert("Couldn’t turn on iCloud sync", isPresented: Binding(
+            get: { cloudError != nil }, set: { if !$0 { cloudError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(cloudError ?? "")
+        }
         .task { await refresh() }
         // A permission granted in System Settings shows here when the app comes back.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await refresh() }
+        }
+    }
+
+    private func cloudAction() {
+        switch cloud {
+        case .off:
+            asksCloud = true
+        case .review:
+            PreferencesRoute.shared.tab = .data
+            openSettings()
+        case .retry:
+            guard model.isCloudSyncEnabled else {
+                asksCloud = true
+                return
+            }
+            retrying = true
+            Task {
+                await model.retryCloudSync()
+                retrying = false
+            }
+        case .syncing, .on: break
         }
     }
 

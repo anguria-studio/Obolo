@@ -63,7 +63,8 @@ struct PhoneLogoTests {
 
     private func draft(_ website: String, icon: Icon = .initial) -> SubscriptionDraft {
         SubscriptionDraft(
-            Subscription(name: "S", icon: icon, categoryID: Category.fallbackID, price: 1, currency: "EUR", cycle: .monthly, website: website),
+            Subscription(name: "S", icon: icon, categoryID: Category.fallbackID, price: 1, currency: "EUR", cycle: .monthly,
+                         website: website, createdAt: DocumentStore.storedDate(.now)),
             isNew: false
         )
     }
@@ -183,11 +184,123 @@ struct PhoneLogoTests {
         await model.applyLogo(found, to: UUID())
     }
 
-    private func library() async throws -> (PhoneLibrary, PhoneLogoFiles, URL) {
+    @Test("A duplicate receives its new website's logo after Save without changing the original")
+    func duplicatePendingLogo() async throws {
+        let fetcher = SuspendedLookup()
+        let (model, files, folder) = try await library(fetcher: fetcher)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        await model.setFetchLogos(true)?.value
+        let oldLogo = Self.png(64), newLogo = Self.png(96)
+        let source = try await model.save(draft("old.com"), logo: .init(domain: "old.com", logo: oldLogo, dark: nil))
+        var copy = model.editDraft(model.duplicate(source))
+        copy.websiteText = "new.com"
+        let form = FormLogo(fetcher: model.logoFetcher, original: source)
+        form.websiteSettled(copy)
+        let pending = try #require(form.lookupUnderWay(for: copy))
+        var started = fetcher.started.stream.makeAsyncIterator()
+        _ = await started.next()
+        let withSave = form.logo(for: copy)
+        let saved = try await model.save(copy, copying: source, logo: withSave)
+        let store = LogoStore(directory: files.directory)
+        #expect(saved.icon != copy.icon)
+        #expect(try store.containsArrivedImage(oldLogo, for: saved.id))
+
+        await fetcher.release(logo: newLogo)
+        await pending.value
+        let found = try #require(form.foundLater(for: copy, saved: withSave))
+        #expect(await model.applyFormLogo(found, to: saved, from: copy, replacing: nil))
+        #expect(try store.containsArrivedImage(newLogo, for: saved.id))
+        #expect(try store.containsArrivedImage(oldLogo, for: source.id))
+    }
+
+    @Test("Allow after iCloud fills only the missing dark variants and skips the open editor")
+    func lateOptIn() async throws {
+        let fetcher = StubFetcher(logo: Self.png(64), dark: Self.png(48))
+        let (model, files, folder) = try await library(fetcher: fetcher)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let edited = try await model.save(draft("old.com"))
+        var edit = model.editDraft(edited)
+        edit.websiteText = "new.com"
+        let synced = try await model.save(draft("synced.com"))
+        let complete = try await model.save(draft("complete.com"), logo: .init(domain: "complete.com", logo: Self.png(64), dark: Self.png(48)))
+        let missing = try await model.save(draft("missing.com"))
+        await model.applyLogo(.init(domain: "synced.com", logo: Self.png(64), dark: nil), to: synced.id)
+        model.logoDidArrive(for: synced.id)
+        #expect(model.arrivedLogosTask == nil && fetcher.asked.isEmpty)
+
+        await model.setFetchLogos(true, excluding: edited.id)?.value
+        await model.arrivedLogosTask?.value
+        #expect(fetcher.asked == ["missing.com"] && fetcher.darkRequests == ["synced.com"])
+        #expect(files.hasDark(besideLogo: PhoneLogoFiles.filename(for: synced.id)))
+        #expect(files.hasDark(besideLogo: PhoneLogoFiles.filename(for: complete.id)))
+        #expect(files.has(PhoneLogoFiles.filename(for: missing.id)))
+        #expect(model.subscription(edited.id) == edited)
+        let saved = try await model.save(edit, replacing: edited)
+        #expect(saved.icon == .initial && saved.website == "new.com")
+    }
+
+    @Test("A website edit discards only the old site's download", arguments: [false, true])
+    func changedWebsite(hasReplacement: Bool) async throws {
+        let (model, files, folder) = try await library()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stored = try await model.save(draft("old.com"))
+        var edit = model.editDraft(stored)
+        edit.websiteText = "new.com"
+        await model.applyLogo(.init(domain: "old.com", logo: Self.png(64), dark: nil), to: stored.id)
+        let replacement = FormLogo.Found(domain: "new.com", logo: Self.png(96), dark: nil)
+        let saved = try await model.save(edit, replacing: stored, logo: hasReplacement ? replacement : nil)
+        let filename = PhoneLogoFiles.filename(for: stored.id)
+        #expect(saved.icon == (hasReplacement ? .image(filename) : .initial))
+        #expect(files.has(filename) == hasReplacement)
+        if hasReplacement {
+            #expect(try LogoStore(directory: files.directory).containsArrivedImage(replacement.logo, for: stored.id))
+        }
+    }
+
+    @Test("Turning logo fetching back on starts a new pass while the old lookup drains")
+    func restart() async throws {
+        let fetcher = SuspendedLookup()
+        let (model, files, folder) = try await library(fetcher: fetcher)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stored = try await model.save(draft("example.com"))
+        let first = try #require(model.setFetchLogos(true))
+        var started = fetcher.started.stream.makeAsyncIterator()
+        _ = await started.next()
+        model.setFetchLogos(false)
+        #expect(model.logoFetchProgress == nil)
+        await model.setFetchLogos(true)?.value
+        #expect(files.has(PhoneLogoFiles.filename(for: stored.id)))
+        await fetcher.release()
+        await first.value
+        #expect(model.logoFetchResult == "Fetched 1 logo." && model.logoFetchProgress == nil)
+    }
+
+    private actor SuspendedLookup: LogoFetching {
+        let started = AsyncStream<Void>.makeStream()
+        private var calls = 0
+        private var wait: CheckedContinuation<Data?, Never>?
+
+        func fetchWithDarkVariant(domain: String, allowGoogleFallback: Bool) async -> (logo: Data?, dark: Data?) {
+            calls += 1
+            if calls == 1 {
+                let logo = await withCheckedContinuation {
+                    wait = $0
+                    started.continuation.yield(())
+                }
+                return (logo, nil)
+            }
+            return (PhoneLogoTests.png(64), nil)
+        }
+
+        func release(logo: Data? = nil) { wait?.resume(returning: logo) }
+        func fetchDarkVersion(domain: String) async -> Data? { nil }
+    }
+
+    private func library(fetcher: any LogoFetching = StubFetcher(logo: nil)) async throws -> (PhoneLibrary, PhoneLogoFiles, URL) {
         let folder = temporaryDirectory()
         let files = PhoneLogoFiles(directory: folder.appending(path: "Icons", directoryHint: .isDirectory))
         let model = PhoneLibrary(
-            store: DocumentStore(url: folder.appending(path: DocumentStore.fileName)), logos: files, logoFetcher: StubFetcher(logo: nil),
+            store: DocumentStore(url: folder.appending(path: DocumentStore.fileName)), logos: files, logoFetcher: fetcher,
             rateService: RatesOffline(), defaults: UserDefaults(suiteName: UUID().uuidString)!
         )
         await model.load()
@@ -246,13 +359,17 @@ struct PhoneLogoTests {
 /// Answers with what it was given, and notes what it was asked.
 private final class StubFetcher: LogoFetching {
     private let logo: Data?
+    private let dark: Data?
+    private let darkLog = OSAllocatedUnfairLock(initialState: [String]())
+    var darkRequests: [String] { darkLog.withLock { $0 } }
     private let later: Data?
     private let isSlow: Bool
     private let log = OSAllocatedUnfairLock(initialState: [(String, Bool)]())
 
     /// `later` answers every lookup after the first.
-    init(logo: Data?, later: Data? = nil, isSlow: Bool = false) {
+    init(logo: Data?, later: Data? = nil, isSlow: Bool = false, dark: Data? = nil) {
         self.logo = logo
+        self.dark = dark
         self.later = later
         self.isSlow = isSlow
     }
@@ -269,7 +386,10 @@ private final class StubFetcher: LogoFetching {
         return (isFirst ? logo : later ?? logo, nil)
     }
 
-    func fetchDarkVersion(domain: String) async -> Data? { nil }
+    func fetchDarkVersion(domain: String) async -> Data? {
+        darkLog.withLock { $0.append(domain) }
+        return dark
+    }
 }
 
 /// A site that opens no connection.

@@ -70,7 +70,10 @@ struct SubscriptionFormSheet: View {
         self.onSaved = onSaved
         initialDraft = draft
         initialCycle = FormCycle(draft.cycle)
-        let formLogo = FormLogo(fetcher: model.logoFetcher, original: original ?? copying, prefill: prefill)
+        let formLogo = FormLogo(
+            fetcher: model.logoFetcher, original: original ?? copying, prefill: prefill,
+            syncedVersion: original.flatMap { model.syncedLogoVersion(for: $0.id) }
+        )
         initialLogo = formLogo.logo(for: draft)
         _draft = State(initialValue: draft)
         _logo = State(initialValue: formLogo)
@@ -257,7 +260,7 @@ struct SubscriptionFormSheet: View {
         Task {
             defer { isSaving = false }
             do {
-                logo.websiteSettled(prepared)
+                if model.canFetchLogos { logo.websiteSettled(prepared) }
                 let base = model.document.rates.base
                 let typedRate = asksRate ? rate.value(currency, base: base).map { (currency: currency, base: base, value: $0) } : nil
                 let autoRate = asksRate && typedRate == nil
@@ -274,9 +277,11 @@ struct SubscriptionFormSheet: View {
                 onSaved?(saved)
                 // One still being looked up arrives after the form has closed.
                 if let pending {
-                    Task { [logo, model] in
+                    Task { [logo, model, original] in
                         await pending.value
-                        if let found = logo.foundLater(for: prepared, saved: withSave) { await model.applyLogo(found, to: saved.id) }
+                        if let found = logo.foundLater(for: prepared, saved: withSave) {
+                            await model.applyFormLogo(found, to: saved, from: prepared, replacing: original)
+                        }
                     }
                 }
                 dismiss()
@@ -295,7 +300,7 @@ struct SubscriptionFormSheet: View {
             draft.tidyPrice(at: target)
             typedTarget = nil
         case .price(let target): draft.tidyPrice(at: target)
-        case .website: logo.websiteSettled(draft)
+        case .website: if model.canFetchLogos { logo.websiteSettled(draft) }
         default: break
         }
         if now != nil { fold() }
@@ -456,7 +461,7 @@ struct SubscriptionFormSheet: View {
         if let domain = Subscription.normalizedDomain(draft.websiteText) {
             if let cached = model.mailImport.serviceLogos.logo(for: domain) {
                 logo.seed(cached.data.logo, dark: cached.data.dark, for: domain, draft: draft)
-            } else {
+            } else if model.canFetchLogos {
                 logo.websiteSettled(draft)
             }
         }

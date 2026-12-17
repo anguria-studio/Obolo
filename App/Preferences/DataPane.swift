@@ -4,6 +4,17 @@ import UniformTypeIdentifiers
 import OboloCore
 import OboloImport
 
+extension View {
+    func confirmCloudSync(isPresented: Binding<Bool>, start: @escaping () -> Void) -> some View {
+        confirmationDialog("Start iCloud sync?", isPresented: isPresented, titleVisibility: .visible) {
+            Button("Start Sync", action: start)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Obolo makes a local backup and checks iCloud. If both libraries have subscriptions, you can review the changes before syncing.")
+        }
+    }
+}
+
 /// Preferences → Data: getting the list in, getting it out, and where it lives.
 ///
 /// The distinction the pane has to make clear is between a **CSV**, which is the list of
@@ -39,16 +50,7 @@ struct DataPane: View {
             backup
             store
         }
-        .confirmationDialog(
-            "Start iCloud sync?",
-            isPresented: $showCloudSyncConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Start Sync") { enableCloudSync() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Obolo makes a local backup and checks iCloud. If both libraries have subscriptions, you can review the changes before syncing.")
-        }
+        .confirmCloudSync(isPresented: $showCloudSyncConfirmation, start: enableCloudSync)
         .confirmationDialog(
             "Continue with this iCloud account?",
             isPresented: $showCloudAccountConfirmation,
@@ -306,7 +308,7 @@ struct DataPane: View {
                     }
                 ))
                 .prefSwitch()
-                .disabled(cloudSyncActionInProgress || model.storeRecovery != nil)
+                .disabled(cloudSyncActionInProgress || model.isStartingCloudSync || model.storeRecovery != nil)
                 .accessibilityIdentifier("data.cloudSyncToggle")
             }
 

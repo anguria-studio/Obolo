@@ -6,5 +6,4 @@ What to test in this build:
 • Import from email (Apple Intelligence iPhones), bank CSV statements, PDFs, App Store screenshots, or Photos
 • Background scanning with Lock Screen & Dynamic Island Live Activity (start a multi-file/screenshot or email scan and switch to the Home Screen)
 • Payment reminders and CSV / JSON backup & restore
-
-Note: This first beta is local-only on iPhone (iCloud sync with Obolo for Mac will follow in a later beta).
+• Optional iCloud sync with Obolo for Mac. Use the same Apple Account on both devices. Turn on sync from the empty Home screen or Settings. Review any proposed merge before continuing.

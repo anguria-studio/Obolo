@@ -265,15 +265,20 @@ struct PhoneRootView: View {
         let isOn: Bool
         let status: CloudSyncSnapshot
         let hasReview: Bool
+        let remoteError: String?
     }
 
     private var lookInput: LookInput? {
-        model.sync.map { LookInput(isOn: $0.isOn, status: $0.status, hasReview: $0.review != nil) }
+        model.sync.map { LookInput(isOn: $0.isOn, status: $0.status, hasReview: $0.review != nil, remoteError: $0.remoteError) }
     }
 
     /// Turn on, once asked, or Retry, which doesn't ask.
     private func lookInCloud() {
-        guard let sync = model.sync, cloudLook.phase != .looking else { return }
+        guard let sync = model.sync, !sync.isActing, cloudLook.phase != .looking else { return }
+        if sync.setupStep == .review {
+            show(.settings([.cloud]))
+            return
+        }
         cloudLook.start(at: .now)
         Task {
             if sync.isOn { await sync.retry() } else { await sync.turnOn() }
@@ -285,7 +290,9 @@ struct PhoneRootView: View {
     private func updateLook() {
         guard let input = lookInput else { return }
         let wasLooking = cloudLook.phase == .looking
-        if let left = cloudLook.update(isOn: input.isOn, status: input.status, hasReview: input.hasReview, now: .now) {
+        if let left = cloudLook.update(
+            isOn: input.isOn, status: input.status, hasReview: input.hasReview, remoteError: input.remoteError, now: .now
+        ) {
             Task {
                 try? await Task.sleep(for: .seconds(left))
                 updateLook()

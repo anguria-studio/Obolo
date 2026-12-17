@@ -225,6 +225,48 @@ struct AppModelTests {
         #expect(try await fixture.store.load() == fixture.document)
     }
 
+    @Test("Empty Home backs up once and leaves onboarding when the first iCloud subscription arrives")
+    func emptyHomeSync() async throws {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        let cloud = FakeCloudSyncService(startStatus: CloudSyncSnapshot(phase: .syncing))
+        let model = fixture.makeModel(cloudSyncService: cloud)
+        var registrations = 0
+        model.onCloudSyncStart = { registrations += 1 }
+        #expect(model.hasNoSubscriptions)
+        async let home: Void = model.enableCloudSync()
+        async let settings: Void = model.enableCloudSync()
+        _ = try await (home, settings)
+        #expect(registrations == 1)
+        #expect(await cloud.eventCount == 1)
+        let backup = try #require(model.cloudSyncBackupURL)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: backup.deletingLastPathComponent().path).count == 1)
+        #expect(try DocumentStore.decode(Data(contentsOf: backup)).subscriptions.isEmpty)
+        let base = SyncedDocument(document: fixture.document)
+        var remote = base
+        let plan = fixture.subscription(name: "From iPhone")
+        remote.subscriptions = [SyncedSubscription(plan)]
+        let batch = FirstSyncBatch(id: UUID(), logoIDs: [], approvedReviewID: nil)
+        _ = await cloud.sendRemoteChanges(base: base, remote: remote, firstSync: batch)
+        #expect(model.firstSyncReview == nil)
+        #expect(!model.hasNoSubscriptions)
+        #expect(try await fixture.store.load().subscriptions.map(\.id) == [plan.id])
+    }
+
+    @Test("A blocked backup folder leaves Turn on available without contacting iCloud")
+    func blockedCloudBackup() async throws {
+        let fixture = TestFixture()
+        defer { fixture.remove() }
+        try await fixture.store.save(fixture.document)
+        let cloud = FakeCloudSyncService()
+        let model = fixture.makeModel(cloudSyncService: cloud)
+        try Data().write(to: fixture.directory.appending(path: AppPaths.cloudSyncBackupsDirectoryName))
+        await #expect(throws: (any Error).self) { try await model.enableCloudSync() }
+        #expect(!model.isCloudSyncEnabled && !model.isStartingCloudSync)
+        #expect(model.cloudSyncStatus.phase == .failed)
+        #expect(await cloud.eventCount == 0)
+    }
+
     @Test("Turning off cloud sync stops work and keeps local data")
     func disablingCloudSyncStopsWork() async throws {
         let fixture = TestFixture()

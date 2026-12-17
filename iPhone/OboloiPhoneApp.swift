@@ -1,3 +1,4 @@
+import CloudKit
 import OboloCore
 import OboloImport
 import SwiftUI
@@ -6,18 +7,21 @@ import UserNotifications
 @main
 struct OboloiPhoneApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    #if OBOLO_PHONE_DEV
-    @UIApplicationDelegateAdaptor(TracedPushes.self) private var pushes
-    #endif
-    @State private var library = PhoneLibrary(
+    @UIApplicationDelegateAdaptor(CloudPushes.self) private var pushes
+
+    // Both entry points use the same library, even when iOS wakes us before the first scene.
+    private var library: PhoneLibrary { Self.sharedLibrary }
+    private var reminders: PhoneReminders { Self.sharedReminders }
+    fileprivate static let sharedLibrary = PhoneLibrary(
         store: Self.store,
         logoFetcher: Self.logoFetcher,
         rateService: Self.rateService,
+        defaults: Self.libraryDefaults,
         sync: Self.sync,
         now: PhoneClock.now
     )
 
-    @State private var reminders = PhoneReminders(center: Self.reminderCenter) { date in
+    fileprivate static let sharedReminders = PhoneReminders(center: Self.reminderCenter) { date in
         guard await Self.usesReminderCenter else { return }
         await ReminderBackgroundRefresh.update(earliest: date)
     }
@@ -38,25 +42,37 @@ struct OboloiPhoneApp: App {
         )
     }()
 
-    private static var logoFetcher: any LogoFetching {
+    private static var libraryDefaults: UserDefaults {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "fixture") != nil, let defaults = UserDefaults(suiteName: "OboloFixtures") {
+            defaults.removePersistentDomain(forName: "OboloFixtures")
+            return defaults
+        }
+        #endif
+        return .standard
+    }
+
+    private static var logoFetcher: (any LogoFetching)? {
         #if DEBUG
         if UserDefaults.standard.string(forKey: "fixture") != nil { return PhoneFixture.LogoStub() }
         #endif
-        return LogoFetcher()
+        return nil
     }
 
-    /// None in a fixture, or under a held clock: iCloud is not asked for a test.
+    /// Fixtures never contact an iCloud account.
     private static var sync: PhoneSync? {
-        #if OBOLO_PHONE_DEV
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "fixture") == "empty", UserDefaults.standard.bool(forKey: "offlineCloud") {
+            return PhoneFixture.offlineSync(store: store)
+        }
         if UserDefaults.standard.string(forKey: "fixture") != nil || UserDefaults.standard.string(forKey: "today") != nil { return nil }
+        #endif
         let folder = URL.applicationSupportDirectory.appending(path: DocumentStore.directoryName, directoryHint: .isDirectory)
-        let environment = CloudEnvironment.current
+        guard let environment = CloudEnvironment.current else { return nil }
         return PhoneSync(
             environment: environment,
-            deviceStore: DeviceStateStore(url: folder.appending(path: DeviceStateStore.fileName, directoryHint: .notDirectory)),
+            deviceStore: DeviceStateStore(url: folder.appending(path: environment.deviceFileName, directoryHint: .notDirectory)),
             makeService: {
-                // Without an environment to sync in, `PhoneSync` never gets here.
-                guard let environment else { return DisabledCloudSyncService() }
                 return CloudKitSyncService(
                     stateStore: CloudSyncStateStore(url: folder.appending(path: environment.stateFileName, directoryHint: .notDirectory)),
                     libraryStore: store,
@@ -66,9 +82,6 @@ struct OboloiPhoneApp: App {
             },
             onStart: { UIApplication.shared.registerForRemoteNotifications() }
         )
-        #else
-        return nil
-        #endif
     }
 
     private static var usesReminderCenter: Bool {
@@ -86,6 +99,9 @@ struct OboloiPhoneApp: App {
 
     init() {
         UNUserNotificationCenter.current().delegate = ReminderTaps.shared
+        library.didApply = { [library, reminders] in
+            reminders.reschedule { library.isLoaded && library.loadError == nil ? library.ledger : nil }
+        }
     }
 
     private static var rateService: any RateFetching {
@@ -103,13 +119,9 @@ struct OboloiPhoneApp: App {
             PhoneRootView(model: library, reminders: reminders)
                 .environment(\.homeBuildLog, buildLog)
                 .task(id: scenePhase) {
-                    // A reminder refresh can launch the app without presenting a window.
-                    // Load the interactive library and its services only in the foreground.
-                    guard scenePhase == .active, !library.isLoaded else { return }
-                    library.didApply = { [library, reminders] in
-                        reminders.reschedule { library.isLoaded && library.loadError == nil ? library.ledger : nil }
-                    }
-                    await library.load()
+                    guard scenePhase == .active else { return }
+                    if !library.isLoaded { await library.load() }
+                    if library.loadError == nil { library.readLogoPreference() }
                     startMailImportIfNeeded()
                 }
                 .onOpenURL { url in
@@ -187,14 +199,19 @@ struct OboloiPhoneApp: App {
     }
 }
 
-#if OBOLO_PHONE_DEV
-/// Only notes that a push came: the sync engine listens for its own. The wait gives its fetch
-/// the time the system allows a push that wakes the app.
-final class TracedPushes: NSObject, UIApplicationDelegate {
+final class CloudPushes: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKDatabaseNotification,
+              notification.containerIdentifier == CloudKitSyncService.containerIdentifier,
+              notification.databaseScope == .private,
+              let sync = OboloiPhoneApp.sharedLibrary.sync else { return .noData }
+        #if OBOLO_PHONE_DEV
         CloudSyncTrace.shared.log("push received: \(application.applicationState == .active ? "active" : "not active")")
-        try? await Task.sleep(for: .seconds(15))
-        return .newData
+        #endif
+        switch await sync.receivePush(reminders: OboloiPhoneApp.sharedReminders) {
+        case .newData: return .newData
+        case .noData: return .noData
+        case .failed: return .failed
+        }
     }
 }
-#endif

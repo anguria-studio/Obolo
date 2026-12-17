@@ -318,7 +318,11 @@ extension PhoneLibrary: MailImportHost {
         return true
     }
 
+    var allowsCatalogPrefetch: Bool { canFetchLogos }
+    var allowsImportLogoRequests: Bool { canFetchLogos }
+
     func fetchImportLogo(for domain: String) async -> MailFinderLogoData? {
+        guard canFetchLogos else { return nil }
         // Privacy invariant on iPhone: never query Google favicon fallback.
         let answer = await logoFetcher.fetchWithDarkVariant(domain: domain, allowGoogleFallback: false)
         guard let logo = answer.logo, PhoneLogoPixels.png(logo) != nil else { return nil }

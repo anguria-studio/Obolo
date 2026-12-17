@@ -241,6 +241,82 @@ struct DataTests {
         func fetchDarkVersion(domain: String) async -> Data? { nil }
     }
 
+    @Test("Recovery respects a saved logo choice and sets the default only when absent", arguments: [true, false, nil] as [Bool?])
+    func logoRecovery(choice: Bool?) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        if let choice { defaults.set(choice, forKey: "fetchLogos") }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: store.url)
+        let library = PhoneLibrary(store: store, logoFetcher: NoLogos(), rateService: RatesOffline(), defaults: defaults)
+        await library.load()
+        #expect(library.loadError != nil && library.canFetchLogos == (choice ?? false))
+        var backup = StoreDocument.initial()
+        backup.subscriptions = [Subscription(name: "Restored", categoryID: Category.fallbackID, price: 1, currency: "EUR", cycle: .monthly)]
+        try await library.restore(DocumentStore.encode(backup))
+        #expect(library.canFetchLogos == (choice ?? true))
+        #expect(defaults.bool(forKey: "fetchLogos") == library.canFetchLogos)
+    }
+
+    @Test("A preference that becomes readable after init wins over the first-run default", arguments: [true, false])
+    func delayedLogoPreference(enabled: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        if !enabled { defaults.set(true, forKey: "fetchLogos") }
+        let library = PhoneLibrary(store: store, logoFetcher: NoLogos(), rateService: RatesOffline(), defaults: defaults)
+        #expect(library.canFetchLogos != enabled)
+        defaults.set(enabled, forKey: "fetchLogos")
+        await library.load()
+        #expect(library.canFetchLogos == enabled)
+        #expect(defaults.bool(forKey: "fetchLogos") == enabled)
+    }
+
+    @Test("A background load defers writing a logo default until the saved choice is readable")
+    func backgroundLogoPreference() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let library = PhoneLibrary(store: store, logoFetcher: NoLogos(), rateService: RatesOffline(), defaults: defaults)
+        await library.load(inBackground: true)
+        #expect(defaults.object(forKey: "fetchLogos") == nil && !library.canFetchLogos)
+        defaults.set(true, forKey: "fetchLogos")
+        library.readLogoPreference()
+        #expect(library.canFetchLogos)
+    }
+
+    @Test("Logo consent stays on this iPhone and gates import and website requests")
+    func logoOptIn() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let fetcher = NoLogos()
+        func launch() async -> PhoneLibrary {
+            let library = PhoneLibrary(store: store, logoFetcher: fetcher, rateService: RatesOffline(), defaults: defaults)
+            await library.load()
+            return library
+        }
+        let empty = await launch()
+        #expect(!empty.canFetchLogos && !empty.allowsImportLogoRequests && !empty.allowsCatalogPrefetch)
+        _ = await empty.fetchImportLogo(for: "example.com")
+        #expect(await fetcher.asked.isEmpty)
+        let before = SyncedDocument(document: empty.document)
+        empty.setFetchLogos(true)
+        #expect(SyncedDocument(document: empty.document) == before)
+        let reopened = await launch()
+        #expect(reopened.canFetchLogos && reopened.allowsImportLogoRequests && reopened.allowsCatalogPrefetch)
+        _ = await reopened.fetchImportLogo(for: "example.com")
+        reopened.setFetchLogos(false)
+        _ = await reopened.fetchImportLogo(for: "blocked.com")
+        #expect(await fetcher.asked == ["example.com"])
+        #expect(await !launch().canFetchLogos)
+    }
+
     @Test("Only a website without a logo is asked, and never an icon chosen by hand")
     func missingLogos() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

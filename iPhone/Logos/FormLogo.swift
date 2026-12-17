@@ -11,6 +11,7 @@ final class FormLogo {
         let domain: String
         let logo: Data
         let dark: Data?
+        var syncedVersion: UUID? = nil
     }
 
     enum State: Equatable {
@@ -25,10 +26,12 @@ final class FormLogo {
     /// one is not asked again by itself.
     @ObservationIgnored private var asked: String?
     @ObservationIgnored private let fetcher: any LogoFetching
+    private let syncedVersion: UUID?
     @ObservationIgnored private(set) var lookup: Task<Void, Never>?
 
-    init(fetcher: any LogoFetching, original: Subscription?, prefill: SubscriptionFormPrefill? = nil) {
+    init(fetcher: any LogoFetching, original: Subscription?, prefill: SubscriptionFormPrefill? = nil, syncedVersion: UUID? = nil) {
         self.fetcher = fetcher
+        self.syncedVersion = syncedVersion
         if original == nil || original?.icon == .initial,
            let data = prefill?.logoData,
            let domain = Subscription.normalizedDomain(prefill?.website ?? original?.website),
@@ -84,7 +87,8 @@ final class FormLogo {
     /// What to save with `draft`: a logo for the website it still names, unless it has an
     /// icon chosen by hand.
     func logo(for draft: SubscriptionDraft) -> Found? {
-        guard let found, Self.takesLogo(draft.icon), found.domain == Self.domain(draft) else { return nil }
+        guard var found, Self.takesLogo(draft.icon), found.domain == Self.domain(draft) else { return nil }
+        found.syncedVersion = syncedVersion
         return found
     }
 
