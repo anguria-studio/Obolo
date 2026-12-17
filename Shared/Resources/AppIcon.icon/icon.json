@@ -1,47 +1,5 @@
 {
-  "fill-specializations": [
-    {
-      "value": {
-        "linear-gradient": [
-          "extended-srgb:0.92157,0.91765,0.89804,1.00000",
-          "extended-srgb:0.87451,0.87451,0.85490,1.00000"
-        ],
-        "orientation": {
-          "start": {
-            "x": 0.14,
-            "y": 0.14
-          },
-          "stop": {
-            "x": 0.86,
-            "y": 0.86
-          }
-        }
-      }
-    },
-    {
-      "appearance": "dark",
-      "value": {
-        "linear-gradient": [
-          "extended-srgb:0.25098,0.25490,0.26667,1.00000",
-          "extended-srgb:0.11765,0.11765,0.12549,1.00000"
-        ],
-        "orientation": {
-          "start": {
-            "x": 0.14,
-            "y": 0.14
-          },
-          "stop": {
-            "x": 0.86,
-            "y": 0.86
-          }
-        }
-      }
-    },
-    {
-      "appearance": "tinted",
-      "value": "automatic"
-    }
-  ],
+  "fill": "automatic",
   "groups": [
     {
       "name": "Quarter dial",
