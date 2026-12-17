@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Docs/images/obolo-icon.png" width="96" height="96" alt="">
+  <img src="docs/images/obolo-icon.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">Obolo</h1>
@@ -23,8 +23,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Docs/images/home-dark.png">
-    <img src="Docs/images/home-light.png" width="560" alt="Obolo’s Home screen with sample subscriptions. Monthly spending totals €129.41, with €23.40 in payments still due in August.">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
+    <img src="docs/images/home-light.png" width="560" alt="Obolo’s Home screen with sample subscriptions. Monthly spending totals €129.41, with €23.40 in payments still due in August.">
   </picture>
 </p>
 
@@ -72,7 +72,7 @@ Obolo saves your library on your Mac. It requires no Obolo account and collects 
 | [Packages/Core](Packages/Core) | Billing, renewal schedules, storage and subscription editing rules. |
 | [Packages/Import](Packages/Import) | Import engine for mail, receipts and statements. Both packages have their own Swift tests. |
 | [Shared](Shared) | Services, sync, drawing code, fonts and app icon used by both apps. |
-| [Tools](Tools) | [SyncValidation](Tools/SyncValidation) is a separate iPhone app for [two-device sync checks](Docs/iphone-sync-validation.md). [CompareBackups](Tools/CompareBackups) compares exported libraries. |
+| [Tools](Tools) | [SyncValidation](Tools/SyncValidation) is a separate iPhone app for [two-device sync checks](docs/iphone-sync-validation.md). [CompareBackups](Tools/CompareBackups) compares exported libraries. |
 | [Scripts](Scripts) | Build, test and distribution scripts. The Python test verifies signed Mac updates using disposable files. |
 
 Each app keeps its Swift files in **Sources** and platform-specific assets in **Resources**. For example, the iPhone subscription form has [rules](Apps/iPhone/Sources/Form/FormRules.swift), [unit tests](Apps/iPhone/Tests/FormRulesTests.swift) and [UI tests](Apps/iPhone/UITests/FormUITests.swift).
@@ -143,7 +143,7 @@ If you change the CSV export format, regenerate the sample and review its diff.
 (cd Packages/Core && OBOLO_REGENERATE_FIXTURES=1 swift test --filter sampleFixtureIsCurrent)
 ```
 
-To package a signed development build, run these scripts in order. See the [distribution guide](Docs/distribution.md) for Developer ID and Mac App Store archives.
+To package a signed development build, run these scripts in order. See the [distribution guide](docs/distribution.md) for Developer ID and Mac App Store archives.
 
 ```sh
 Scripts/build-release.sh
