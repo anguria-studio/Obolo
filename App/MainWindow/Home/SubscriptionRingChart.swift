@@ -4,26 +4,25 @@ import OboloCore
 /// Subscriptions view: the ring beside the subscription legend.
 ///
 /// The outer ring is every counted subscription by its monthly cost, grouped by
-/// category; the thin inner ring is those categories. Hovering a segment or a row previews
-/// the subscription in the centre and highlights its segment. Clicking a segment toggles
-/// its pin. Activating a legend row opens that subscription's detail.
+/// category; the thin inner ring is those categories. Hovering either ring or a row previews
+/// the subscription or category in the centre. Clicking either ring toggles its pin.
+/// Activating a legend row opens that subscription's detail.
 ///
-/// Both rings sweep in clockwise from twelve o'clock each time the view appears.
+/// Both rings sweep in clockwise from twelve o'clock once per window.
 struct SubscriptionRingChart: View {
     let model: AppModel
     let ledger: Ledger
 
-    /// The subscription a click pinned.
-    @State private var pinned: Subscription.ID?
-    /// The subscription under the pointer, previewed over the pinned one.
-    @State private var hovered: Subscription.ID?
+    @State private var pinned: SubscriptionRing.Pick?
+    @State private var hovered: SubscriptionRing.Pick?
     /// Set when the pointer is on a ring segment, so the list can bring that row into view
     /// (and does not scroll under a pointer that is on the list itself).
     @State private var ringHovered: Subscription.ID?
 
     /// What the ring, the centre and the list show.
-    private var picked: Subscription.ID? { hovered ?? pinned }
+    private var picked: SubscriptionRing.Pick? { hovered ?? pinned }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     private var currency: String { model.document.settings.baseCurrency }
 
@@ -36,23 +35,12 @@ struct SubscriptionRingChart: View {
         let share: Double
     }
 
-    /// Subscriptions in ring order: categories biggest first, each category's
-    /// subscriptions biggest first (`Ledger.homeBreakdown`).
-    private var items: [Item] {
-        ledger.homeBreakdown.items.map {
-            Item(
-                id: $0.id,
-                name: $0.name,
-                categoryID: $0.category.id,
-                color: DS.category($0.category.tint),
-                monthly: $0.monthly,
-                share: $0.share
-            )
-        }
-    }
-
     var body: some View {
-        let items = items
+        let breakdown = ledger.homeBreakdown
+        let items = breakdown.railItems.map {
+            Item(id: $0.id, name: $0.name, categoryID: $0.category.id, color: DS.category($0.category.tint),
+                 monthly: $0.monthly, share: $0.share)
+        }
         if items.isEmpty {
             HomeEmptyState(text: "Add a subscription to see what each one costs.")
         } else {
@@ -61,20 +49,17 @@ struct SubscriptionRingChart: View {
                     SubscriptionRing(
                         items: items,
                         picked: picked,
-                        onHover: { id in
-                            // A trackpad tick when the pointer reaches another
-                            // subscription, from a segment or a row alike: a segment
-                            // and its own row tick once between them.
-                            if id != hovered { Haptics.tick() }
-                            hovered = id
-                            ringHovered = id
+                        onHover: { pick in
+                            if pick != hovered { Haptics.tick() }
+                            hovered = pick
+                            ringHovered = pick.subscriptionID
                         },
-                        onPick: toggle
+                        onPick: { pinned = pinned == $0 ? nil : $0 }
                     )
-                    centre(items)
+                    centre(breakdown)
                         .allowsHitTesting(false)
                 }
-                .frame(width: 216, height: 216)
+                .frame(width: SubscriptionRing.size, height: SubscriptionRing.size)
 
                 list(items)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -102,43 +87,52 @@ struct SubscriptionRingChart: View {
     static let wholeUnitsFrom: Decimal = 10_000
 
     @ViewBuilder
-    private func centre(_ items: [Item]) -> some View {
-        if let item = items.first(where: { $0.id == picked }) {
-            VStack(spacing: 2) {
-                Text(item.name)
-                    .dsStyle(.bodySmall)
-                    .foregroundStyle(DS.Palette.inkMuted)
-                    .lineLimit(1)
-                    .frame(maxWidth: 112)
-                // From 10.000 up, whole units ("23.457 €"); and never wider than the
-                // inner ring: it steps down from 22pt to 15pt before it would overflow.
-                Text(MoneyFormatting.amount(
-                    item.monthly, currency: currency, wholeUnits: item.monthly >= Self.wholeUnitsFrom
-                ))
-                    .font(DSFonts.font(DSFonts.monoRegular, size: 22))
-                    .foregroundStyle(DS.Palette.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(15.0 / 22.0)
-                    .frame(maxWidth: 112)
-                Text("\(SharePercent.text(item.share)) of total")
+    private func centre(_ breakdown: HomeBreakdown) -> some View {
+        if case .category(let id) = picked, let slice = breakdown.slices.first(where: { $0.id == id }) {
+            let count = slice.items.count
+            readout(slice.category.name, monthly: slice.monthly, share: slice.share,
+                    count: count, tint: DS.category(slice.category.tint))
+        } else if let id = picked?.subscriptionID, let item = breakdown.items.first(where: { $0.id == id }) {
+            readout(item.name, monthly: item.monthly, share: item.share)
+        } else {
+            VStack(spacing: 1) {
+                Text("Active")
                     .dsStyle(.labelSmall)
                     .foregroundStyle(DS.Palette.inkMuted)
-                    .accessibilityLabel("\(SharePercent.text(item.share, spoken: true)) of total")
-            }
-        } else {
-            VStack(spacing: 0) {
-                Text("Active")
-                    .dsStyle(.bodySmall)
-                    .foregroundStyle(DS.Palette.inkMuted)
                 Text("\(ledger.activeCount)")
-                    .font(DSFonts.font(DSFonts.sansRegular, size: 34))
+                    .font(DSFonts.font(DSFonts.sansRegular, size: 32))
                     .tracking(-0.68)
+                    .monospacedDigit()
                     .foregroundStyle(DS.Palette.ink)
                 Text("Subscriptions")
                     .dsStyle(.labelSmall)
                     .foregroundStyle(DS.Palette.inkMuted)
             }
         }
+    }
+
+    private func readout(_ name: String, monthly: Decimal, share: Double, count: Int? = nil, tint: Color? = nil) -> some View {
+        let note = count.map { " · \($0) \($0 == 1 ? "sub" : "subs")" } ?? " of total"
+        let spoken = count.map { ", \($0) \($0 == 1 ? "subscription" : "subscriptions")" } ?? ""
+        return VStack(spacing: 2) {
+            Text(name)
+                .dsStyle(.bodySmall)
+                .foregroundStyle(tint.map { scheme == .dark ? $0 : DS.Palette.ink } ?? DS.Palette.inkMuted)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: 94)
+            Text(MoneyFormatting.amount(monthly, currency: currency, wholeUnits: monthly >= Self.wholeUnitsFrom))
+                .font(DSFonts.font(DSFonts.monoRegular, size: 22))
+                .foregroundStyle(DS.Palette.ink)
+                .minimumScaleFactor(15.0 / 22.0)
+            Text("\(SharePercent.text(share))\(note)")
+                .dsStyle(.labelSmall)
+                .foregroundStyle(DS.Palette.inkMuted)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: 94)
+                .accessibilityLabel("\(SharePercent.text(share, spoken: true)) of total\(spoken)")
+        }
+        .lineLimit(1)
+        .frame(maxWidth: 106)
     }
 
     /// Every counted subscription, biggest first. The heading stays put and the rows
@@ -165,19 +159,19 @@ struct SubscriptionRingChart: View {
                 }
                 .scrollIndicators(.automatic)
                 .dsScrollFade()
-                .onChange(of: ringHovered ?? pinned) { _, id in
+                .onChange(of: ringHovered ?? pinned?.subscriptionID) { _, id in
                     guard !model.isShowingSubscriptionDetail, let id else { return }
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
                         proxy.scrollTo(id)
                     }
                 }
             }
-            .frame(maxHeight: 216 - 22)
+            .frame(maxHeight: SubscriptionRing.size - 22)
         }
     }
 
     private func row(_ item: Item) -> some View {
-        let isOn = item.id == picked
+        let isOn = picked == .item(item.id) || picked == .category(item.categoryID)
         return Button { model.openHomeSubscriptionDetail(item.id) } label: {
             HStack(spacing: 10) {
                 CategoryMarker(color: item.color)
@@ -207,180 +201,155 @@ struct SubscriptionRingChart: View {
         .onHover { inside in
             if inside {
                 // A tick for a row too, as Category's rows do, only on a change.
-                if item.id != hovered { Haptics.tick() }
-                hovered = item.id
+                if hovered != .item(item.id) { Haptics.tick() }
+                hovered = .item(item.id)
                 ringHovered = nil
             }
         }
-        .accessibilityAddTraits(item.id == pinned ? .isSelected : [])
-    }
-
-    private func toggle(_ id: Subscription.ID) {
-        pinned = pinned == id ? nil : id
+        .accessibilityAddTraits(pinned == .item(item.id) ? .isSelected : [])
     }
 }
 
 // MARK: - Ring
 
-/// Outer ring 76–102, inner category ring 66–71, in a 216 frame.
 struct SubscriptionRing: View {
-    let items: [SubscriptionRingChart.Item]
-    let picked: Subscription.ID?
-    let onHover: (Subscription.ID) -> Void
-    let onPick: (Subscription.ID) -> Void
+    enum Pick: Equatable {
+        case item(Subscription.ID)
+        case category(OboloCore.Category.ID)
 
-    private static let outer: (inner: CGFloat, outer: CGFloat) = (76, 102)
-    private static let inner: (inner: CGFloat, outer: CGFloat) = (66, 71)
-    /// The gap between segments, in degrees.
-    private static let gap: Double = 0.9
-    /// The previewed segment's outer edge: it grows outward in place rather than sliding
-    /// along its middle, so even an 88% arc stays centred. The 216pt frame has a radius
-    /// of 108pt and the sweep extends to 120pt.
-    private static let pickedOuter: CGFloat = 108
+        var subscriptionID: Subscription.ID? {
+            if case .item(let id) = self { return id }
+            return nil
+        }
+    }
 
-    /// False until the rings have swept in.
+    typealias Item = SubscriptionRingChart.Item
+    let items: [Item]
+    let picked: Pick?
+    let onHover: (Pick) -> Void
+    let onPick: (Pick) -> Void
+
+    /// Fit the phone's perimeter to the existing Mac panel. Leave space for the origin tick.
+    nonisolated static let size: CGFloat = 216
+    nonisolated private static let scale = size / (2 * RingGeometry.pickedOuter)
     @State private var swept = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.homeBuildLog) private var buildLog
+    @Environment(\.colorScheme) private var scheme
 
-    /// Swept already if this window has shown the ring before.
     private var isSwept: Bool { swept || buildLog.hasPlayed(.subscriptions) }
 
-    private var pickedCategory: OboloCore.Category.ID? {
-        items.first { $0.id == picked }?.categoryID
+    /// Drawing and pointer events use the same angles, including the minimum arc for tiny amounts.
+    struct Layout {
+        struct Segment: Identifiable {
+            let item: Item
+            let run: RingGeometry.Run
+            var id: Subscription.ID { item.id }
+        }
+
+        let segments: [Segment]
+        let categories: [Segment]
+
+        init(_ items: [Item]) {
+            // Identify a contiguous group by its first item's index.
+            var first = 0
+            let indices = items.indices.map { index in
+                if items[first].categoryID != items[index].categoryID { first = index }
+                return first
+            }
+            let runs = RingGeometry.layout(amounts: items.map { NSDecimalNumber(decimal: $0.monthly).doubleValue },
+                                           categories: indices)
+            segments = zip(items, runs.items).map { Segment(item: $0, run: $1) }
+            categories = runs.arcs.map { Segment(item: items[$0.category], run: $0) }
+        }
+
+        func hit(_ point: CGPoint) -> Pick? {
+            let dx = point.x - size / 2, dy = point.y - size / 2
+            let radius = hypot(dx, dy) / scale
+            var degrees = atan2(dx, -dy) * 180 / .pi
+            if degrees < 0 { degrees += 360 }
+            func contains(_ segment: Segment) -> Bool {
+                segment.run.start <= degrees && degrees <= segment.run.end
+            }
+            if (RingGeometry.inner...RingGeometry.pickedOuter).contains(radius) {
+                return segments.first(where: contains).map { .item($0.id) }
+            }
+            // Widen the thin band slightly for the pointer, keeping a gap to the outer ring.
+            if ((RingGeometry.categoryInner - 4)...(RingGeometry.categoryOuter + 4)).contains(radius) {
+                return categories.first(where: contains).map { .category($0.item.categoryID) }
+            }
+            return nil
+        }
     }
 
     var body: some View {
-        let total = items.reduce(0) { $0 + $1.share }
+        let layout = Layout(items)
+        let paint = RingBlueprint(isLight: scheme == .light)
+        let category = items.first { picked == .item($0.id) || picked == .category($0.categoryID) }?.categoryID
         ZStack {
-            ForEach(Array(segments(total: total).enumerated()), id: \.element.item.id) { _, segment in
-                let isPicked = segment.item.id == picked
-                let shape = AnnularSector(start: segment.start, end: segment.end,
-                                          innerRadius: Self.outer.inner,
-                                          outerRadius: isPicked ? Self.pickedOuter : Self.outer.outer)
-                shape
-                    .fill(segment.item.color)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
-                        $0.opacity(opacity(for: segment.item))
-                    }
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.3, extraBounce: 0), value: isPicked)
-                    // Hover and clicks go through the ring's hit test below: each segment
-                    // is a full-frame layer, and the top one would take every event.
-                    .allowsHitTesting(false)
+            guides(paint)
+            ZStack {
+                ForEach(layout.categories, id: \.item.categoryID) { arc in
+                    let active = picked == .category(arc.item.categoryID)
+                    let swell = active ? RingGeometry.arcSwell : 0
+                    sector(arc, inner: RingGeometry.categoryInner - swell, outer: RingGeometry.categoryOuter + swell,
+                           ink: paint.category(lit: category == nil || category == arc.item.categoryID))
+                }
+                ForEach(layout.segments) { segment in
+                    let selected = picked == .item(segment.id)
+                    let lit = selected || picked == .category(segment.item.categoryID)
+                    sector(segment, inner: RingGeometry.inner, outer: selected ? RingGeometry.pickedOuter : RingGeometry.outer,
+                           ink: paint.segment(lit: lit, dimming: category != nil))
+                }
             }
-
-            ForEach(categorySegments(total: total), id: \.id) { segment in
-                AnnularSector(start: segment.start, end: segment.end,
-                              innerRadius: Self.inner.inner, outerRadius: Self.inner.outer)
-                    .fill(segment.color)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
-                        $0.opacity(pickedCategory == nil ? 0.85 : pickedCategory == segment.id ? 0.9 : 0.18)
-                    }
-                    .allowsHitTesting(false)
+            .mask {
+                Circle()
+                    .trim(from: 0, to: isSwept ? 1 : 0)
+                    .stroke(Color.black, lineWidth: 124)
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 116, height: 116)
+                    .animation(reduceMotion ? nil : DSMotion.easeOutCubic(1.2), value: isSwept)
             }
         }
-        .frame(width: 216, height: 216)
+        .frame(width: Self.size, height: Self.size)
         .contentShape(Rectangle())
-        // One hover and one click for the ring, by the pointer's angle and distance from
-        // the centre. Gaps and the hole keep the last segment; leaving the ring and the
-        // list together clears it (outside).
         .onContinuousHover { phase in
-            guard case .active(let location) = phase,
-                  let id = Self.segmentID(at: location, in: CGSize(width: 216, height: 216), segments: segments(total: total))
-            else { return }
-            onHover(id)
+            if case .active(let point) = phase, let pick = layout.hit(point) { onHover(pick) }
         }
         .gesture(SpatialTapGesture().onEnded { value in
-            if let id = Self.segmentID(at: value.location, in: CGSize(width: 216, height: 216), segments: segments(total: total)) {
-                onPick(id)
-            }
+            if let pick = layout.hit(value.location) { onPick(pick) }
         })
-        // Sweep: a thick circle traced clockwise from twelve o'clock reveals both rings.
-        // Its band (radius 58 ± 62) covers the outer ring and a grown segment.
-        .mask {
-            Circle()
-                .trim(from: 0, to: isSwept ? 1 : 0)
-                .stroke(Color.black, lineWidth: 124)
-                .rotationEffect(.degrees(-90))
-                .frame(width: 116, height: 116)
-                .animation(reduceMotion ? nil : DSMotion.easeOutCubic(1.2), value: isSwept)
-        }
-        // Sweeps the first time this window shows the ring (see `HomeBuildLog`).
         .onAppear { if buildLog.claim(.subscriptions) { swept = true } }
-        // Data changes: segments resize in place.
         .animation(reduceMotion ? nil : DSMotion.easeOutCubic(0.6), value: items.map(\.share))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Average monthly spend by subscription, grouped by category")
     }
 
-    private func opacity(for item: SubscriptionRingChart.Item) -> Double {
-        guard let picked else { return 0.5 }
-        return item.id == picked ? 1 : 0.18
-    }
-
-    /// The segment under `point` in a frame of `size`: its angle clockwise from twelve
-    /// o'clock picks the segment, and its distance from the centre must fall on the
-    /// outer ring (out to a grown segment's edge). `nil` in the hole, outside, or in a
-    /// gap between segments.
-    static func segmentID(
-        at point: CGPoint,
-        in size: CGSize,
-        segments: [(item: SubscriptionRingChart.Item, start: Angle, end: Angle)]
-    ) -> Subscription.ID? {
-        let dx = point.x - size.width / 2, dy = point.y - size.height / 2
-        let radius = (dx * dx + dy * dy).squareRoot()
-        guard radius >= outer.inner, radius <= pickedOuter else { return nil }
-        var degrees = atan2(Double(dx), Double(-dy)) * 180 / .pi
-        if degrees < 0 { degrees += 360 }
-        return segments.first { $0.start.degrees <= degrees && degrees <= $0.end.degrees }?.item.id
-    }
-
-    private func segments(total: Double) -> [(item: SubscriptionRingChart.Item, start: Angle, end: Angle)] {
-        Self.segments(items, total: total)
-    }
-
-    /// Each subscription's arc, clockwise from twelve o'clock, with a gap between them.
-    static func segments(
-        _ items: [SubscriptionRingChart.Item],
-        total: Double
-    ) -> [(item: SubscriptionRingChart.Item, start: Angle, end: Angle)] {
-        var cursor = 0.0
-        return items.map { item in
-            let sweep = total > 0 ? item.share / total * 360 : 0
-            defer { cursor += sweep }
-            let gap = min(Self.gap, sweep / 3)
-            return (item, .degrees(cursor + gap / 2), .degrees(cursor + sweep - gap / 2))
-        }
-    }
-
-    private struct CategorySegment {
-        let id: OboloCore.Category.ID
-        let color: Color
-        let start: Angle
-        let end: Angle
-    }
-
-    private func categorySegments(total: Double) -> [CategorySegment] {
-        var result: [CategorySegment] = []
-        var cursor = 0.0
-        var index = 0
-        while index < items.count {
-            let category = items[index].categoryID
-            var sweep = 0.0
-            while index < items.count, items[index].categoryID == category {
-                sweep += total > 0 ? items[index].share / total * 360 : 0
-                index += 1
+    private func guides(_ paint: RingBlueprint) -> some View {
+        Canvas { context, size in
+            context.translateBy(x: size.width / 2, y: size.height / 2)
+            context.scaleBy(x: Self.scale, y: Self.scale)
+            func project(_ radius: CGFloat, _ degrees: Double) -> CGPoint {
+                let angle = degrees * .pi / 180
+                return CGPoint(x: radius * sin(angle), y: -radius * cos(angle))
             }
-            let gap = min(Self.gap * 2, sweep / 3)
-            result.append(CategorySegment(
-                id: category,
-                color: items[index - 1].color,
-                start: .degrees(cursor + gap / 2),
-                end: .degrees(cursor + sweep - gap / 2)
-            ))
-            cursor += sweep
+            paint.grid(in: &context, floor: Color(dark: 0x303033, light: 0xD5D5DB),
+                       edge: DS.Palette.lineStrong, project: project)
+            RingBlueprint.origin(in: &context, accent: DS.Palette.accent, project: project)
         }
-        return result
+        .frame(width: Self.size + 10, height: Self.size + 10)
+        .allowsHitTesting(false)
+    }
+
+    private func sector(_ segment: Layout.Segment, inner: CGFloat, outer: CGFloat, ink: RingBlueprint.Ink) -> some View {
+        let color = segment.item.color
+        let shape = AnnularSector(start: .degrees(segment.run.start), end: .degrees(segment.run.end),
+                                  innerRadius: inner * Self.scale, outerRadius: outer * Self.scale)
+        return shape
+            .fill(color.opacity(ink.fill))
+            .stroke(color.opacity(ink.edge), style: StrokeStyle(lineWidth: ink.width * Self.scale, lineJoin: .round))
+            .background(shape.fill(DS.Palette.bg200.opacity(ink.backing)))
+            .allowsHitTesting(false)
     }
 }
 
@@ -391,14 +360,14 @@ struct AnnularSector: Shape {
     var innerRadius: CGFloat
     var outerRadius: CGFloat
 
-    /// The angles and the outer edge animate, so a segment resizes, and grows when
-    /// previewed, rather than jumps.
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, CGFloat> {
-        get { AnimatablePair(AnimatablePair(start.degrees, end.degrees), outerRadius) }
+    /// Both radii animate so the inner band can expand in both directions.
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(AnimatablePair(start.degrees, end.degrees), AnimatablePair(innerRadius, outerRadius)) }
         set {
             start = .degrees(newValue.first.first)
             end = .degrees(newValue.first.second)
-            outerRadius = newValue.second
+            innerRadius = newValue.second.first
+            outerRadius = newValue.second.second
         }
     }
 

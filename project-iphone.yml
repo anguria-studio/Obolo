@@ -41,10 +41,12 @@ targets:
     platform: iOS
     sources:
       - path: iPhone
+      - path: Shared/HomeBuild.swift
       - path: Shared/HomeBuildLog.swift
       - path: Shared/EmptySlabDrawing.swift
       - path: Shared/MonthSlide.swift
       - path: Shared/IsoScene.swift
+      - path: Shared/RingBlueprint.swift
       - path: Shared/SubscriptionReminderSwitch.swift
       - path: Shared/LogoFetcher.swift
       - path: Shared/LogoRaster.swift
@@ -100,7 +102,6 @@ targets:
       - path: iPhone/Home/RingHit.swift
       - path: iPhone/Home/HomeFigures.swift
       - path: iPhone/Home/HomePick.swift
-      - path: iPhone/Home/HomeBuild.swift
       - path: iPhone/Home/Onboarding.swift
       - path: iPhone/All/AllModel.swift
       - path: iPhone/All/AllHeaderSlide.swift
@@ -113,6 +114,7 @@ targets:
       - path: iPhone/Reminders/ReminderPlan.swift
       - path: iPhone/Reminders/PhoneReminders.swift
       - path: Shared/IsoScene.swift
+      - path: Shared/RingBlueprint.swift
       - path: Shared/LogoFetcher.swift
       - path: Shared/LogoRaster.swift
       - path: Shared/RateService.swift
@@ -134,6 +136,7 @@ targets:
       - path: iPhone/PhoneMoney.swift
       - path: iPhone/PhoneTheme.swift
       - path: iPhone/PhoneTextScale.swift
+      - path: Shared/HomeBuild.swift
       - path: Shared/HomeBuildLog.swift
       - path: iPhoneTests
       - path: iPhone

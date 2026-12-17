@@ -65,13 +65,6 @@ struct HomeView: View {
     private var currency: String { model.document.settings.baseCurrency }
 }
 
-// MARK: - Build log (`Shared/HomeBuildLog.swift`)
-
-extension EnvironmentValues {
-    /// A fresh log by default, so previews always build.
-    @Entry var homeBuildLog = HomeBuildLog()
-}
-
 // MARK: - Spend panel
 
 private struct SpendPanel: View {

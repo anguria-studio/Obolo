@@ -675,8 +675,6 @@ enum DSMotion {
         .timingCurve(0.22, 0.61, 0.36, 1, duration: duration)
     }
 
-    /// A slab settling into the stack.
-    static let settle = easeOutCubic(1.0)
     /// A month bar growing from the baseline.
     static let grow = easeOutCubic(0.7)
     /// Hover movement (a lifted slab, the call-out). Critically damped, so it eases out

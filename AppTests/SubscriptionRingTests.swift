@@ -3,45 +3,64 @@ import OboloCore
 import SwiftUI
 import Testing
 
-/// Home › Subscriptions' ring: the segment under the pointer, by angle and distance.
-/// Every segment took hover over the whole frame, so the top one won every time.
 @MainActor
 @Suite("Subscriptions ring hit test")
 struct SubscriptionRingTests {
     private let big = UUID(), mid = UUID(), small = UUID()
-    private let size = CGSize(width: 216, height: 216)
+    private let first = UUID(), second = UUID()
 
-    /// 50% from twelve to six, 30% to about ten past seven, 20% back to twelve.
-    private var segments: [(item: SubscriptionRingChart.Item, start: Angle, end: Angle)] {
-        let category = UUID()
-        let items = [
-            SubscriptionRingChart.Item(id: big, name: "Big", categoryID: category, color: .red, monthly: 50, share: 0.5),
-            SubscriptionRingChart.Item(id: mid, name: "Mid", categoryID: category, color: .blue, monthly: 30, share: 0.3),
-            SubscriptionRingChart.Item(id: small, name: "Small", categoryID: category, color: .green, monthly: 20, share: 0.2),
+    /// 50% from twelve to six, then 30% and 20%. The last two share a category.
+    private var items: [SubscriptionRingChart.Item] {
+        [
+            .init(id: big, name: "Big", categoryID: first, color: .red, monthly: 50, share: 0.5),
+            .init(id: mid, name: "Mid", categoryID: second, color: .blue, monthly: 30, share: 0.3),
+            .init(id: small, name: "Small", categoryID: second, color: .blue, monthly: 20, share: 0.2),
         ]
-        return SubscriptionRing.segments(items, total: 1)
     }
 
-    /// A point `radius` from the centre at `degrees` clockwise from twelve o'clock.
     private func point(_ degrees: Double, radius: CGFloat = 90) -> CGPoint {
         let radians = degrees * .pi / 180
-        return CGPoint(x: 108 + radius * CGFloat(sin(radians)), y: 108 - radius * CGFloat(cos(radians)))
+        return CGPoint(x: 108 + radius * sin(radians), y: 108 - radius * cos(radians))
     }
 
-    @Test("Each segment answers for its own angle, not only the last one drawn")
+    @Test("Each segment answers for its own angle, including the expanded edge")
     func eachSegmentIsReachable() {
-        #expect(SubscriptionRing.segmentID(at: point(90), in: size, segments: segments) == big)
-        #expect(SubscriptionRing.segmentID(at: point(230), in: size, segments: segments) == mid)
-        #expect(SubscriptionRing.segmentID(at: point(330), in: size, segments: segments) == small)
+        let layout = SubscriptionRing.Layout(items)
+        #expect(layout.hit(point(90)) == .item(big))
+        #expect(layout.hit(point(230)) == .item(mid))
+        #expect(layout.hit(point(330)) == .item(small))
+        #expect(layout.hit(point(90, radius: 106)) == .item(big))
     }
 
-    @Test("The hole, the outside and the gaps answer nothing")
+    @Test("The hole, outside, space between rings and angular gaps answer nothing")
     func holeOutsideAndGaps() {
-        #expect(SubscriptionRing.segmentID(at: point(90, radius: 40), in: size, segments: segments) == nil)
-        #expect(SubscriptionRing.segmentID(at: point(90, radius: 115), in: size, segments: segments) == nil)
-        // Exactly at six o'clock sits the gap between Big and Mid.
-        #expect(SubscriptionRing.segmentID(at: point(180), in: size, segments: segments) == nil)
-        // A grown segment's edge, at 106, still counts.
-        #expect(SubscriptionRing.segmentID(at: point(90, radius: 106), in: size, segments: segments) == big)
+        let layout = SubscriptionRing.Layout(items)
+        for radius: CGFloat in [40, 74, 115] {
+            #expect(layout.hit(point(90, radius: radius)) == nil)
+        }
+        #expect(layout.hit(point(180)) == nil)
+        #expect(layout.hit(point(180, radius: 68)) == nil)
+        #expect(layout.hit(point(0)) == nil)
+    }
+
+    @Test("The thin inner ring groups adjacent subscriptions, spanning their gap")
+    func categoryArcs() {
+        let layout = SubscriptionRing.Layout(items)
+        #expect(layout.categories.count == 2)
+        #expect(layout.hit(point(90, radius: 68)) == .category(first))
+        #expect(layout.hit(point(288)) == nil)
+        #expect(layout.hit(point(288, radius: 68)) == .category(second))
+    }
+
+    @Test("A tiny subscription is visible and hittable without changing its actual share")
+    func tinyItem() {
+        let tiny = SubscriptionRingChart.Item(id: small, name: "Small", categoryID: second,
+                                              color: .blue, monthly: 0.01, share: 0.0002)
+        let layout = SubscriptionRing.Layout([items[0], tiny])
+        #expect(layout.segments[1].run.sweep > 3)
+        #expect(layout.hit(point(358.5)) == .item(small))
+        #expect(layout.hit(point(358.5, radius: 68)) == .category(second))
+        #expect(layout.segments[1].item.share == tiny.share)
+        #expect(abs(layout.categories.reduce(0.0) { $0 + $1.run.sweep } - 360) < 0.0001)
     }
 }
