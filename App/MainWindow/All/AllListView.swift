@@ -9,7 +9,7 @@ import OboloCore
 /// equivalent. Alerts are single yellow marks with a tooltip: "~" before an estimated
 /// price, "–" for a missing date or exchange rate. The category is the row's tooltip. Clicking a
 /// row opens the subscription; double-clicking edits it; right-clicking gives its
-/// actions. Name, Next, Amount and / month sort, with a second click reversing.
+/// actions. Name, Next and Amount sort, with a second click reversing.
 ///
 /// Keyboard: Tab or the arrow keys move between rows, Return opens one, Delete asks to
 /// delete it.
@@ -136,8 +136,12 @@ struct AllListView: View {
                 .frame(width: Self.nextWidth, alignment: .leading)
             sortButton("Amount", .amount)
                 .frame(width: Self.amountWidth, alignment: .trailing)
-            sortButton("/ month", .monthly)
+            Text("/ month")
+                .dsStyle(.column)
+                .foregroundStyle(DS.Palette.inkMuted)
                 .frame(width: Self.monthlyWidth, alignment: .trailing)
+                .accessibilityLabel("Monthly equivalent")
+                .help("Monthly equivalent in \(model.document.settings.baseCurrency)")
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
@@ -301,9 +305,8 @@ extension AllListView {
 
 // MARK: - Category dropdown
 
-/// The category filter at the right end of the pills: "CATEGORY ⌄" at rest; the picked
-/// category's square and name, in `ink` on `bg300`, once one is picked. Its list drops
-/// below, right-aligned, and closes on a pick, a click outside or Esc.
+/// The filter shows “All categories” until a category is picked, then its square and name.
+/// The list closes on a pick, a click outside or Esc.
 private struct CategoryDropdown: View {
     let model: AppModel
     @Binding var selection: OboloCore.Category.ID?
@@ -323,9 +326,9 @@ private struct CategoryDropdown: View {
         }
         .buttonStyle(.plain)
         .dsFocusRing(Capsule())
-        .help("Show one category")
-        .accessibilityLabel(picked.map { "Category: \($0.name)" } ?? "Category")
-        .accessibilityHint("Shows the list of categories")
+        .help("Filter by category")
+        .accessibilityLabel(picked.map { "Category: \($0.name)" } ?? "All categories")
+        .accessibilityHint("Filters subscriptions by category")
         .overlay(alignment: .topTrailing) {
             if isOpen {
                 list
@@ -347,7 +350,7 @@ private struct CategoryDropdown: View {
                 CategoryMarker(picked.tint, size: 8)
                 Text(picked.name)
             } else {
-                Text("Category")
+                Text("All categories")
             }
             Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .semibold))

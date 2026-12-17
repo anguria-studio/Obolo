@@ -461,9 +461,11 @@ final class AppModel {
     //
     // Store the sort order in the document so it travels with the library.
 
+    /// Older libraries may still request monthly sorting. Show Amount in the saved
+    /// direction on Mac without rewriting the shared settings on load.
     var sortOrder: OboloCore.SortOrder {
-        get { document.settings.sortOrder }
-        set { document.settings.sortOrder = newValue; documentDidChange(recomputeLedger: false, notifyServices: false) }
+        let saved = document.settings.sortOrder
+        return saved == .monthly ? .amount : saved
     }
 
     /// Which way the sort order runs, or `nil` for its own natural direction. Persisted
@@ -483,7 +485,7 @@ final class AppModel {
     /// One write rather than two, so the list re-sorts and the document is saved once
     /// for a click that changes both.
     func applySort(_ order: OboloCore.SortOrder, ascending: Bool) {
-        guard order != sortOrder || ascending != (sortAscending ?? sortOrder.naturalAscending) else { return }
+        guard order != .monthly, order != sortOrder || ascending != isSortAscending else { return }
         document.settings.sortOrder = order
         document.settings.sortAscending = ascending
         documentDidChange(recomputeLedger: false, notifyServices: false)
