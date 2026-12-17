@@ -155,6 +155,9 @@ struct AllListView: View {
         } label: {
             Text(isActive ? "\(title) \(model.isSortAscending ? "↑" : "↓")" : title)
                 .dsStyle(.column)
+                // Let the active title use a few points of the column gap for its arrow.
+                // Keep the row widths and the header baseline fixed when sorting changes.
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(isActive ? DS.Palette.ink : DS.Palette.inkMuted)
                 .contentShape(Rectangle())
         }
