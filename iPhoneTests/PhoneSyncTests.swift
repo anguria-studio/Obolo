@@ -392,6 +392,86 @@ struct PhoneSyncTests {
         #expect(last.document == SyncedDocument(document: document) || last.remoteRevision == 0)
     }
 
+    @Test("A website edit keeps a newer Mac icon, even when the new site returns a logo",
+          arguments: [Icon.letter(.rose), .emoji("🌙"), .symbol("star"), .initial], [false, true])
+    func concurrentIcon(icon: Icon, found: Bool) async throws {
+        var original = Self.one("Plan")
+        original.website = "old.com"
+        if icon == .initial { original.icon = .letter(.blue) }
+        let setup = try await setUp([original], isOn: true)
+        let library = try #require(setup.library)
+        var edit = library.editDraft(original)
+        edit.websiteText = "new.com"
+        let base = SyncedDocument(document: library.document)
+        var remote = base
+        remote.subscriptions[0].icon = icon
+        let receive = try #require(await setup.service.receive)
+        _ = await receive(base, remote, nil, nil)
+        #expect(library.subscription(original.id)?.icon == icon)
+
+        let logo = FormLogo.Found(domain: "new.com", logo: PhoneLogoTests.png(64), dark: nil)
+        let saved = try await library.save(edit, replacing: original, logo: found ? logo : nil)
+        #expect(await !library.applyLogo(logo, to: original.id, expectedIcon: edit.icon))
+        #expect(saved.icon == icon && saved.website == "new.com")
+        #expect(!library.logos.has(PhoneLogoFiles.filename(for: original.id)))
+        #expect(try await setup.store.load().subscription(id: original.id)?.icon == icon)
+        await setup.sync.settle()
+        #expect(await setup.service.saved.last?.document.subscriptions.first?.icon == icon)
+    }
+
+    @Test("An explicit iPhone icon change still wins when the Mac changes the icon too")
+    func editedIcon() async throws {
+        let original = Self.one("Plan")
+        let setup = try await setUp([original], isOn: true)
+        let library = try #require(setup.library)
+        var edit = library.editDraft(original)
+        edit.icon = .letter(.blue)
+        edit.websiteText = "new.com"
+        let base = SyncedDocument(document: library.document)
+        var remote = base
+        remote.subscriptions[0].icon = .letter(.rose)
+        let receive = try #require(await setup.service.receive)
+        _ = await receive(base, remote, nil, nil)
+        #expect(library.subscription(original.id)?.icon == .letter(.rose))
+        let saved = try await library.save(edit, replacing: original)
+        #expect(saved.icon == .letter(.blue))
+    }
+
+    @Test("A website edit preserves a Mac upload, even under the same filename", arguments: [false, true])
+    func concurrentImage(replacingImage: Bool) async throws {
+        var original = Self.one("Plan")
+        original.website = "old.com"
+        let filename = PhoneLogoFiles.filename(for: original.id)
+        if replacingImage { original.icon = .image(filename) }
+        let setup = try await setUp([original], isOn: true)
+        let library = try #require(setup.library)
+        library.setFetchLogos(false)
+        let store = LogoStore(directory: library.logos.directory)
+        if replacingImage { try store.storeArrived(imageData: PhoneLogoTests.png(80), for: original.id) }
+        let version = library.syncedLogoVersion(for: original.id)
+        var edit = library.editDraft(original)
+        edit.websiteText = "new.com"
+        let base = SyncedDocument(document: library.document)
+        var remote = base
+        remote.subscriptions[0].icon = .image(filename)
+        let receive = try #require(await setup.service.receive)
+        _ = await receive(base, remote, nil, nil)
+        let uploaded = PhoneLogoTests.png(96)
+        try store.storeArrived(imageData: uploaded, for: original.id)
+        let logo = FormLogo.Found(domain: "new.com", logo: PhoneLogoTests.png(64), dark: nil, syncedVersion: version)
+        let saved = try await library.save(edit, replacing: original, logo: logo)
+        #expect(await !library.applyLogo(logo, to: original.id, expectedIcon: edit.icon))
+        #expect(saved.icon == .image(filename) && saved.website == "new.com")
+        #expect(try store.containsArrivedImage(uploaded, for: original.id))
+
+        // A fresh editor can still replace the image.
+        let form = FormLogo(fetcher: library.logoFetcher, original: saved, syncedVersion: library.syncedLogoVersion(for: saved.id))
+        let reopened = library.editDraft(saved)
+        form.seed(logo.logo, dark: nil, for: logo.domain, draft: reopened)
+        try await library.save(reopened, replacing: saved, logo: form.logo(for: reopened))
+        #expect(try store.containsArrivedImage(logo.logo, for: original.id))
+    }
+
     @Test("An open form keeps its draft, and saves over the newest library by its own rules")
     func openForm() async throws {
         let setup = try await setUp()
@@ -658,6 +738,8 @@ struct PhoneSyncTests {
         await setup.service.stage(base: base, remote: remote)
         #expect(await setup.sync.receivePush(reminders: reminders) == .newData)
         #expect(try await setup.store.load().subscriptions.map(\.id) == [fromMac.id])
+        library.readLogoPreference()
+        #expect(!library.canFetchLogos)
         #expect(scheduled == [fromMac.id])
         #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
         #expect(await setup.service.pushFetches == 2)

@@ -260,6 +260,35 @@ struct DataTests {
         #expect(defaults.bool(forKey: "fetchLogos") == library.canFetchLogos)
     }
 
+    @Test("A preference that becomes readable after init wins over the first-run default", arguments: [true, false])
+    func delayedLogoPreference(enabled: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        if !enabled { defaults.set(true, forKey: "fetchLogos") }
+        let library = PhoneLibrary(store: store, logoFetcher: NoLogos(), rateService: RatesOffline(), defaults: defaults)
+        #expect(library.canFetchLogos != enabled)
+        defaults.set(enabled, forKey: "fetchLogos")
+        await library.load()
+        #expect(library.canFetchLogos == enabled)
+        #expect(defaults.bool(forKey: "fetchLogos") == enabled)
+    }
+
+    @Test("A background load defers writing a logo default until the saved choice is readable")
+    func backgroundLogoPreference() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let library = PhoneLibrary(store: store, logoFetcher: NoLogos(), rateService: RatesOffline(), defaults: defaults)
+        await library.load(inBackground: true)
+        #expect(defaults.object(forKey: "fetchLogos") == nil && !library.canFetchLogos)
+        defaults.set(true, forKey: "fetchLogos")
+        library.readLogoPreference()
+        #expect(library.canFetchLogos)
+    }
+
     @Test("Logo consent stays on this iPhone and gates import and website requests")
     func logoOptIn() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

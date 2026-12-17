@@ -121,6 +121,7 @@ struct OboloiPhoneApp: App {
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }
                     if !library.isLoaded { await library.load() }
+                    if library.loadError == nil { library.readLogoPreference() }
                     startMailImportIfNeeded()
                 }
                 .onOpenURL { url in

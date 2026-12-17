@@ -70,7 +70,10 @@ struct SubscriptionFormSheet: View {
         self.onSaved = onSaved
         initialDraft = draft
         initialCycle = FormCycle(draft.cycle)
-        let formLogo = FormLogo(fetcher: model.logoFetcher, original: original ?? copying, prefill: prefill)
+        let formLogo = FormLogo(
+            fetcher: model.logoFetcher, original: original ?? copying, prefill: prefill,
+            syncedVersion: original.flatMap { model.syncedLogoVersion(for: $0.id) }
+        )
         initialLogo = formLogo.logo(for: draft)
         _draft = State(initialValue: draft)
         _logo = State(initialValue: formLogo)
@@ -276,7 +279,9 @@ struct SubscriptionFormSheet: View {
                 if let pending {
                     Task { [logo, model] in
                         await pending.value
-                        if let found = logo.foundLater(for: prepared, saved: withSave) { await model.applyLogo(found, to: saved.id) }
+                        if let found = logo.foundLater(for: prepared, saved: withSave) {
+                            await model.applyLogo(found, to: saved.id, expectedIcon: prepared.icon)
+                        }
                     }
                 }
                 dismiss()

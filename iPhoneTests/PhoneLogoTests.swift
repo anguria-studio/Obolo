@@ -210,16 +210,22 @@ struct PhoneLogoTests {
         #expect(saved.icon == .initial && saved.website == "new.com")
     }
 
-    @Test("A logo that arrives during an edit belongs to the old website")
-    func changedWebsite() async throws {
-        let (model, _, folder) = try await library()
+    @Test("A website edit discards only the old site's download", arguments: [false, true])
+    func changedWebsite(hasReplacement: Bool) async throws {
+        let (model, files, folder) = try await library()
         defer { try? FileManager.default.removeItem(at: folder) }
         let stored = try await model.save(draft("old.com"))
         var edit = model.editDraft(stored)
         edit.websiteText = "new.com"
         await model.applyLogo(.init(domain: "old.com", logo: Self.png(64), dark: nil), to: stored.id)
-        let saved = try await model.save(edit, replacing: stored)
-        #expect(saved.icon == .initial)
+        let replacement = FormLogo.Found(domain: "new.com", logo: Self.png(96), dark: nil)
+        let saved = try await model.save(edit, replacing: stored, logo: hasReplacement ? replacement : nil)
+        let filename = PhoneLogoFiles.filename(for: stored.id)
+        #expect(saved.icon == (hasReplacement ? .image(filename) : .initial))
+        #expect(files.has(filename) == hasReplacement)
+        if hasReplacement {
+            #expect(try LogoStore(directory: files.directory).containsArrivedImage(replacement.logo, for: stored.id))
+        }
     }
 
     @Test("Turning logo fetching back on starts a new pass while the old lookup drains")
