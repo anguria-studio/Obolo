@@ -10,7 +10,25 @@ import plistlib
 import subprocess
 import tempfile
 
-from build_direct_release import generate_release_assets, sparkle_tools, verify_release_assets
+from build_direct_release import (
+    archive_source, generate_release_assets, prepare_archive, require_values,
+    sparkle_tools, verify_release_assets,
+)
+
+
+def check_archive_signing(work, packages):
+    """Use a disposable config and inspect the same Release settings used by the archive."""
+    source = work / 'source'
+    archive_source('HEAD', source)
+    signing = work / 'LocalSigning.xcconfig'
+    example = (source / 'Configuration/LocalSigning.xcconfig.example').read_text()
+    signing.write_text(example.replace('YOUR_TEAM_ID', 'ABCD123456'))
+    _, settings = prepare_archive(source, signing, packages)
+    require_values(settings, {
+        'DEVELOPMENT_TEAM': 'ABCD123456',
+        'CODE_SIGN_IDENTITY': 'Apple Development',
+    }, 'Direct archive signing')
+    print('Verified the team and Apple Development identity in the clean release source.')
 
 
 def fixture_dmg(work, dmg, key):
@@ -73,9 +91,11 @@ def check_tampering(path, altered, verify):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("packages", type=Path, help="resolved Xcode source packages directory")
-    tools = sparkle_tools(parser.parse_args().packages.resolve())
+    packages = parser.parse_args().packages.resolve()
     with tempfile.TemporaryDirectory(prefix="obolo-release-test-") as tmp:
         work = Path(tmp)
+        check_archive_signing(work, packages)
+        tools = sparkle_tools(packages)
         assets = work / "assets"
         assets.mkdir()
         dmg = assets / "Obolo-1.2.3-42.dmg"

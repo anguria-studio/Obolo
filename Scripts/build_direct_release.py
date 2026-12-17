@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -305,20 +306,33 @@ def verify_signing_key(tools, public_key):
         raise ValueError('The Obolo Sparkle key in Keychain differs from SUPublicEDKey')
 
 
+def prepare_archive(source, signing, packages):
+    # git archive omits the local team and certificate settings used by both xcconfigs.
+    shutil.copyfile(signing, source / 'Configuration/LocalSigning.xcconfig')
+    run('xcodegen', 'generate', '--spec', 'project-direct.yml', '--no-env', cwd=source)
+    xcode = ('xcodebuild', '-project', PROJECT, '-scheme', SCHEME,
+             '-clonedSourcePackagesDirPath', packages)
+    run(*xcode, '-resolvePackageDependencies', cwd=source)
+    release = (*xcode, '-configuration', 'Release', '-destination', 'generic/platform=macOS',
+               '-onlyUsePackageVersionsFromResolvedFile')
+    targets = json.loads(run(*release, '-showBuildSettings', '-json', cwd=source, capture=True))
+    settings = next((t['buildSettings'] for t in targets if t['target'] == 'Obolo'), {})
+    team = settings.get('DEVELOPMENT_TEAM', '')
+    if not re.fullmatch(r'[A-Z0-9]{10}', team):
+        raise ValueError(f'Expected an Apple Developer team ID in {signing}')
+    if settings.get('CODE_SIGN_IDENTITY', '') in ('', '-'):
+        raise ValueError(f'Set CODE_SIGN_IDENTITY to Apple Development in {signing}')
+    return release, settings
+
+
 def build_release(output, profile, version, build, minimum_os, public_key, dmg_name, url):
     if git('status', '--porcelain', '--untracked-files=normal'):
         raise ValueError('Commit the release candidate before building distribution assets')
     if output.exists() or output.is_symlink():
         raise ValueError(f'Release output already exists at {output}')
-    # Local signing settings are intentionally absent from the archived commit.
     signing = ROOT / 'Configuration/LocalSigning.xcconfig'
     if not signing.is_file():
         raise ValueError(f'Configure DEVELOPMENT_TEAM in {signing} before signing a release')
-    match = re.search(r'^\s*DEVELOPMENT_TEAM\s*=\s*([A-Z0-9]{10})\b', signing.read_text(), re.MULTILINE)
-    if not match:
-        raise ValueError(f'Expected an Apple Developer team ID in {signing}')
-    team = match.group(1)
-    identity = developer_identity(team)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.candidate-', dir=output.parent) as scratch:
         work = Path(scratch)
@@ -327,19 +341,17 @@ def build_release(output, profile, version, build, minimum_os, public_key, dmg_n
         archive_source(commit, source)
         if check_project(source) != (version, build, minimum_os, public_key):
             raise ValueError('Working-tree release settings differ from the archived commit')
-        run('xcodegen', 'generate', '--spec', 'project-direct.yml', '--no-env', cwd=source)
         packages = work / 'packages'
         archive = work / 'OboloDirect.xcarchive'
         exported = work / 'export'
-        xcode = ('xcodebuild', '-project', PROJECT, '-scheme', SCHEME,
-                 '-clonedSourcePackagesDirPath', packages)
-        run(*xcode, '-resolvePackageDependencies', cwd=source)
+        release, settings = prepare_archive(source, signing, packages)
+        team = settings['DEVELOPMENT_TEAM']
+        identity = developer_identity(team)
         tools = sparkle_tools(packages)
         verify_signing_key(tools, public_key)
         run('xcrun', 'notarytool', 'history', '--keychain-profile', profile, capture=True)
-        run(*xcode, '-configuration', 'Release', '-destination', 'generic/platform=macOS',
-            '-onlyUsePackageVersionsFromResolvedFile', '-derivedDataPath', work / 'DerivedData',
-            '-archivePath', archive, f'DEVELOPMENT_TEAM={team}', 'archive', cwd=source)
+        run(*release, '-derivedDataPath', work / 'DerivedData', '-archivePath', archive,
+            'archive', cwd=source)
         run('xcodebuild', '-exportArchive', '-allowProvisioningUpdates', '-archivePath', archive,
             '-exportPath', exported, '-exportOptionsPlist', 'Configuration/ExportOptionsDirect.plist',
             cwd=source)
