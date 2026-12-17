@@ -1,0 +1,98 @@
+# Generate with xcodegen generate --spec project-sync-validation.yml.
+name: OboloSyncValidation
+
+options:
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Configuration/Signing.xcconfig
+  Release: Configuration/Signing.xcconfig
+
+packages:
+  OboloCore:
+    path: Packages/Core
+
+targetTemplates:
+  Validation:
+    sources:
+      - path: Shared/Sync
+    dependencies:
+      - package: OboloCore
+        product: OboloCore
+      - sdk: CloudKit.framework
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        # The zone: OboloValidation5b. For OboloValidation38, build with OBOLO_VALIDATION_ZONE= (empty).
+        OBOLO_VALIDATION_ZONE: OBOLO_VALIDATION_5B
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OBOLO_SYNC_VALIDATION $(OBOLO_VALIDATION_ZONE)"
+
+targets:
+  OboloSyncValidation:
+    templates:
+      - Validation
+    type: application
+    platform: iOS
+    sources:
+      - path: Tools/SyncValidation/Sources
+    info:
+      path: build/SyncValidationInfo.plist
+      properties:
+        CFBundleDisplayName: Obolo Sync Validation
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIBackgroundModes:
+          - remote-notification
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.syncvalidation
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        CODE_SIGN_ENTITLEMENTS: Configuration/SyncValidation.entitlements
+
+  OboloSyncValidationTests:
+    templates:
+      - Validation
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      # Run model tests on the Mac without launching the app or using CloudKit.
+      - path: Tools/SyncValidation/Sources/SyncModel.swift
+      - path: Tools/SyncValidation/Tests
+      - path: Apps/Mac/Sources/Services/SyncTestGuard.swift
+      - path: Apps/Mac/Sources/Services/LogoStore.swift
+      - path: Apps/Mac/Sources/Services/CalendarLogo.swift
+      - path: Shared/Services/LogoRaster.swift
+      - path: Shared/Services/LogoFetcher.swift
+      - path: Apps/Mac/Sources/Services/LogoJudge.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.anguria.obolo.syncvalidation.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  OboloSyncValidation:
+    build:
+      targets:
+        OboloSyncValidation: all
+    run:
+      config: Debug
+
+  OboloSyncValidationTests:
+    build:
+      targets:
+        OboloSyncValidationTests: [test]
+    test:
+      config: Debug
+      targets:
+        - OboloSyncValidationTests

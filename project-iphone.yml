@@ -12,12 +12,15 @@ configFiles:
 
 packages:
   OboloCore:
-    path: Core
+    path: Packages/Core
   OboloImport:
-    path: Import
+    path: Packages/Import
 
 targetTemplates:
   Phone:
+    sources:
+      - path: Shared/Services
+      - path: Shared/Sync
     dependencies:
       - package: OboloCore
         product: OboloCore
@@ -40,33 +43,14 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: iPhone
-      - path: Shared/HomeBuild.swift
-      - path: Shared/HomeBuildLog.swift
-      - path: Shared/EmptySlabDrawing.swift
-      - path: Shared/MonthSlide.swift
-      - path: Shared/IsoScene.swift
-      - path: Shared/RingBlueprint.swift
-      - path: Shared/SubscriptionReminderSwitch.swift
-      - path: Shared/LogoFetcher.swift
-      - path: Shared/LogoRaster.swift
-      - path: Shared/RateService.swift
-      - path: Shared/AttentionIssue.swift
-      - path: Shared/CategoryRules.swift
-      - path: Shared/ImportSelection.swift
-      - path: Shared/BackupLibrary.swift
-      - path: Shared/ReminderWords.swift
-      - path: Shared/AppPaths.swift
-      - path: Shared/CloudSyncService.swift
-      - path: Shared/CloudKitSyncService.swift
-      - path: Shared/CloudKitRecordCodec.swift
-      - path: Shared/CloudSyncStateStore.swift
-      - path: Shared/CloudSyncTrace.swift
+      - path: Apps/iPhone/Sources
+      - path: Apps/iPhone/Resources
+      - path: Shared/DesignSystem
       - path: licenses/SwiftNIO-IMAP.txt
         buildPhase: resources
-      - path: App/Resources/AppIcon.icon
+      - path: Shared/Resources/AppIcon.icon
         buildPhase: resources
-      - path: App/Resources/Fonts
+      - path: Shared/Resources/Fonts
         buildPhase: resources
     settings:
       base:
@@ -93,54 +77,38 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - path: iPhone/PhoneLibrary.swift
-      - path: iPhone/Import/PhoneImportHost.swift
-      - path: iPhone/WriteTurns.swift
-      - path: iPhone/PanelDismissal.swift
-      - path: iPhone/Logos
-      - path: iPhone/Home/HomeGeometry.swift
-      - path: iPhone/Home/CubeHit.swift
-      - path: iPhone/Home/RingHit.swift
-      - path: iPhone/Home/HomeFigures.swift
-      - path: iPhone/Home/HomePick.swift
-      - path: iPhone/Home/Onboarding.swift
-      - path: iPhone/All/AllModel.swift
-      - path: iPhone/All/AllHeaderSlide.swift
-      - path: iPhone/All/CardSwipe.swift
-      - path: iPhone/Calendar/CalendarModel.swift
-      - path: iPhone/Detail/DetailFigures.swift
-      - path: iPhone/Form/FormRules.swift
-      - path: iPhone/Settings/RatesModel.swift
-      - path: iPhone/Reminders/ReminderRoute.swift
-      - path: iPhone/Reminders/ReminderPlan.swift
-      - path: iPhone/Reminders/PhoneReminders.swift
-      - path: Shared/IsoScene.swift
-      - path: Shared/RingBlueprint.swift
-      - path: Shared/LogoFetcher.swift
-      - path: Shared/LogoRaster.swift
-      - path: Shared/RateService.swift
-      - path: Shared/AttentionIssue.swift
-      - path: Shared/CategoryRules.swift
-      - path: Shared/ImportSelection.swift
-      - path: Shared/BackupLibrary.swift
-      - path: Shared/ReminderWords.swift
-      - path: Shared/AppPaths.swift
-      - path: Shared/CloudSyncService.swift
-      - path: Shared/CloudKitSyncService.swift
-      - path: Shared/CloudKitRecordCodec.swift
-      - path: Shared/CloudSyncStateStore.swift
-      - path: Shared/CloudSyncTrace.swift
-      - path: iPhone/Sync
-      - path: iPhone/Home/MonthPickerModel.swift
-      - path: iPhone/PhoneClock.swift
-      - path: iPhone/PhoneTokens.swift
-      - path: iPhone/PhoneMoney.swift
-      - path: iPhone/PhoneTheme.swift
-      - path: iPhone/PhoneTextScale.swift
-      - path: Shared/HomeBuild.swift
-      - path: Shared/HomeBuildLog.swift
-      - path: iPhoneTests
-      - path: iPhone
+      - path: Apps/iPhone/Sources/Library.swift
+      - path: Apps/iPhone/Sources/Import/ImportHost.swift
+      - path: Apps/iPhone/Sources/WriteTurns.swift
+      - path: Apps/iPhone/Sources/PanelDismissal.swift
+      - path: Apps/iPhone/Sources/Logos
+      - path: Apps/iPhone/Sources/Home/HomeGeometry.swift
+      - path: Apps/iPhone/Sources/Home/CubeHit.swift
+      - path: Apps/iPhone/Sources/Home/RingHit.swift
+      - path: Apps/iPhone/Sources/Home/HomeFigures.swift
+      - path: Apps/iPhone/Sources/Home/HomePick.swift
+      - path: Apps/iPhone/Sources/Home/Onboarding.swift
+      - path: Apps/iPhone/Sources/All/AllModel.swift
+      - path: Apps/iPhone/Sources/All/AllHeaderSlide.swift
+      - path: Apps/iPhone/Sources/All/CardSwipe.swift
+      - path: Apps/iPhone/Sources/Calendar/CalendarModel.swift
+      - path: Apps/iPhone/Sources/Detail/DetailFigures.swift
+      - path: Apps/iPhone/Sources/Form/FormRules.swift
+      - path: Apps/iPhone/Sources/Settings/RatesModel.swift
+      - path: Apps/iPhone/Sources/Reminders/ReminderRoute.swift
+      - path: Apps/iPhone/Sources/Reminders/ReminderPlan.swift
+      - path: Apps/iPhone/Sources/Reminders/Reminders.swift
+      - path: Shared/DesignSystem/IsoScene.swift
+      - path: Shared/DesignSystem/RingBlueprint.swift
+      - path: Apps/iPhone/Sources/Sync
+      - path: Apps/iPhone/Sources/Home/MonthPickerModel.swift
+      - path: Apps/iPhone/Sources/AppClock.swift
+      - path: Apps/iPhone/Sources/DesignSystem/ColorTokens.swift
+      - path: Apps/iPhone/Sources/Money.swift
+      - path: Apps/iPhone/Sources/DesignSystem/Theme.swift
+      - path: Apps/iPhone/Sources/DesignSystem/TextScale.swift
+      - path: Apps/iPhone/Tests
+      - path: Apps/iPhone/Sources
         name: iPhone Sources for Tests
         type: folder
         buildPhase: resources
@@ -155,7 +123,7 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     sources:
-      - path: iPhoneUITests
+      - path: Apps/iPhone/UITests
     dependencies:
       - target: OboloiPhone
     settings:
