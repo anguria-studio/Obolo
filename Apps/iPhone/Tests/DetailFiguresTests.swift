@@ -216,6 +216,38 @@ struct DetailFiguresTests {
         #expect(value(weekly, "Billing") == "Weekly · martedì")
     }
 
+    @Test("Only whole-year cycles repeat in the anchor month")
+    func cardCustomBilling() {
+        let start = Self.day(2026, 2, 12)
+        let alternating = figures(Self.plan(cycle: .custom(months: 18), anchor: start))
+        #expect(alternating.next == "12 ago 2027")
+        #expect(value(alternating, "Billing") == "Every 18 months · day 12")
+        let threeYears = figures(Self.plan(cycle: .custom(months: 36), anchor: start))
+        #expect(value(threeYears, "Billing") == "Every 36 months · 12 feb")
+    }
+
+    @Test("Shared currency symbols use codes consistently across years and Total spent")
+    func cardSharedSymbols() {
+        let start = Self.day(2025, 1, 10)
+        let plan = figures(Self.plan(
+            20, "USD", anchor: start, changes: [(start, 10, "CAD")], since: Self.day(2026, 7, 10)
+        ))
+        #expect(value(plan, "2025") == "120,00 CAD")
+        #expect(value(plan, "2026") == "60,00 CAD + 100,00 USD")
+        #expect(plain(plan.spent) == "180,00 CAD + 100,00 USD")
+    }
+
+    @Test("Earlier keeps each currency separate and retains unambiguous symbols")
+    func cardEarlierCurrencies() {
+        let start = Self.day(2021, 1, 10)
+        let plan = figures(Self.plan(
+            20, "USD", anchor: start,
+            changes: [(start, 10, "CAD"), (Self.day(2022, 1, 10), 15, "EUR")], since: Self.day(2023, 1, 10)
+        ))
+        #expect(value(plan, "Earlier") == "120,00 CAD + 180,00 € + 240,00 USD")
+        #expect(value(plan, "2026") == "220,00 USD")
+    }
+
     @Test("Fill rows in order while there is room; the reminder says Off when none comes")
     func cardFill() {
         let full = figures(Self.plan(9, "USD", anchor: Self.day(2026, 2, 10), reminder: Subscription.noReminder, method: Self.card, notes: "Family plan\nshared"))

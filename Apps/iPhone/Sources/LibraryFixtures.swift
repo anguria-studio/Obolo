@@ -245,6 +245,14 @@ enum LibraryFixture: String, CaseIterable {
                 $0.status = .cancelled; $0.billingStoppedOn = day(-10); $0.endsOn = day(25)
             }),
             one("Long total", "Insurance", "12345.67", "USD", cycle: .everyTwoYears, anchor: day(-2600)),
+            one("Mixed history", "Software", "20.00", "USD", anchor: day(-2700), change: with {
+                $0.priceChanges = [
+                    PriceChange(effectiveFrom: day(-2700), price: 1200, currency: "CAD"),
+                    PriceChange(effectiveFrom: day(-2300), price: 1200, currency: "CHF"),
+                    PriceChange(effectiveFrom: day(-1900), price: 1200, currency: "EUR"),
+                ]
+                $0.currentPriceSince = day(-1500)
+            }),
         ] : []
         return StoreDocument(
             subscriptions: subscriptions + long, categories: OboloCore.Category.seeded,

@@ -11,14 +11,16 @@ enum Money {
 
     /// "14,99 €", "~14,99 €", "−3,20 €", "12,00 CHF", "1.500 ¥".
     static func amount(
-        _ value: Decimal, currency: String, estimate: Bool = false, locale: Locale = .current, wholeUnits: Bool = false
+        _ value: Decimal, currency: String, estimate: Bool = false, locale: Locale = .current, wholeUnits: Bool = false,
+        useCode: Bool = false
     ) -> String {
         // Rounded, grouped and given its digits exactly as the locale's own currency style does.
         let rendered = MoneyFormatting.amount(abs(value), currency: currency, locale: locale, wholeUnits: wholeUnits)
         let parts = parts(of: rendered, currency: currency)
         // The sign of what was rounded: no "−0,00 €".
         let isNegative = value < 0 && parts.number.contains { $0.isNumber && $0 != "0" }
-        let text = (isNegative ? "−" : "") + parts.number + gap + parts.symbol
+        let unit = useCode ? Subscription.normalizedCurrency(currency) : parts.symbol
+        let text = (isNegative ? "−" : "") + parts.number + gap + unit
         return estimate ? MoneyFormatting.estimatePrefix + text : text
     }
 

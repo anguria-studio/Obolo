@@ -25,7 +25,8 @@ struct DetailFigures: Equatable {
     /// "–" when there is nothing to show.
     let otherAmount: String
     let isOtherMissing: Bool
-    let spent: String
+    let spentAmounts: [String]
+    var spent: String { spentAmounts.joined(separator: " + ") }
     let since: String
 
     /// "3 Dec"; `nil` when nothing comes.
@@ -95,9 +96,16 @@ struct DetailFigures: Equatable {
             let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).day().month(.wide)
             return "\(summary.status.isBilling ? "Next payment" : "Access ends"), \($0.formatted(isThisYear ? style : style.year()))"
         }
-        spent = summary.paidSoFar.map { paid in
-            paid.totalsByCurrency.sorted { $0.key < $1.key }.map { money($0.value, $0.key) }.joined(separator: " + ")
-        } ?? "–"
+        // Compare across the full history, even if CAD and USD were paid in different years.
+        let paid = summary.paidSoFar?.totalsByCurrency ?? [:]
+        let bySymbol = Dictionary(grouping: paid.keys) { Money.symbol(of: $0, locale: locale) }
+        let useCodes = Set(bySymbol.values.filter { $0.count > 1 }.joined())
+        func formattedAmounts(_ amounts: [String: Decimal]) -> [String] {
+            amounts.sorted { $0.key < $1.key }.map { code, amount in
+                Money.amount(amount, currency: code, locale: locale, useCode: useCodes.contains(code))
+            }
+        }
+        spentAmounts = paid.isEmpty ? ["–"] : formattedAmounts(paid)
         since = summary.customerSince(today: today, calendar: calendar).map(monthYear) ?? "–"
 
         let payments = ledger.payments(for: summary.id)
@@ -108,7 +116,7 @@ struct DetailFigures: Equatable {
         card = DetailCard.lines(
             summary, history: history, settings: ledger.document.settings, rates: rates,
             today: today, calendar: calendar, locale: locale
-        )
+        ) { formattedAmounts($0).joined(separator: " + ") }
         accountPage = subscription.manageURL
 
         spoken = [
@@ -245,15 +253,12 @@ enum DetailCard {
 
     static func lines(
         _ summary: SubscriptionSummary, history: DetailHistory, settings: OboloCore.Settings, rates: RateTable,
-        today: Date, calendar: Calendar, locale: Locale = .current
+        today: Date, calendar: Calendar, locale: Locale = .current, total: ([String: Decimal]) -> String
     ) -> [Line] {
         let subscription = summary.subscription
         let base = Subscription.normalizedCurrency(settings.baseCurrency)
         func money(_ value: Decimal, _ currency: String) -> String {
             Money.amount(value, currency: currency, locale: locale)
-        }
-        func total(_ totals: [String: Decimal]) -> String {
-            totals.sorted { $0.key < $1.key }.map { money($0.value, $0.key) }.joined(separator: " + ")
         }
 
         var byYear: [Int: Year] = [:]
@@ -339,7 +344,7 @@ enum DetailCard {
         let day: String
         if cycle.months == nil {
             day = DateFormatting.weekday(anchor, calendar: calendar, locale: locale)
-        } else if let months = cycle.months, months >= 12 {
+        } else if let months = cycle.months, months.isMultiple(of: 12) {
             day = DateFormatting.dayAndMonth(anchor, calendar: calendar, locale: locale)
         } else {
             day = "day \(calendar.component(.day, from: anchor))"

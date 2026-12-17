@@ -412,7 +412,7 @@ private struct DetailFacts: View {
     var body: some View {
         layout {
             fact(figures.otherTitle, figures.otherAmount, isMissing: figures.isOtherMissing)
-            fact("Total spent", figures.spent, isSeparated: true)
+            fact("Total spent", figures.spent, lines: figures.spentAmounts, isSeparated: true)
             fact("Since", figures.since, isSeparated: true)
         }
         .padding(.vertical, textSize.isAccessibilitySize ? 0 : 15)
@@ -421,19 +421,21 @@ private struct DetailFacts: View {
         .accessibilityIdentifier("detail-facts")
     }
 
-    private func fact(_ title: String, _ value: String, isMissing: Bool = false, isSeparated: Bool = false) -> some View {
+    private func fact(_ title: String, _ value: String, lines: [String]? = nil, isMissing: Bool = false, isSeparated: Bool = false) -> some View {
         VStack(alignment: textSize.isAccessibilitySize ? .leading : .center, spacing: 4) {
             Text(title)
                 .phoneLabel(size: 10.5)
                 .frame(minHeight: 16)
-            Text(value)
-                .font(DesignSystem.font(.mono, 15))
-                .tracking(0.3)
-                .monospacedDigit()
-                .foregroundStyle(isMissing ? DesignSystem.Palette.warning : DesignSystem.Palette.ink)
-                .phoneLineLimit()
-                .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.6)
-                .frame(minHeight: 20)
+            ForEach(lines ?? [value], id: \.self) { amount in
+                Text(amount)
+                    .font(DesignSystem.font(.mono, 15))
+                    .tracking(0.3)
+                    .monospacedDigit()
+                    .foregroundStyle(isMissing ? DesignSystem.Palette.warning : DesignSystem.Palette.ink)
+                    .phoneLineLimit()
+                    .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.6)
+                    .frame(minHeight: 20)
+            }
         }
         .padding(.horizontal, textSize.isAccessibilitySize ? 16 : 8)
         .padding(.vertical, textSize.isAccessibilitySize ? 12 : 0)
@@ -470,7 +472,7 @@ private struct DetailFacts: View {
     }
 }
 
-/// The card under the chart: the rows `DetailCard.rows` picked, 42 pt each, a line between.
+/// The card under the chart. Each row is at least 42 pt tall.
 private struct DetailCardView: View {
     let lines: [DetailCard.Line]
     @Environment(\.dynamicTypeSize) private var textSize
@@ -486,7 +488,6 @@ private struct DetailCardView: View {
             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                 row(line)
                     .monospacedDigit()
-                    .phoneLineLimit()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .largerTextPadding()
                     .frame(minHeight: 42)
@@ -507,7 +508,7 @@ private struct DetailCardView: View {
     private func row(_ line: DetailCard.Line) -> some View {
         switch line.style {
         case .year(let isCurrent):
-            layout {
+            let heading = layout {
                 HStack(spacing: 10) {
                     Rectangle()
                         .fill(isCurrent ? DesignSystem.Palette.accent : DesignSystem.Palette.lineStrong)
@@ -523,11 +524,25 @@ private struct DetailCardView: View {
                     Text(note)
                         .font(DesignSystem.font(line.id == "earlier" ? .mono : .sans, 14))
                         .foregroundStyle(DesignSystem.Palette.inkMuted)
-                        .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, textSize.isAccessibilitySize ? 0 : 8)
                 }
-                value(line)
+            }
+            // A year or the Earlier range must stay readable alongside every currency.
+            ViewThatFits(in: .horizontal) {
+                if !textSize.isAccessibilitySize {
+                    HStack(spacing: 0) {
+                        heading.fixedSize()
+                        Spacer(minLength: 8)
+                        value(line).fixedSize()
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    heading
+                    value(line)
+                        .frame(maxWidth: .infinity, alignment: textSize.isAccessibilitySize ? .leading : .trailing)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 8)
             }
         case .pair:
             layout {
@@ -539,6 +554,7 @@ private struct DetailCardView: View {
                 value(line)
                     .truncationMode(.tail)
             }
+            .phoneLineLimit()
         }
     }
 

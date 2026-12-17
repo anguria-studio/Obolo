@@ -78,6 +78,15 @@ final class DetailUITests: XCTestCase {
         }
     }
 
+    func testEarlierReflowsMixedCurrenciesAtStandardTextSize() {
+        let app = TestDay.launch(["-tab", "all", "-fixture", "detail", "-detail", "Mixed history"])
+        let earlier = app.descendants(matching: .any)["detail-row-earlier"].firstMatch
+        XCTAssertTrue(earlier.waitForExistence(timeout: 10))
+        XCTAssertTrue(earlier.label.contains("Earlier"), earlier.label)
+        XCTAssertEqual(earlier.label.filter { $0 == "+" }.count, 3, earlier.label)
+        XCTAssertGreaterThan(earlier.frame.height, 42)
+    }
+
     func testAccessibilityTextReflowsFactsAndCard() {
         let app = TestDay.launch([
             "-tab", "all", "-fixture", "calendar", "-detail", "Raised",
