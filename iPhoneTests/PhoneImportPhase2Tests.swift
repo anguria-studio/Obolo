@@ -175,6 +175,112 @@ struct PhoneImportPhase2Tests {
 
         library.handleSharedImportURLs([csvURL])
         #expect(library.importRouter.isPresented)
+        #expect(library.importRouter.csvFile == nil)
+        try await waitForFileRead(library)
+        let finder = library.mailImport.finder
+        #expect(finder.files.first?.outcome == .found)
+        // Older payments can move to the reviewable “Not subscriptions” section over time.
+        #expect(!finder.candidates.isEmpty || !finder.dismissed.isEmpty)
+        library.importResultsViewed()
+        library.importClosed()
+        #expect(library.mailImport.page == .results)
+        #expect(library.importSummaryLine() != nil)
+    }
+
+    @Test("A shared subscription list waits for the library and previews before any write")
+    func subscriptionCSVOnLaunch() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = makeLibrary(store: DocumentStore(url: root.appending(path: DocumentStore.fileName)))
+        library.beginMailImport()
+        let url = root.appending(path: "renamed.csv")
+        let csv = """
+        Name,Category,Price,Currency,Billing cycle,First payment
+        Reading,Books,5,EUR,Monthly,2026-02-01
+        Streaming,Video,42,EUR,Yearly,2026-03-01
+        """
+        try csv.write(to: url, atomically: true, encoding: .utf8)
+        library.handleSharedImportURLs([url])
+        #expect(library.importRouter.csvFile == nil)
+        await library.load()
+        library.drainPendingImportFiles()
+        let file = try #require(library.importRouter.csvFile)
+        let preview = try library.previewImport(file.data, named: file.name)
+        #expect(preview.importableCount == 2)
+        #expect(library.document.subscriptions.isEmpty)
+        #expect(library.mailImport.page == .start)
+        let result = try await library.importCSV(file.data, selected: [2], createMissingCategories: true)
+        #expect(result.inserted == 1)
+        #expect(library.document.subscriptions.map(\.name) == ["Reading"])
+    }
+
+    @Test("An empty scan survives until viewed once, then clears on dismissal and stays cleared")
+    func emptyResultsReset() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = ImportResultsStore(directory: root.appending(path: "Import"))
+        let library = makeLibrary(store: DocumentStore(url: root.appending(path: DocumentStore.fileName)))
+        await library.load()
+        library.beginMailImport(store: store)
+        let url = root.appending(path: "empty.csv")
+        try "Date,Description,Amount,Currency".write(to: url, atomically: true, encoding: .utf8)
+        library.handleSharedImportURLs([url])
+        library.importClosed()
+        try await waitForFileRead(library)
+        #expect(library.mailImport.unseen)
+        #expect(store.load() != nil)
+        let reopened = makeLibrary(store: DocumentStore(url: root.appending(path: DocumentStore.fileName)))
+        reopened.beginMailImport(store: store)
+        #expect(reopened.mailImport.unseen)
+        library.importRouter.presentImport()
+        library.importResultsViewed()
+        #expect(library.mailImport.page == .results)
+        #expect(!library.mailImport.unseen)
+        let seen = try #require(store.load())
+        library.importClosed()
+        #expect(library.mailImport.page == .start)
+        #expect(library.importSummaryLine() == nil)
+        #expect(store.load() == nil)
+
+        // A previous launch may have ended with the empty screen still visible.
+        try store.save(seen)
+        let relaunched = makeLibrary(store: DocumentStore(url: root.appending(path: DocumentStore.fileName)))
+        relaunched.beginMailImport(store: store)
+        #expect(relaunched.mailImport.page == .start)
+        #expect(store.load() == nil)
+    }
+
+    @Test("Mixed selections review exports individually and still scan statements")
+    func mixedFiles() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = makeLibrary(store: DocumentStore(url: root.appending(path: DocumentStore.fileName)))
+        await library.load()
+        library.beginMailImport()
+        let urls = ["first.csv", "bank.csv", "second.CSV"].map { root.appending(path: $0) }
+        for index in [0, 2] {
+            try "Name,Price,Billing cycle\nReading,5,Monthly".write(to: urls[index], atomically: true, encoding: .utf8)
+        }
+        try "Date,Description,Amount,Currency".write(to: urls[1], atomically: true, encoding: .utf8)
+        library.handleSharedImportURLs(urls)
+        for index in [0, 2] {
+            #expect(library.importRouter.csvFile?.name == urls[index].lastPathComponent)
+            library.importRouter.csvFile = nil
+            library.drainPendingImportFiles()
+        }
+        try await waitForFileRead(library)
+        #expect(library.mailImport.finder.files.map(\.name) == ["bank.csv"])
+    }
+
+    private func waitForFileRead(_ library: PhoneLibrary) async throws {
+        for _ in 0..<300 {
+            if !library.mailImport.readsNow { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(!library.mailImport.readsNow)
     }
 
     @Test("Import Override changes a standalone price without starting billing")

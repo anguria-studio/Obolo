@@ -3,6 +3,16 @@ import OboloCore
 import OboloImport
 import Observation
 
+/// A CSV that was picked, read whole: its place in the system's files is let go at once.
+struct ImportFile: Hashable {
+    let id = UUID()
+    let name: String
+    let data: Data
+
+    static func == (lhs: ImportFile, rhs: ImportFile) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
 /// Presentation state for the iPhone Import sheet and any Add/Edit/Detail sheet opened from it.
 /// Kept UIKit-free so `OboloiPhoneTests` can exercise the full `MailImportHost` flow on macOS.
 @MainActor
@@ -27,8 +37,12 @@ final class PhoneImportRouter {
 
     var isPresented = false
     var modal: Modal?
-    /// Files handed to Obolo from the system share sheet / Files / Mail / Safari before or after launch.
+    /// Review subscription lists one at a time before scanning the rest of a mixed selection.
+    var pendingCSVs: [URL] = []
     var pendingSharedURLs: [URL] = []
+    var csvFile: ImportFile?
+    var csvError: String?
+    var viewedEmptyResults = false
     /// Candidate just saved from the nested Add sheet, played once the Add sheet dismisses.
     var pendingAddedCandidateID: String?
     /// Active candidate ID currently playing the Added flash + spring animation on Results/Reading.
@@ -329,6 +343,7 @@ extension PhoneLibrary: MailImportHost {
             logoStore: logoStore,
             serviceLogoDirectory: serviceLogoDirectory
         )
+        if mailImport.storedEnd != nil { resetSeenEmptyResults() }
     }
 
     /// Production configuration for `MailImport`, writing kept results and logo caches to
@@ -369,15 +384,70 @@ extension PhoneLibrary: MailImportHost {
         SubscriptionDraft(subscription, isNew: false, prefill: prefill, calendar: calendar, now: now())
     }
 
-    /// Consumes files opened/shared into Obolo from Files, Mail, or Safari.
+    /// Routes both Files picker selections and files opened directly in Obolo.
     func handleSharedImportURLs(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
-        importRouter.presentImport()
-        if mailImport.canChooseFiles {
-            mailImport.readFiles(urls)
-        } else {
-            importRouter.pendingSharedURLs.append(contentsOf: urls)
+        for url in urls {
+            if ImportDrop.file(at: url, sniff: true).isBackup == true {
+                importRouter.pendingCSVs.append(url)
+            } else {
+                importRouter.pendingSharedURLs.append(url)
+            }
         }
+        importRouter.presentImport()
+        drainPendingImportFiles()
+    }
+
+    func subscriptionFile(at url: URL) throws -> ImportFile {
+        let file = ImportFile(name: url.lastPathComponent, data: try Data(contentsOf: url))
+        guard try !previewImport(file.data, named: file.name).isEmpty else { throw CSVImportError.empty }
+        return file
+    }
+
+    func drainPendingImportFiles() {
+        let router = importRouter
+        guard isImportLibraryLoaded, mailImport.canChooseFiles,
+              router.modal == nil, router.csvFile == nil, router.csvError == nil else { return }
+        if !router.pendingCSVs.isEmpty {
+            let url = router.pendingCSVs.removeFirst()
+            do {
+                router.csvFile = try subscriptionFile(at: url)
+            } catch {
+                router.csvError = "Obolo cannot import “\(url.lastPathComponent)”. \(error.localizedDescription)"
+            }
+        } else if !router.pendingSharedURLs.isEmpty {
+            let urls = router.pendingSharedURLs
+            router.pendingSharedURLs = []
+            mailImport.readFiles(urls)
+        }
+    }
+
+    func importResultsViewed() {
+        mailImport.importShown(windowActive: true)
+        let finder = mailImport.finder
+        importRouter.viewedEmptyResults = finder.candidates.isEmpty && finder.dismissed.isEmpty
+    }
+
+    func importClosed() {
+        let router = importRouter
+        router.isPresented = false
+        router.csvFile = nil
+        router.csvError = nil
+        if !mailImport.readsNow {
+            router.pendingCSVs = []
+            router.pendingSharedURLs = []
+        }
+        if router.viewedEmptyResults { resetSeenEmptyResults() }
+        router.viewedEmptyResults = false
+        mailImport.importHidden()
+    }
+
+    /// Keep background results until seen, including rows in Already added and Not subscriptions.
+    private func resetSeenEmptyResults() {
+        let finder = mailImport.finder
+        guard !mailImport.unseen, !finder.isDemo, !mailImport.readsNow,
+              finder.candidates.isEmpty, finder.dismissed.isEmpty else { return }
+        mailImport.clearKeptResults(removingReports: false)
     }
 
     /// Summary line for Settings › Import & export ("Last read 7 Dec · 4 still to add.").

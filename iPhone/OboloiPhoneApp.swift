@@ -113,9 +113,10 @@ struct OboloiPhoneApp: App {
                     startMailImportIfNeeded()
                 }
                 .onOpenURL { url in
+                    // Startup prunes old batches. Do that before staging this launch's file.
+                    startMailImportIfNeeded()
                     let staged = PhoneImportStaging.stage(urls: [url])
                     guard !staged.isEmpty else { return }
-                    startMailImportIfNeeded()
                     library.handleSharedImportURLs(staged)
                 }
                 .task {

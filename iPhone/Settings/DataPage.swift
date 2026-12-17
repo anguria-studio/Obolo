@@ -8,16 +8,6 @@ struct DataNotes: Equatable {
     var backup: String?
 }
 
-/// A CSV that was picked, read whole: its place in the system's files is let go at once.
-struct ImportFile: Hashable {
-    let id = UUID()
-    let name: String
-    let data: Data
-
-    static func == (lhs: ImportFile, rhs: ImportFile) -> Bool { lhs.id == rhs.id }
-    func hash(into hasher: inout Hasher) { hasher.combine(id) }
-}
-
 /// Settings › Import & export.
 struct DataPage: View {
     let model: PhoneLibrary
@@ -97,8 +87,7 @@ struct DataPage: View {
         let isScoped = url.startAccessingSecurityScopedResource()
         defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
         do {
-            let file = ImportFile(name: url.lastPathComponent, data: try Data(contentsOf: url))
-            guard try !model.previewImport(file.data, named: file.name).isEmpty else { throw CSVImportError.empty }
+            let file = try model.subscriptionFile(at: url)
             notes.spreadsheet = nil
             path.append(.importing(file))
         } catch {

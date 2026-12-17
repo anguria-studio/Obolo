@@ -131,7 +131,7 @@ struct PhoneRootView: View {
                 )
             }
         }
-        .onChange(of: model.importRouter.isPresented) { _, presented in
+        .onChange(of: model.importRouter.isPresented, initial: true) { _, presented in
             guard presented else { return }
             syncImportPresentation()
         }
@@ -142,6 +142,7 @@ struct PhoneRootView: View {
         .onChange(of: ReminderRoute.shared.subscription, initial: true) { openReminded() }
         .onChange(of: ReminderRoute.shared.wantsImport, initial: true) { openImportNoticeIfRequested() }
         .onChange(of: model.isLoaded) {
+            syncImportPresentation()
             openReminded()
             openImportNoticeIfRequested()
         }
@@ -224,7 +225,8 @@ struct PhoneRootView: View {
     }
 
     private func syncImportPresentation() {
-        guard model.importRouter.isPresented else { return }
+        guard model.isLoaded, model.loadError == nil, model.importRouter.isPresented else { return }
+        model.drainPendingImportFiles()
         if case .importing? = sheet?.page { return }
         if sheet == nil {
             show(.importing)
@@ -297,7 +299,7 @@ struct PhoneRootView: View {
     private func addClosed() {
         if activeSheetIsImport {
             activeSheetIsImport = false
-            model.importRouter.isPresented = false
+            model.importClosed()
             let addedIDs = model.importRouter.takeAddedSubscriptionIDs()
             if !addedIDs.isEmpty, stage == .home {
                 justAddedToHome = addedIDs

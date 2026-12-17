@@ -275,7 +275,7 @@ struct PhoneImportStartView: View {
                     HStack(spacing: 12) {
                         SettingsLines(
                             title: "Choose files…",
-                            detail: modelAvailable ? "PDF · CSV · Images" : "Bank CSV · Statements"
+                            detail: modelAvailable ? "PDF · CSV · Images" : "Subscription lists · Bank CSV"
                         )
                         Image(systemName: "chevron.right")
                             .phoneSymbol(11, weight: .medium)
@@ -313,8 +313,8 @@ struct PhoneImportStartView: View {
             }
 
             Text(verbatim: modelAvailable
-                 ? "Or share a statement, invoice or screenshot to Obolo from Files, Photos, Mail or Safari."
-                 : "PDFs and other images need Apple Intelligence too. A CSV from your bank, and screenshots of a subscriptions list, work here.")
+                 ? "You can also share a subscription CSV, statement, invoice or screenshot directly to Obolo."
+                 : "PDFs and other images need Apple Intelligence too. You can import subscription CSVs, bank CSVs and screenshots of subscription lists.")
                 .font(PhoneDS.font(.sans, 13))
                 .foregroundStyle(PhoneDS.Palette.inkMuted)
                 .lineSpacing(2)
