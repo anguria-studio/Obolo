@@ -20,14 +20,16 @@ struct DetailFiguresTests {
 
     private static func plan(
         _ price: Decimal = 10, _ currency: String = "EUR", cycle: BillingCycle = .monthly, anchor: Date? = day(2025, 2, 10),
-        status: Status = .active, stopped: Date? = nil, ends: Date? = nil, changes: [(Date, Decimal, String)] = [], since: Date? = nil
+        status: Status = .active, stopped: Date? = nil, ends: Date? = nil, changes: [(Date, Decimal, String)] = [], since: Date? = nil,
+        estimate: Bool = false, reminder: Int? = nil, method: String = "", notes: String = ""
     ) -> Subscription {
         func billing(_ date: Date?) -> BillingDay? { date.map { BillingDay($0, calendar: calendar) } }
         return Subscription(
             name: "Plan", categoryID: Category.seeded.first(named: "AI tools")!.id, price: price, currency: currency,
             priceChanges: changes.map { PriceChange(effectiveFrom: billing($0.0)!, price: $0.1, currency: $0.2) },
             currentPriceSince: billing(since), cycle: cycle, anchorDate: billing(anchor), status: status,
-            billingStoppedOn: billing(stopped), endsOn: billing(ends), createdAt: day(2025, 1, 1)
+            billingStoppedOn: billing(stopped), endsOn: billing(ends), isEstimate: estimate, reminderLeadDays: reminder,
+            paymentMethod: method, notes: notes, createdAt: day(2025, 1, 1)
         )
     }
 
@@ -88,7 +90,7 @@ struct DetailFiguresTests {
         // An end that is today has passed.
         #expect(figures(Self.plan(status: .cancelled, stopped: Self.day(2026, 11, 1), ends: Self.today)).status == "Cancelled")
         // Nothing is added up for a cancelled plan, and nothing is said to be missing.
-        #expect(other(figures(left)) == "A year: –" && !figures(left).isOtherMissing && figures(left).reminder == nil)
+        #expect(other(figures(left)) == "A year: –" && !figures(left).isOtherMissing && value(figures(left), "Reminder") == "Off")
     }
 
     @Test("Next: the payment, or the end of a cancelled plan's access")
@@ -138,37 +140,133 @@ struct DetailFiguresTests {
         #expect(figures(Self.plan(anchor: nil)).kind == .yearTrays)
     }
 
-    @Test("Prices: oldest first, the first with its count, each later one with its move")
-    func prices() {
+    // MARK: The card
+
+    private func labels(_ figures: DetailFigures) -> [String] { figures.card.map(\.label) }
+
+    private func value(_ figures: DetailFigures, _ label: String) -> String? {
+        plain(figures.card.first { $0.label == label }?.value)
+    }
+
+    private static let card = "Visa ··4242"
+
+    @Test("A monthly gym with four years of payments and nothing else set: a row a year, then the reminder")
+    func cardFourYears() {
+        let gym = figures(Self.plan(anchor: Self.day(2023, 1, 10)))
+        #expect(labels(gym) == ["2026", "2025", "2024", "2023", "Reminder"])
+        #expect(gym.card[0].style == .year(isCurrent: true) && gym.card[1].style == .year(isCurrent: false))
+        #expect(gym.card[0].note == "11 payments so far" && gym.card[1].note == "12 payments")
+        #expect(plain(gym.card[0].value) == "110,00 €" && plain(gym.card[1].value) == "120,00 €")
+        #expect(value(gym, "Reminder") == "2 days before" && gym.card.last?.style == .pair)
+    }
+
+    @Test("Two years and a payment method: the years, then billing and the method")
+    func cardTwoYears() {
+        let plan = figures(Self.plan(anchor: Self.day(2025, 2, 10), method: Self.card))
+        #expect(labels(plan) == ["2026", "2025", "Billing", "Paid with", "Reminder"])
+        #expect(value(plan, "Billing") == "Monthly · day 10" && value(plan, "Paid with") == Self.card)
+    }
+
+    @Test("A first year only has no year rows, and nothing fills in for them")
+    func cardFirstYear() {
+        let plan = figures(Self.plan(anchor: Self.day(2026, 2, 10), method: Self.card))
+        #expect(labels(plan) == ["Billing", "Paid with", "Reminder"])
+    }
+
+    @Test("A price change is no row: three years leave room for the method only")
+    func cardPriceChanged() {
         let plan = Self.plan(
             Decimal(string: "21.96")!, anchor: Self.day(2024, 7, 3),
             changes: [(Self.day(2024, 7, 3), Decimal(string: "21.96")!, "EUR"), (Self.day(2025, 12, 1), Decimal(string: "109.80")!, "EUR")],
-            since: Self.day(2026, 9, 1)
+            since: Self.day(2026, 9, 1), method: Self.card
         )
-        let prices = figures(plan).prices
-        #expect(prices.map(\.start) == ["Since lug 2024", "From dic 2025", "From set 2026"])
-        #expect(prices.map { plain($0.amount) } == ["21,96 €", "109,80 €", "21,96 €"])
-        #expect(prices.map { plain($0.note) } == ["17 ×", "↑ +87,84 €", "↓ −87,84 €"])
-        #expect(prices.map(\.direction) == [0, 1, -1] && prices.map(\.isCurrent) == [false, false, true])
-        #expect(figures(plan).onePrice == nil)
-        // Another currency: no move to show, so its payments.
-        let moved = Self.plan(
-            20, "USD", anchor: Self.day(2026, 9, 10), changes: [(Self.day(2026, 9, 10), 10, "EUR")], since: Self.day(2026, 11, 1)
-        )
-        #expect(figures(moved).prices.map(\.note) == ["2 ×", "1 ×"])
-        // The counts add up to what "Total spent" counts.
-        let summary = Self.ledger(plan).summary(id: plan.id)!, payments = Self.ledger(plan).payments(for: plan.id)
-        let counts = Subscription.PricePeriod.paymentCounts(
-            plan.pricePeriods(today: Self.today, calendar: Self.calendar), paid: payments.filter { !$0.isNext }, calendar: Self.calendar
-        )
-        #expect(counts.reduce(0, +) == summary.paidSoFar?.count)
+        #expect(labels(figures(plan)) == ["2026", "2025", "2024", "Paid with", "Reminder"])
     }
 
-    @Test("One price ever is one line")
-    func onePrice() {
-        let one = figures(Self.plan()).onePrice
-        #expect(one?.text == "No price changes since feb 2025" && one?.payments == "22 payments")
-        #expect(figures(Self.plan(anchor: Self.day(2026, 11, 10))).onePrice?.payments == "1 payment")
+    @Test("In dollars, ending: the end and the charge in euros take the last rows, the method does not fit")
+    func cardForeignEnding() {
+        let plan = figures(Self.plan(Decimal(string: "36.84")!, "USD", anchor: Self.day(2025, 2, 10), ends: Self.day(2027, 2, 14), method: Self.card))
+        #expect(labels(plan) == ["2026", "2025", "Ends", "In euros", "Reminder"])
+        let ends = plan.card.first { $0.label == "Ends" }, euros = plan.card.first { $0.label == "In euros" }
+        #expect(value(plan, "Ends") == "14 feb 2027" && ends?.isWarning == true)
+        #expect(value(plan, "In euros") == "≈ 18,42 € / mo" && euros?.isWarning == false)
+        #expect(plain(plan.card[0].value) == "405,24 $" && plan.card[0].note == "11 payments so far")
+        // Without a rate, a warning dash.
+        let francs = figures(Self.plan(9, "CHF", anchor: Self.day(2026, 2, 10)))
+        #expect(value(francs, "In euros") == "–" && francs.card.first { $0.label == "In euros" }?.isWarning == true)
+    }
+
+    @Test("Years that do not fit fold into one Earlier row, the oldest first to go")
+    func cardEarlier() {
+        let old = figures(Self.plan(anchor: Self.day(2019, 3, 1)))
+        #expect(labels(old) == ["2026", "2025", "2024", "Earlier", "Reminder"])
+        let earlier = old.card[3]
+        #expect(earlier.note == "2019–2023" && plain(earlier.value) == "580,00 €" && earlier.style == .year(isCurrent: false))
+        // Both alerts leave room for one year and the rest.
+        let alerts = figures(Self.plan(anchor: Self.day(2019, 3, 1), ends: Self.day(2027, 1, 31), estimate: true))
+        #expect(labels(alerts) == ["2026", "Earlier", "Ends", "Price", "Reminder"])
+        #expect(alerts.card[1].note == "2019–2025" && value(alerts, "Price") == "Estimate")
+    }
+
+    @Test("A yearly plan has no year rows: the chart already shows a block a year")
+    func cardYearly() {
+        let yearly = figures(Self.plan(cycle: .yearly, anchor: Self.day(2021, 3, 1)))
+        #expect(labels(yearly) == ["Billing", "Reminder"] && value(yearly, "Billing") == "Yearly · 1 mar")
+        let weekly = figures(Self.plan(cycle: .weekly, anchor: Self.day(2026, 11, 3)))
+        #expect(value(weekly, "Billing") == "Weekly · martedì")
+    }
+
+    @Test("Only whole-year cycles repeat in the anchor month")
+    func cardCustomBilling() {
+        let start = Self.day(2026, 2, 12)
+        let alternating = figures(Self.plan(cycle: .custom(months: 18), anchor: start))
+        #expect(alternating.next == "12 ago 2027")
+        #expect(value(alternating, "Billing") == "Every 18 months · day 12")
+        let threeYears = figures(Self.plan(cycle: .custom(months: 36), anchor: start))
+        #expect(value(threeYears, "Billing") == "Every 36 months · 12 feb")
+    }
+
+    @Test("Shared currency symbols use codes consistently across years and Total spent")
+    func cardSharedSymbols() {
+        let start = Self.day(2025, 1, 10)
+        let plan = figures(Self.plan(
+            20, "USD", anchor: start, changes: [(start, 10, "CAD")], since: Self.day(2026, 7, 10)
+        ))
+        #expect(value(plan, "2025") == "120,00 CAD")
+        #expect(value(plan, "2026") == "60,00 CAD + 100,00 USD")
+        #expect(plain(plan.spent) == "180,00 CAD + 100,00 USD")
+    }
+
+    @Test("Earlier keeps each currency separate and retains unambiguous symbols")
+    func cardEarlierCurrencies() {
+        let start = Self.day(2021, 1, 10)
+        let plan = figures(Self.plan(
+            20, "USD", anchor: start,
+            changes: [(start, 10, "CAD"), (Self.day(2022, 1, 10), 15, "EUR")], since: Self.day(2023, 1, 10)
+        ))
+        #expect(value(plan, "Earlier") == "120,00 CAD + 180,00 € + 240,00 USD")
+        #expect(value(plan, "2026") == "220,00 USD")
+    }
+
+    @Test("Fill rows in order while there is room; the reminder says Off when none comes")
+    func cardFill() {
+        let full = figures(Self.plan(9, "USD", anchor: Self.day(2026, 2, 10), reminder: Subscription.noReminder, method: Self.card, notes: "Family plan\nshared"))
+        #expect(labels(full) == ["In euros", "Billing", "Paid with", "Notes", "Reminder"])
+        #expect(value(full, "Notes") == "Family plan shared" && value(full, "Reminder") == "Off")
+        #expect(value(figures(Self.plan(reminder: 7)), "Reminder") == "1 week before")
+    }
+
+    @Test("The rule picks by priority and shows in a fixed order")
+    func cardRule() {
+        typealias Card = DetailCard
+        let year = { (year: Int) in Card.Year(year: year, count: 12, totals: ["EUR": 120]) }
+        var facts = Card.Facts(years: [year(2026)], hasEnds: true, isEstimate: true, hasInBase: true, hasPaidWith: true, hasBilling: true, hasNotes: true)
+        #expect(Card.rows(facts) == [.ends, .estimate, .inBase, .paidWith, .reminder])
+        facts.years = [2023, 2026, 2024, 2025].map(year)
+        #expect(Card.rows(facts) == [.year(year(2026)), .earlier([year(2025), year(2024), year(2023)]), .ends, .estimate, .reminder])
+        facts.billsMoreThanYearly = false
+        #expect(Card.rows(facts) == [.ends, .estimate, .inBase, .paidWith, .reminder])
+        #expect(Card.rows(Card.Facts(hasBilling: false)) == [.reminder])
     }
 
     @Test("Two charges in one tray cell have distinct dates")

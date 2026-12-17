@@ -68,7 +68,8 @@ final class DetailUITests: XCTestCase {
             open(app, name)
             XCTAssertEqual(app.descendants(matching: .any)["detail-history"].exists, name != "No date")
             XCTAssertEqual(app.buttons["Account page"].exists, name == "Old monthly")
-            XCTAssertEqual(app.descendants(matching: .any)["detail-reminder"].exists, !inactive)
+            // The card always ends with the reminder, "Off" when none comes.
+            XCTAssertTrue(app.descendants(matching: .any)["detail-reminder"].exists, name)
             XCTAssertEqual(app.descendants(matching: .any)["detail-next"].exists, !["Cancelled", "No date"].contains(name), name)
             let isMonthly = !["Cancelled", "Domain", "Large yearly", "Quarterly", "Weekly box"].contains(name)
             XCTAssertTrue(app.descendants(matching: .any)[isMonthly ? "A year" : "A month"].exists, name)
@@ -77,7 +78,16 @@ final class DetailUITests: XCTestCase {
         }
     }
 
-    func testAccessibilityTextReflowsFactsAndPriceChanges() {
+    func testEarlierReflowsMixedCurrenciesAtStandardTextSize() {
+        let app = TestDay.launch(["-tab", "all", "-fixture", "detail", "-detail", "Mixed history"])
+        let earlier = app.descendants(matching: .any)["detail-row-earlier"].firstMatch
+        XCTAssertTrue(earlier.waitForExistence(timeout: 10))
+        XCTAssertTrue(earlier.label.contains("Earlier"), earlier.label)
+        XCTAssertEqual(earlier.label.filter { $0 == "+" }.count, 3, earlier.label)
+        XCTAssertGreaterThan(earlier.frame.height, 42)
+    }
+
+    func testAccessibilityTextReflowsFactsAndCard() {
         let app = TestDay.launch([
             "-tab", "all", "-fixture", "calendar", "-detail", "Raised",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
@@ -94,13 +104,13 @@ final class DetailUITests: XCTestCase {
         XCTAssertGreaterThan(since.frame.minY, spent.frame.minY)
         XCTAssertEqual(spent.frame.width, facts.frame.width, accuracy: 1)
 
-        let change = app.descendants(matching: .any)["detail-price-1"].firstMatch
-        for _ in 0..<6 where !change.isHittable || change.frame.maxY > detail.frame.maxY {
+        let reminder = app.descendants(matching: .any)["detail-reminder"].firstMatch
+        for _ in 0..<6 where !reminder.isHittable || reminder.frame.maxY > detail.frame.maxY {
             detail.swipeUp(velocity: .slow)
         }
-        XCTAssertTrue(change.isHittable)
-        XCTAssertGreaterThan(change.frame.height, 100)
-        XCTAssertTrue(change.label.contains("From"), change.label)
+        XCTAssertTrue(reminder.isHittable)
+        XCTAssertGreaterThan(reminder.frame.height, 100)
+        XCTAssertTrue(reminder.label.contains("Reminder"), reminder.label)
 
         app.buttons["detail-edit"].tap()
         let editor = app.scrollViews["form-scroll"]

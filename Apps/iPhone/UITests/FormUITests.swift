@@ -318,7 +318,6 @@ final class FormUITests: XCTestCase {
         XCTAssertEqual(app.textFields["form-starting"].value as? String, testNumber(14.99, fractionDigits: 2, in: app))
         app.buttons["form-save"].tap()
         expectClosed(app)
-        XCTAssertTrue(app.descendants(matching: .any)["detail-price-1"].waitForExistence(timeout: 3))
 
         app.buttons["detail-edit"].tap()
         XCTAssertTrue(app.buttons["form-remove-change-0"].waitForHittable())
@@ -340,7 +339,6 @@ final class FormUITests: XCTestCase {
         XCTAssertTrue(app.textFields["form-amount"].waitForValue(testNumber(14.99, fractionDigits: 2, in: app)))
         app.buttons["form-save"].tap()
         expectClosed(app)
-        XCTAssertFalse(app.descendants(matching: .any)["detail-price-1"].exists)
     }
 
     func testMoreOptions() {
