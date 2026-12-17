@@ -21,7 +21,7 @@ struct EmptyHome: View {
 
     /// What the slab leaves its room to.
     @State private var wordsHeight: CGFloat = 198
-    @State private var setUpHeight: CGFloat = 102
+    @State private var setUpHeight: CGFloat = 222
     @State private var asksCloud = false
     @Environment(\.homeBuildLog) private var buildLog
     @Environment(\.locale) private var locale
@@ -37,12 +37,18 @@ struct EmptyHome: View {
     private var isRemindersOn: Bool { model.document.settings.notificationsEnabled && reminders.permission == .allowed }
     /// Sync, in a build that may sync; the step isn't there in another.
     private var cloud: PhoneSync? { model.sync.flatMap { $0.environment == nil ? nil : $0 } }
-    private var steps: Int { cloud == nil ? 1 : 2 }
-    private var isCloudOn: Bool { cloud?.isOn == true && cloudLook == .idle }
+    private var cloudStep: CloudSetupStep? {
+        guard let cloud else { return nil }
+        if cloudLook == .looking || cloud.isActing { return .syncing }
+        return cloud.setupStep
+    }
+    private var steps: [Bool] {
+        [cloudStep.map { $0 == .on }, isRemindersOn, model.canFetchLogos].compactMap { $0 }
+    }
     private var isLooking: Bool { cloudLook == .looking && first == nil }
-    private var stepsDone: Int { (isRemindersOn ? 1 : 0) + (isCloudOn ? 1 : 0) }
+    private var stepsDone: Int { steps.count(where: { $0 }) }
     /// The card goes when everything in it is done.
-    private var isSetUp: Bool { stepsDone == steps }
+    private var isSetUp: Bool { stepsDone == steps.count }
 
     var body: some View {
         GeometryReader { proxy in
@@ -212,13 +218,25 @@ struct EmptyHome: View {
 
     private var setUp: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Set up · \(Text(verbatim: "\(stepsDone) of \(steps)").foregroundStyle(PhoneDS.Palette.ink))")
+            Text("Set up · \(Text(verbatim: "\(stepsDone) of \(steps.count)").foregroundStyle(PhoneDS.Palette.ink))")
                 .phoneLabel(size: 11)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 13)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: "Set up, \(stepsDone) of \(steps)"))
+                .accessibilityLabel(Text(verbatim: "Set up, \(stepsDone) of \(steps.count)"))
                 .accessibilityAddTraits(.isHeader)
+            if let step = cloudStep {
+                SetUpRow(
+                    title: "Sync with iCloud",
+                    detail: step.detail,
+                    button: step.button,
+                    isDone: step == .on,
+                    note: step == .syncing ? step.button : nil,
+                    isWarning: step == .retry || step == .review,
+                    identifier: "setup-cloud",
+                    action: { if step == .off { asksCloud = true } else { onCloud() } }
+                )
+            }
             SetUpRow(
                 title: "Remind me before payments",
                 detail: RemindersSection.summary(model.document.settings, calendar: model.calendar, locale: locale),
@@ -227,20 +245,14 @@ struct EmptyHome: View {
                 identifier: "setup-reminders",
                 action: allow
             )
-            if let cloud {
-                SetUpRow(
-                    title: "Sync with iCloud",
-                    detail: cloudDetail,
-                    button: cloudLook == .failed ? "Retry" : "Turn on",
-                    isDone: isCloudOn,
-                    isEnabled: !cloud.isActing,
-                    note: cloudLook == .looking ? "Syncing" : nil,
-                    isWarning: cloudLook == .failed,
-                    identifier: "setup-cloud",
-                    // Retry starts again without asking.
-                    action: { if cloudLook == .failed { onCloud() } else { asksCloud = true } }
-                )
-            }
+            SetUpRow(
+                title: "Fetch logos",
+                detail: "Downloaded from the web",
+                button: "Allow",
+                isDone: model.canFetchLogos,
+                identifier: "setup-logos",
+                action: { model.setFetchLogos(true) }
+            )
         }
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PhoneDS.Palette.bg200))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(PhoneDS.Palette.line, lineWidth: 1))
@@ -250,14 +262,6 @@ struct EmptyHome: View {
             Button("Start Sync", action: onCloud)
         } message: {
             Text("Obolo makes a local backup and checks iCloud. If both libraries have subscriptions, you can review the changes before syncing.")
-        }
-    }
-
-    private var cloudDetail: String {
-        switch cloudLook {
-        case .idle: "The same on your iPhone and Mac"
-        case .looking: "Looking for your subscriptions…"
-        case .failed: "Couldn't reach iCloud"
         }
     }
 
@@ -278,7 +282,6 @@ private struct SetUpRow: View {
     let detail: String
     let button: String
     let isDone: Bool
-    var isEnabled = true
     /// In place of the pill, while it is under way.
     var note: String?
     var isWarning = false
@@ -324,7 +327,6 @@ private struct SetUpRow: View {
             } else {
                 Button(button, action: action)
                     .buttonStyle(FormPillStyle(height: 30))
-                    .disabled(!isEnabled)
                     .accessibilityLabel(Text(verbatim: "\(button), \(title)"))
                     .accessibilityIdentifier(identifier)
             }

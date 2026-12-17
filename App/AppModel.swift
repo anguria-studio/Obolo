@@ -675,6 +675,7 @@ final class AppModel {
     @ObservationIgnored private let store: DocumentStore
     @ObservationIgnored private let deviceStateStore: DeviceStateStore
     @ObservationIgnored private let cloudSyncService: any CloudSyncService
+    @ObservationIgnored var onCloudSyncStart: (() -> Void)?
     @ObservationIgnored private let cloudSyncRemoteQueue = CloudSyncRemoteQueue()
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// True from `scheduleSave` until its task starts to write, or until something else
@@ -1348,10 +1349,14 @@ final class AppModel {
     // MARK: iCloud sync and backup
 
     var isCloudSyncEnabled: Bool { deviceState.cloudSyncEnabled }
+    private(set) var isStartingCloudSync = false
 
     /// Makes a recoverable local copy before this Mac contacts the private database.
     /// The opt-in flag is saved only after that copy succeeds.
     func enableCloudSync() async throws {
+        guard !isStartingCloudSync else { return }
+        isStartingCloudSync = true
+        defer { isStartingCloudSync = false }
         guard !deviceState.cloudSyncEnabled else {
             guard !hasStartedCloudSync,
                   let localDocument = await writeDocumentForCloudSyncStart() else { return }
@@ -1363,8 +1368,8 @@ final class AppModel {
         }
 
         cloudSyncStatus = CloudSyncSnapshot(phase: .preparing)
-        let backupURL = try makeCloudSyncBackupURL()
         do {
+            let backupURL = try makeCloudSyncBackupURL()
             try await backup(to: backupURL, notifyCloudSync: false)
             var updatedState = deviceState
             updatedState.cloudSyncEnabled = true
@@ -2251,6 +2256,7 @@ final class AppModel {
               deviceState.cloudSyncEnabled,
               !hasStartedCloudSync else { return }
         hasStartedCloudSync = true
+        onCloudSyncStart?()
 
         let sessionID = cloudSyncSessionID
         let projection = SyncedDocument(document: localDocument)

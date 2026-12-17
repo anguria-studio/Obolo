@@ -1,4 +1,5 @@
 #if DEBUG
+import CloudKit
 import Foundation
 import ImageIO
 import OboloCore
@@ -34,6 +35,26 @@ enum PhoneFixture: String, CaseIterable {
     /// The boards' sample, with made-up names: fourteen subscriptions in six categories, AI
     /// tools the biggest and Chat Assistant its biggest item. Home's UI tests drive it.
     case board
+
+    /// Exercise opt-in and retry against a signed-out account without creating a CloudKit engine.
+    @MainActor static func offlineSync(store: DocumentStore) -> PhoneSync {
+        let folder = store.url.deletingLastPathComponent()
+        return PhoneSync(
+            environment: CloudEnvironment(entitlements: [
+                "com.apple.developer.icloud-container-environment": "Development",
+                "com.apple.developer.icloud-container-identifiers": [CloudKitSyncService.containerIdentifier],
+                "com.apple.developer.icloud-services": ["CloudKit"],
+            ]),
+            deviceStore: DeviceStateStore(url: folder.appending(path: UUID().uuidString)),
+            makeService: {
+                CloudKitSyncService(
+                    stateStore: CloudSyncStateStore(url: folder.appending(path: "offline.json")),
+                    libraryStore: store, iconsDirectory: folder, logos: LogoStore.shared,
+                    startsEngine: false, accountStatus: { .noAccount }
+                )
+            }
+        )
+    }
 
     /// What logo lookups answer in a fixture, so that nothing is ever asked over the
     /// network: `-logoStub found` draws one, anything else finds none.

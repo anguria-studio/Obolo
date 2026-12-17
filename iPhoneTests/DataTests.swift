@@ -241,6 +241,34 @@ struct DataTests {
         func fetchDarkVersion(domain: String) async -> Data? { nil }
     }
 
+    @Test("Logo consent stays on this iPhone and gates import and website requests")
+    func logoOptIn() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let fetcher = NoLogos()
+        func launch() async -> PhoneLibrary {
+            let library = PhoneLibrary(store: store, logoFetcher: fetcher, rateService: RatesOffline(), defaults: defaults)
+            await library.load()
+            return library
+        }
+        let empty = await launch()
+        #expect(!empty.canFetchLogos && !empty.allowsImportLogoRequests && !empty.allowsCatalogPrefetch)
+        _ = await empty.fetchImportLogo(for: "example.com")
+        #expect(await fetcher.asked.isEmpty)
+        let before = SyncedDocument(document: empty.document)
+        empty.setFetchLogos(true)
+        #expect(SyncedDocument(document: empty.document) == before)
+        let reopened = await launch()
+        #expect(reopened.canFetchLogos && reopened.allowsImportLogoRequests && reopened.allowsCatalogPrefetch)
+        _ = await reopened.fetchImportLogo(for: "example.com")
+        reopened.setFetchLogos(false)
+        _ = await reopened.fetchImportLogo(for: "blocked.com")
+        #expect(await fetcher.asked == ["example.com"])
+        #expect(await !launch().canFetchLogos)
+    }
+
     @Test("Only a website without a logo is asked, and never an icon chosen by hand")
     func missingLogos() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

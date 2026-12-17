@@ -223,6 +223,28 @@ final class HomeScrubUITests: XCTestCase {
         XCTAssertFalse(readout(app).contains("others"))
     }
 
+    func testEmptyHomeCloudSetup() {
+        let app = TestDay.launch(["-fixture", "empty", "-offlineCloud", "YES"])
+        let cloud = app.buttons["setup-cloud"]
+        let reminders = app.buttons["setup-reminders"]
+        let logos = app.buttons["setup-logos"]
+        XCTAssertTrue(cloud.waitForExistence(timeout: 10))
+        let progress = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Set up, 0 of 3'")).firstMatch
+        XCTAssertLessThan(cloud.frame.midY, reminders.frame.midY)
+        XCTAssertLessThan(reminders.frame.midY, logos.frame.midY)
+        XCTAssertTrue(progress.exists)
+        cloud.tap()
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertEqual(cloud.label.lowercased(), "turn on, sync with icloud")
+        cloud.tap()
+        app.alerts.buttons["Start Sync"].tap()
+        XCTAssertTrue(cloud.waitUntil(NSPredicate(format: "label ==[c] 'Retry, Sync with iCloud'"), timeout: 10))
+        XCTAssertTrue(progress.exists)
+        logos.tap()
+        let updated = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Set up, 1 of 3'")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 5))
+    }
+
     func testOneSubscriptionAndAnEmptyLibrary() {
         let alone = launch("category", fixture: "single")
         let rail = alone.descendants(matching: .any)["home-rail"]

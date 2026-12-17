@@ -61,6 +61,48 @@ struct CloudSyncSnapshot: Sendable, Equatable {
 
 typealias CloudSyncStatusHandler = @Sendable (CloudSyncSnapshot) async -> Void
 
+/// The opt-in is durable before the first fetch. Only check the row once sync works.
+enum CloudSetupStep {
+    case off, syncing, on, retry, review
+
+    init(isOn: Bool, status: CloudSyncSnapshot, hasReview: Bool, remoteError: String?) {
+        if !isOn {
+            self = switch status.phase {
+            case .preparing: .syncing
+            case .failed: .retry
+            default: .off
+            }
+        } else if hasReview || status.requiresAccountApproval || !status.conflicts.isEmpty {
+            self = .review
+        } else if status.phase == .failed || status.phase == .paused || remoteError != nil {
+            self = .retry
+        } else if status.phase == .current || (status.phase == .syncing && status.lastSuccessfulSyncAt != nil) {
+            self = .on
+        } else {
+            self = .syncing
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .off, .on: "Back up and sync across devices."
+        case .syncing: "Looking for your subscriptions…"
+        case .retry: "Couldn’t sync with iCloud"
+        case .review: "Review iCloud sync in Settings"
+        }
+    }
+
+    var button: String {
+        switch self {
+        case .off: "Turn on"
+        case .syncing: "Syncing"
+        case .on: "On"
+        case .retry: "Retry"
+        case .review: "Review"
+        }
+    }
+}
+
 /// Runs remote batches in the order in which the service delivers them.
 actor CloudSyncRemoteQueue {
     private var tail: Task<Void, Never>?

@@ -50,7 +50,17 @@ struct DataPage: View {
                     path.append(.restore)
                 }
             }
-            SettingsSection(title: "Logos", note: "\(model.logosNote)") { logos }
+            SettingsSection(title: "Logos", note: "\(model.canFetchLogos ? model.logosNote : "Downloaded logos stay on this iPhone.")") {
+                Toggle(isOn: Binding(get: { model.canFetchLogos }, set: model.setFetchLogos)) {
+                    Text("Fetch logos from websites")
+                        .font(PhoneDS.font(.sans, 15))
+                        .foregroundStyle(PhoneDS.Palette.ink)
+                }
+                .tint(PhoneDS.Palette.accent)
+                .formRow()
+                .accessibilityIdentifier("logos-switch")
+                if model.canFetchLogos { logos }
+            }
         }
         .fileImporter(isPresented: $picksCSV, allowedContentTypes: Self.csvTypes) { read($0) }
         .alert(problem?.title ?? "", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {

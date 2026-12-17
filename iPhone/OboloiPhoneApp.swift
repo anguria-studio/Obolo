@@ -13,6 +13,7 @@ struct OboloiPhoneApp: App {
         store: Self.store,
         logoFetcher: Self.logoFetcher,
         rateService: Self.rateService,
+        defaults: Self.libraryDefaults,
         sync: Self.sync,
         now: PhoneClock.now
     )
@@ -38,25 +39,37 @@ struct OboloiPhoneApp: App {
         )
     }()
 
-    private static var logoFetcher: any LogoFetching {
+    private static var libraryDefaults: UserDefaults {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "fixture") != nil, let defaults = UserDefaults(suiteName: "OboloFixtures") {
+            defaults.removePersistentDomain(forName: "OboloFixtures")
+            return defaults
+        }
+        #endif
+        return .standard
+    }
+
+    private static var logoFetcher: (any LogoFetching)? {
         #if DEBUG
         if UserDefaults.standard.string(forKey: "fixture") != nil { return PhoneFixture.LogoStub() }
         #endif
-        return LogoFetcher()
+        return nil
     }
 
-    /// None in a fixture, or under a held clock: iCloud is not asked for a test.
+    /// Fixtures never contact an iCloud account.
     private static var sync: PhoneSync? {
-        #if OBOLO_PHONE_DEV
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "fixture") == "empty", UserDefaults.standard.bool(forKey: "offlineCloud") {
+            return PhoneFixture.offlineSync(store: store)
+        }
         if UserDefaults.standard.string(forKey: "fixture") != nil || UserDefaults.standard.string(forKey: "today") != nil { return nil }
+        #endif
         let folder = URL.applicationSupportDirectory.appending(path: DocumentStore.directoryName, directoryHint: .isDirectory)
-        let environment = CloudEnvironment.current
+        guard let environment = CloudEnvironment.current else { return nil }
         return PhoneSync(
             environment: environment,
-            deviceStore: DeviceStateStore(url: folder.appending(path: DeviceStateStore.fileName, directoryHint: .notDirectory)),
+            deviceStore: DeviceStateStore(url: folder.appending(path: environment.deviceFileName, directoryHint: .notDirectory)),
             makeService: {
-                // Without an environment to sync in, `PhoneSync` never gets here.
-                guard let environment else { return DisabledCloudSyncService() }
                 return CloudKitSyncService(
                     stateStore: CloudSyncStateStore(url: folder.appending(path: environment.stateFileName, directoryHint: .notDirectory)),
                     libraryStore: store,
@@ -66,9 +79,6 @@ struct OboloiPhoneApp: App {
             },
             onStart: { UIApplication.shared.registerForRemoteNotifications() }
         )
-        #else
-        return nil
-        #endif
     }
 
     private static var usesReminderCenter: Bool {

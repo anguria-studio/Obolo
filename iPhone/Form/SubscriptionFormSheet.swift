@@ -257,7 +257,7 @@ struct SubscriptionFormSheet: View {
         Task {
             defer { isSaving = false }
             do {
-                logo.websiteSettled(prepared)
+                if model.canFetchLogos { logo.websiteSettled(prepared) }
                 let base = model.document.rates.base
                 let typedRate = asksRate ? rate.value(currency, base: base).map { (currency: currency, base: base, value: $0) } : nil
                 let autoRate = asksRate && typedRate == nil
@@ -295,7 +295,7 @@ struct SubscriptionFormSheet: View {
             draft.tidyPrice(at: target)
             typedTarget = nil
         case .price(let target): draft.tidyPrice(at: target)
-        case .website: logo.websiteSettled(draft)
+        case .website: if model.canFetchLogos { logo.websiteSettled(draft) }
         default: break
         }
         if now != nil { fold() }
@@ -456,7 +456,7 @@ struct SubscriptionFormSheet: View {
         if let domain = Subscription.normalizedDomain(draft.websiteText) {
             if let cached = model.mailImport.serviceLogos.logo(for: domain) {
                 logo.seed(cached.data.logo, dark: cached.data.dark, for: domain, draft: draft)
-            } else {
+            } else if model.canFetchLogos {
                 logo.websiteSettled(draft)
             }
         }

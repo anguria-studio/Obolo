@@ -37,7 +37,7 @@ if [[ "$CHECK_PROJECT" == true ]]; then
   xcodebuild -project OboloiPhone.xcodeproj -target OboloiPhone -configuration Release -showBuildSettings -json |
     jq -e 'first(.[] | select(.target == "OboloiPhone") | .buildSettings) |
       (.SWIFT_ACTIVE_COMPILATION_CONDITIONS | split(" ") | index("OBOLO_PHONE_DEV") == null)
-      and ((.CODE_SIGN_ENTITLEMENTS // "") == "")
+      and (.CODE_SIGN_ENTITLEMENTS == "Configuration/Phone-Release.entitlements")
       and (.INFOPLIST_FILE == "Configuration/Phone-Release-Info.plist")
       and (.PRODUCT_BUNDLE_IDENTIFIER == "studio.anguria.obolo.iphone")' >/dev/null
 
@@ -67,9 +67,17 @@ release_modes = release_plist.get("UIBackgroundModes")
 assert debug_modes == ["fetch", "processing", "remote-notification"], (
     f"Unexpected Debug UIBackgroundModes: {debug_modes!r}"
 )
-assert release_modes == ["fetch", "processing"], (
+assert release_modes == ["fetch", "processing", "remote-notification"], (
     f"Unexpected Release UIBackgroundModes: {release_modes!r}"
 )
+for path, environment in (("Configuration/Phone.entitlements", "Development"),
+                          ("Configuration/Phone-Release.entitlements", "Production")):
+    with open(path, "rb") as f:
+        entitlements = plistlib.load(f)
+    assert entitlements["aps-environment"] == environment.lower(), path
+    assert entitlements["com.apple.developer.icloud-container-environment"] == environment, path
+    assert entitlements["com.apple.developer.icloud-container-identifiers"] == ["iCloud.studio.anguria.obolo"], path
+    assert entitlements["com.apple.developer.icloud-services"] == ["CloudKit"], path
 assert release_plist.get("ITSAppUsesNonExemptEncryption") is False, (
     f"Expected ITSAppUsesNonExemptEncryption = false, got {release_plist.get('ITSAppUsesNonExemptEncryption')!r}"
 )
@@ -125,7 +133,7 @@ assert info.get("ITSAppUsesNonExemptEncryption") is False, (
 )
 
 modes = info.get("UIBackgroundModes")
-assert modes == ["fetch", "processing"], (
+assert modes == ["fetch", "processing", "remote-notification"], (
     f"Unexpected Release app UIBackgroundModes: {modes!r}"
 )
 

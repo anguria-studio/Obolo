@@ -84,6 +84,7 @@ targets:
           CODE_SIGN_ENTITLEMENTS: Configuration/Phone.entitlements
           INFOPLIST_FILE: Configuration/Phone-Debug-Info.plist
         Release:
+          CODE_SIGN_ENTITLEMENTS: Configuration/Phone-Release.entitlements
           INFOPLIST_FILE: Configuration/Phone-Release-Info.plist
 
   OboloiPhoneTests:

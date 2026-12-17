@@ -58,6 +58,10 @@ final class PhoneSync {
     /// The last of the safety backups.
     var backup: BackupEntry? { library?.iCloudBackups.first }
 
+    var setupStep: CloudSetupStep {
+        CloudSetupStep(isOn: isOn, status: status, hasReview: review != nil, remoteError: remoteError)
+    }
+
     // MARK: The library
 
     /// It was read: sync goes on where it was on.

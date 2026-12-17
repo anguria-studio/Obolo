@@ -1,8 +1,8 @@
 # Obolo privacy policy
 
-Last updated December 15, 2026.
+Last updated December 17, 2026.
 
-Obolo is a macOS subscription tracker from Anguria Studio. Your library starts on your Mac. Obolo requires no Obolo account and sends no analytics or crash reports to Anguria Studio. Anguria Studio does not use Obolo data for advertising, tracking or sale.
+Obolo is a subscription tracker for Mac and iPhone from Anguria Studio. Your library starts on your device. Obolo requires no Obolo account and sends no analytics or crash reports to Anguria Studio. Anguria Studio does not use Obolo data for advertising, tracking or sale.
 
 ## On your Mac
 
@@ -22,7 +22,7 @@ Obolo analyzes messages, PDFs, statements and screenshots on your Mac, using App
 
 ## Optional iCloud sync
 
-**Sync with iCloud** starts off on each Mac. Turn it on in **Settings → Data** to sync your library between Macs using the same Apple Account. Before the first merge, Obolo makes a local safety backup. If both libraries contain subscriptions, Obolo shows the proposed changes. Select **Continue** to apply them or **Cancel** to turn off sync on this Mac.
+**Sync with iCloud** starts off on each device. Select **Turn on** on the empty Home screen or use **Settings → Data** on Mac or **Settings → Sync with iCloud** on iPhone. Sync uses the same Apple Account on each device. Before the first merge, Obolo makes a local safety backup. If both libraries contain subscriptions, Obolo shows the proposed changes. Select **Continue** to apply them or **Cancel** to turn off sync on this device.
 
 Obolo uses Apple’s CloudKit to store this data in your private iCloud database:
 
@@ -30,15 +30,15 @@ Obolo uses Apple’s CloudKit to store this data in your private iCloud database
 - Categories and subscription logo images, including images you choose yourself
 - Manual exchange rates, your base currency and your default reminder lead time
 
-Obolo also uses an iCloud account identifier on your Mac to detect account changes. Appearance, launch settings, notification time, calendar selection, the **Fetch logos** setting, automatic exchange rates, dark logo variants and backup files stay outside Obolo’s iCloud sync. Anguria Studio cannot view the records in your private database. Apple handles iCloud storage under its [privacy policy](https://www.apple.com/legal/privacy/).
+Obolo also uses an iCloud account identifier on your device to detect account changes. Appearance, launch settings, notification time, calendar selection, the **Fetch logos** setting, automatic exchange rates, dark logo variants and backup files stay outside Obolo’s iCloud sync. Anguria Studio cannot view the records in your private database. Apple handles iCloud storage under its [privacy policy](https://www.apple.com/legal/privacy/).
 
-Turning **Sync with iCloud** off stops Obolo’s sync on that Mac. Your local library and the records already in iCloud remain. Other Macs with sync on can continue syncing. If you turn sync back on, Obolo can merge the retained iCloud records with your local library.
+Turning **Sync with iCloud** off stops Obolo’s sync on that device. Your local library and the records already in iCloud remain. Other devices with sync on can continue syncing. If you turn sync back on, Obolo can merge the retained iCloud records with your local library.
 
 ## Logo and exchange-rate requests
 
 **Website icons in both editions.** Obolo starts at the home page of the domain in the subscription’s Website field. If that field is empty, it uses the host from the management link. It follows redirects, looks for icon links in the page, and tries common icon paths such as `/favicon.ico`. The website can direct Obolo to another host, such as its content delivery network. Those hosts can see your IP address, the requested address and standard request headers. Obolo makes cookie-free requests directly from your Mac. Anguria Studio receives no copy of your icon requests. Obolo reads the page and icon files without running the site’s scripts.
 
-**Fetch logos.** Obolo makes logo requests only while **Fetch logos from websites** is on in **Settings → General**. In the Mac App Store edition this setting starts off. You can turn it on there, select **Allow** on the empty Home screen, or select **Turn on** in a subscription’s icon picker. Turning it on fetches missing logos across your library. In the GitHub and Homebrew editions it starts on. The setting applies to one Mac and stays out of iCloud sync and JSON backups. Turning it off stops new logo requests from that Mac, including catalog and import requests. Requests already sent may finish. Logos already downloaded stay, and subscriptions without one show their initial.
+**Fetch logos.** Obolo makes logo requests only while **Fetch logos from websites** is on. Find it in **Settings → General** on Mac or **Settings → Import & export** on iPhone. The Mac App Store edition and new iPhone libraries start with this setting off. Existing iPhone libraries with subscriptions and the GitHub and Homebrew editions start with it on. You can also allow logo requests on the empty Home screen or in a subscription’s icon picker. Turning it on fetches missing logos across your library. The setting applies to one device and stays out of iCloud sync and JSON backups. Turning it off stops new logo requests from that device, including catalog and import requests. Requests already sent may finish. Logos already downloaded stay, and subscriptions without one show their initial.
 
 **Catalog icons.** GitHub and Homebrew distribute the same direct edition. Opening New Subscription or Import can start a background download of logos for the public service catalog, even if you cancel. The list is the same for everyone and independent of your email, files and library. To disable it, turn off **Settings → General → Prefetch catalog logos**. The Mac App Store edition skips these downloads.
 

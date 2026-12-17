@@ -83,7 +83,7 @@ private struct FormPanelContent: View {
     var body: some View {
         switch panel.kind {
         case .icon:
-            FormIconPanel(draft: $draft, logo: logo, storedIcon: storedIcon, onClose: { close() })
+            FormIconPanel(draft: $draft, logo: logo, model: model, storedIcon: storedIcon, onClose: { close() })
         case .currency:
             FormCurrencyPanel(choices: choices, current: draft.currency) { code in
                 close { draft.setCurrency(code) }
@@ -291,6 +291,7 @@ private struct FormCategoryPanel: View {
 private struct FormIconPanel: View {
     @Binding var draft: SubscriptionDraft
     let logo: FormLogo
+    let model: PhoneLibrary
     /// What it opened with: going back to Logo gives a stored one back.
     let storedIcon: Icon
     let onClose: () -> Void
@@ -355,8 +356,11 @@ private struct FormIconPanel: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
-                    let title = logo.title(domain)
-                    Button { logo.fetch(domain) } label: { Text(verbatim: title) }
+                    let title = model.canFetchLogos ? logo.title(domain) : "Allow"
+                    Button {
+                        model.setFetchLogos(true)
+                        logo.fetch(domain)
+                    } label: { Text(verbatim: title) }
                         .buttonStyle(FormPillStyle(height: 30))
                         .disabled(logo.state == .fetching(domain))
                         .accessibilityLabel(Text(verbatim: title))
@@ -366,7 +370,7 @@ private struct FormIconPanel: View {
                 .padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(PhoneDS.Palette.bg300))
             }
-            Text(verbatim: note.text)
+            Text(verbatim: model.canFetchLogos || domain == nil ? note.text : "Allow website logos on this iPhone.")
                 .font(PhoneDS.font(.mono, 12))
                 .tracking(0.24)
                 .foregroundStyle(note.isProblem ? PhoneDS.Palette.warning : PhoneDS.Palette.inkMuted)

@@ -25,8 +25,13 @@ final class PhoneLibrary {
     let calendar: Calendar
     private let store: DocumentStore
     let logos: PhoneLogoFiles
-    /// Looks logos up for the form.
-    let logoFetcher: any LogoFetching
+    /// Device-only permission, independent of iCloud and restored libraries.
+    private(set) var canFetchLogos = false
+    @ObservationIgnored private let suppliedLogoFetcher: (any LogoFetching)?
+    @ObservationIgnored private lazy var networkLogoFetcher = LogoFetcher(canRequest: { [weak self] in
+        await self?.canFetchLogos == true
+    })
+    var logoFetcher: any LogoFetching { suppliedLogoFetcher ?? networkLogoFetcher }
     /// Email & file import coordinator, kept alive while sheets close.
     let mailImport = MailImport()
     /// Presentation state for the Import sheet and sheets opened from it.
@@ -63,7 +68,7 @@ final class PhoneLibrary {
     init(
         store: DocumentStore,
         logos: PhoneLogoFiles = .standard,
-        logoFetcher: any LogoFetching = LogoFetcher(),
+        logoFetcher: (any LogoFetching)? = nil,
         rateService: any RateFetching = RateService(),
         defaults: UserDefaults = .standard,
         calendar: Calendar = .autoupdatingCurrent,
@@ -72,7 +77,7 @@ final class PhoneLibrary {
     ) {
         self.store = store
         self.logos = logos
-        self.logoFetcher = logoFetcher
+        self.suppliedLogoFetcher = logoFetcher
         self.rateService = rateService
         self.defaults = defaults
         self.calendar = calendar
@@ -93,6 +98,12 @@ final class PhoneLibrary {
             defer { isLoaded = true }
             do {
                 apply(try await readDocument())
+                // Preserve the previous behavior for an existing library. Record the choice
+                // before sync can populate a new library, so relaunching cannot opt it in.
+                if defaults.object(forKey: "fetchLogos") == nil {
+                    defaults.set(!document.subscriptions.isEmpty, forKey: "fetchLogos")
+                }
+                canFetchLogos = defaults.bool(forKey: "fetchLogos")
                 // After the first figures, never before them.
                 Task { await refreshRates() }
                 if let sync { Task { await sync.libraryDidLoad() } }
@@ -552,7 +563,21 @@ final class PhoneLibrary {
 
     // MARK: Missing logos
 
-    /// How far a pass over the missing logos has come; `nil` while none runs.
+    func setFetchLogos(_ enabled: Bool) {
+        guard enabled != canFetchLogos else { return }
+        canFetchLogos = enabled
+        defaults.set(enabled, forKey: "fetchLogos")
+        logoFetchResult = nil
+        if enabled {
+            Task { await fetchMissingLogos() }
+        } else {
+            arrivedLogos.removeAll()
+            mailImport.logos.cancel()
+            mailImport.accountLogos.cancel()
+            mailImport.serviceLogos.pause()
+        }
+    }
+
     private(set) var logoFetchProgress: (done: Int, total: Int)?
     /// What the last pass came to.
     private(set) var logoFetchResult: String?
@@ -596,7 +621,7 @@ final class PhoneLibrary {
     /// Every missing logo, four at a time, each written as it lands. It goes on while the app
     /// is open; asked again meanwhile, it does nothing.
     func fetchMissingLogos() async {
-        guard logoFetchProgress == nil else { return }
+        guard canFetchLogos, logoFetchProgress == nil else { return }
         let targets = document.subscriptions.compactMap { subscription in
             logoDomain(for: subscription).map { (id: subscription.id, domain: $0) }
         }
@@ -617,13 +642,17 @@ final class PhoneLibrary {
             }
             for _ in 0..<min(4, targets.count) { addNext() }
             for await (id, found) in group {
+                guard canFetchLogos else {
+                    group.cancelAll()
+                    break
+                }
                 if let found, await applyLogo(found, to: id) { fetched += 1 } else { failed += 1 }
                 logoFetchProgress = (fetched + failed, targets.count)
                 addNext()
             }
         }
         logoFetchProgress = nil
-        logoFetchResult = Self.words(fetched: fetched, failed: failed)
+        if canFetchLogos { logoFetchResult = Self.words(fetched: fetched, failed: failed) }
     }
 
     static func words(fetched: Int, failed: Int) -> String {
@@ -797,7 +826,7 @@ final class PhoneLibrary {
     /// A logo came through iCloud, which doesn't carry its dark version: its site is asked for
     /// one, one site at a time.
     func logoDidArrive(for id: Subscription.ID) {
-        guard !arrivedLogos.contains(id) else { return }
+        guard canFetchLogos, !arrivedLogos.contains(id) else { return }
         arrivedLogos.append(id)
         guard arrivedLogosTask == nil else { return }
         arrivedLogosTask = Task { [weak self] in

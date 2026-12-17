@@ -62,6 +62,7 @@ struct PhoneSyncTests {
     private static let now = Date(timeIntervalSince1970: 1_796_000_000)
     private static let entitlements: [String: Any] = [
         "com.apple.developer.icloud-container-environment": "Development",
+        "com.apple.developer.icloud-services": ["CloudKit"],
         "com.apple.developer.icloud-container-identifiers": ["iCloud.studio.anguria.obolo"],
     ]
 
@@ -123,7 +124,7 @@ struct PhoneSyncTests {
 
     // MARK: Environment
 
-    @Test("Only Development, only with the container, only in the zone of its own")
+    @Test("Only the signed environment's zone, with CloudKit and the Obolo container")
     func environment() {
         let right = CloudEnvironment(entitlements: Self.entitlements)
         #expect(right?.name == "Development" && right?.zone == "OboloPhoneDev" && CloudKitRecordCodec.zoneName == "OboloPhoneDev")
@@ -131,6 +132,13 @@ struct PhoneSyncTests {
         var other = Self.entitlements
         other["com.apple.developer.icloud-container-environment"] = "Production"
         #expect(CloudEnvironment(entitlements: other) == nil)
+        let production = CloudEnvironment(entitlements: other, zone: "OboloData")
+        #expect(production?.stateFileName == "cloud-sync-Production-OboloData.json")
+        #expect(production?.deviceFileName != right?.deviceFileName)
+        #expect(CloudEnvironment(entitlements: other, zone: "OboloValidation38") == nil)
+        other["com.apple.developer.icloud-services"] = []
+        #expect(CloudEnvironment(entitlements: other, zone: "OboloData") == nil)
+        other = Self.entitlements
         other["com.apple.developer.icloud-container-environment"] = nil
         #expect(CloudEnvironment(entitlements: other) == nil && CloudEnvironment(entitlements: nil) == nil)
         other = Self.entitlements
@@ -203,6 +211,33 @@ struct PhoneSyncTests {
         _ = try await setUp(in: setup)
         #expect(!setup.sync.isOn)
         #expect(await setup.service.starts.count == 2)
+    }
+
+    @Test("Empty Home counts only a working sync and loads the Mac library after opt-in")
+    func emptyHome() async throws {
+        let setup = try await setUp([])
+        let sync = setup.sync
+        #expect(sync.setupStep == .off)
+        await sync.turnOn()
+        await sync.settle()
+        #expect(sync.backup != nil && sync.setupStep == .syncing)
+        let report = try #require(await setup.service.report)
+        await report(CloudSyncSnapshot(phase: .paused))
+        #expect(sync.setupStep == .retry)
+        await report(CloudSyncSnapshot(phase: .paused, requiresAccountApproval: true))
+        #expect(sync.setupStep == .review)
+        let base = SyncedDocument(document: setup.library.document)
+        var remote = base
+        let plan = Self.one("From Mac")
+        remote.subscriptions = [SyncedSubscription(plan)]
+        await setup.service.stage(base: base, remote: remote, id: UUID())
+        await setup.service.replayRemoteChanges(approving: nil)
+        await report(CloudSyncSnapshot(phase: .current, lastSuccessfulSyncAt: Self.now))
+        #expect(sync.setupStep == .on && sync.review == nil)
+        #expect(try await setup.store.load().subscriptions.map(\.id) == [plan.id])
+        #expect(!setup.library.canFetchLogos)
+        await sync.turnOff()
+        #expect(sync.setupStep == .off)
     }
 
     @Test("Without a backup nothing starts")

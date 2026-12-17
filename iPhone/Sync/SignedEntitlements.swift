@@ -1,4 +1,5 @@
 import Foundation
+import OboloCore
 
 /// The entitlements an executable was signed with, read from its own signature. iOS has no
 /// call for them, and the profile beside it lists what it may have, not what it has.
@@ -42,8 +43,7 @@ enum SignedEntitlements {
     }
 }
 
-/// Where this build may sync. Only Development, for now: anything else, and a build that
-/// doesn't say, doesn't sync at all.
+/// Only a matching signature and zone may start sync. Development never uses the Mac zone.
 struct CloudEnvironment: Equatable, Sendable {
     let name: String
     let zone: String
@@ -53,10 +53,10 @@ struct CloudEnvironment: Equatable, Sendable {
 
     init?(entitlements: [String: Any]?, zone: String = CloudKitRecordCodec.zoneName) {
         let containers = entitlements?["com.apple.developer.icloud-container-identifiers"] as? [String]
-        guard let name = entitlements?["com.apple.developer.icloud-container-environment"] as? String, name == "Development",
-              containers?.contains(CloudKitSyncService.containerIdentifier) == true,
-              // Neither the Mac's data nor its tests'.
-              zone == "OboloPhoneDev"
+        let services = entitlements?["com.apple.developer.icloud-services"] as? [String]
+        guard let name = entitlements?["com.apple.developer.icloud-container-environment"] as? String,
+              containers?.contains(CloudKitSyncService.containerIdentifier) == true, services?.contains("CloudKit") == true,
+              (name == "Development" && zone == "OboloPhoneDev") || (name == "Production" && zone == "OboloData")
         else { return nil }
         self.name = name
         self.zone = zone
@@ -64,4 +64,7 @@ struct CloudEnvironment: Equatable, Sendable {
 
     /// Of this environment and this zone: another build can't go on from it.
     var stateFileName: String { "cloud-sync-\(name)-\(zone).json" }
+
+    /// An existing Debug opt-in must never start a production sync on upgrade.
+    var deviceFileName: String { name == "Development" ? DeviceStateStore.fileName : "device-Production.json" }
 }

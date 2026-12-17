@@ -144,6 +144,14 @@ struct CloudLookTests {
         #expect(look.phase == .idle)
     }
 
+    @Test("A failed local merge stops looking even while CloudKit is syncing")
+    func failedMerge() {
+        var look = looking()
+        look.started()
+        look.update(isOn: true, status: CloudSyncSnapshot(phase: .syncing), hasReview: false, remoteError: "Disk full", now: start + 1)
+        #expect(look.phase == .failed)
+    }
+
     @Test("Turned off meanwhile, or a review to make, ends it")
     func endedOtherwise() {
         var look = looking()
