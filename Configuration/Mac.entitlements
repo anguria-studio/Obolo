@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The document and icon files live in the App Group container. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.studio.anguria.obolo</string>
+	</array>
+	<key>com.apple.developer.aps-environment</key>
+	<string>development</string>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>iCloud.studio.anguria.obolo</string>
+	</array>
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+
+	<!-- CalendarSync writes one recurring event per subscription. -->
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
+
+	<!-- CSV import/export and the backup/restore panels. Read-write because
+	     Export CSV and Back up… write to wherever the user picks. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+
+	<!-- Outbound access for website logos, exchange rates and user-initiated
+	     read-only IMAP scans. See https://anguria.studio/obolo/privacy/ for the edition defaults. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>

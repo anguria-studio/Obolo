@@ -42,17 +42,17 @@ jobs:
           while IFS= read -r file; do
             [[ -z "$file" ]] && continue
             case "$file" in
-              project-iphone.yml|Configuration/Phone*|OboloiPhone.xcodeproj/*|iPhone/PrivacyInfo.xcprivacy|ci_scripts/*|scripts/check-iphone-release.sh|scripts/install-xcodegen.sh|.github/workflows/ci.yml)
+              project-iphone.yml|Configuration/Phone*|OboloiPhone.xcodeproj/*|Apps/iPhone/Resources/PrivacyInfo.xcprivacy|ci_scripts/*|Scripts/check-iphone-release.sh|Scripts/install-xcodegen.sh|.github/workflows/ci.yml)
                 verify_iphone_packaging=true ;;
             esac
             case "$file" in
-              Configuration/Phone*|iPhone/*|iPhoneTests/*|iPhoneUITests/*|PhoneValidation/*|PhoneValidationTests/*|project-iphone.yml|project-phone-validation.yml|OboloiPhone.xcodeproj/*|ci_scripts/*)
+              Configuration/Phone*|Apps/iPhone/*|Tools/SyncValidation/*|project-iphone.yml|project-sync-validation.yml|OboloiPhone.xcodeproj/*|ci_scripts/*)
                 ;;
-              .github/workflows/ci.yml|Core/*|Shared/*|Import/*|MacImport/*|Configuration/*|licenses/*|App/*|AppTests/*|Obolo.entitlements|project.yml)
+              .github/workflows/ci.yml|Packages/*|Shared/*|Configuration/*|licenses/*|Apps/Mac/*|project.yml)
                 verify_intel=true ;;
-              Tools/*|MailPreview/*|MailPreviewTests/*|project-direct.yml|project-store.yml|scripts/*)
+              Tools/*|project-direct.yml|project-store.yml|Scripts/*)
                 ;;
-              docs/*|design/*|TestFlight/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
+              Docs/*|Design/*|TestFlight/*|.vale/*|.vale.ini|.gitignore|.mcp.json|README.md|CHANGELOG.md|LICENSE)
                 ;;
               *)
                 # Unknown top-level path: run verification rather than risk skipping a needed check.
@@ -77,7 +77,7 @@ jobs:
         run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
 
       - name: Test Core
-        run: swift test --package-path Core
+        run: swift test --package-path Packages/Core
 
       - name: Generate the Mac project
         run: |
@@ -101,12 +101,12 @@ jobs:
 
       - name: Check generated iPhone project is up to date
         run: |
-          ./scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen"
+          ./Scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-iphone.yml
           git diff --exit-code OboloiPhone.xcodeproj/project.pbxproj
 
       - name: Check iPhone Release build settings and plists
-        run: ./scripts/check-iphone-release.sh --project
+        run: ./Scripts/check-iphone-release.sh --project
 
   # Heavy macos-26 arm64 checks run on main pushes and manual dispatches, not on every PR push.
   verify-arm64:
@@ -117,7 +117,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Test Core
-        run: swift test --package-path Core
+        run: swift test --package-path Packages/Core
 
       - name: Test the backup comparison command
         run: swift test --package-path Tools/CompareBackups
@@ -142,11 +142,11 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Build Core for the iOS simulator
-        working-directory: Core
+        working-directory: Packages/Core
         run: xcodebuild -scheme OboloCore -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
       - name: Install XcodeGen
-        run: ./scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen"
+        run: ./Scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen"
 
       - name: Generate the iPhone project
         run: |
@@ -156,7 +156,7 @@ jobs:
         run: |
           xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhone -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/phone" CODE_SIGNING_ALLOWED=NO build
-          ./scripts/check-iphone-release.sh --project --app "$RUNNER_TEMP/phone/Build/Products/Release-iphoneos/Obolo.app"
+          ./Scripts/check-iphone-release.sh --project --app "$RUNNER_TEMP/phone/Build/Products/Release-iphoneos/Obolo.app"
 
       - name: Test the iPhone app on a simulator
         run: |
@@ -180,15 +180,15 @@ jobs:
           xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneTests \
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
-      - name: Build the iPhone validation app
+      - name: Build the sync validation app
         run: |
-          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-phone-validation.yml
-          xcodebuild -project OboloPhoneValidation.xcodeproj -scheme OboloPhoneValidation \
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project-sync-validation.yml
+          xcodebuild -project OboloSyncValidation.xcodeproj -scheme OboloSyncValidation \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 
-      - name: Test the iPhone validation model
+      - name: Test the sync validation model
         run: |
-          xcodebuild -project OboloPhoneValidation.xcodeproj -scheme OboloPhoneValidationTests \
+          xcodebuild -project OboloSyncValidation.xcodeproj -scheme OboloSyncValidationTests \
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
   distribution:
@@ -268,4 +268,4 @@ jobs:
 
       - name: Test signing and verifying a disposable update
         if: matrix.project == 'OboloDirect'
-        run: python3 scripts/test_direct_release.py "$RUNNER_TEMP/packages"
+        run: python3 Scripts/test_direct_release.py "$RUNNER_TEMP/packages"
