@@ -1,6 +1,6 @@
 #!/usr/bin/env swift
 //
-// Generates the 18 pt quarter-dial template for the macOS menu bar.
+// Generates the 18 pt stacked template for the macOS menu bar.
 // The app icon itself is compiled directly from Shared/Resources/AppIcon.icon.
 //
 // Run with: swift Scripts/make-icons.swift
@@ -17,14 +17,27 @@ for directory in [assets, menuBarSet] {
     try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
 }
 
+// MARK: - Geometry (18 × 18 points, y down)
+
+func slab(y: CGFloat, thickness t: CGFloat) -> CGPath {
+    let path = CGMutablePath()
+    path.addLines(between: [
+        CGPoint(x: 2, y: y + 3), CGPoint(x: 9, y: y), CGPoint(x: 16, y: y + 3),
+        CGPoint(x: 16, y: y + 3 + t), CGPoint(x: 9, y: y + 6 + t), CGPoint(x: 2, y: y + 3 + t),
+    ])
+    path.closeSubpath()
+    return path
+}
+
+let top = slab(y: 1.0, thickness: 1.8)
+let middle = slab(y: 4.6, thickness: 1.8)
+let base = slab(y: 8.2, thickness: 3.2)
+// Clear twice the gap width so the stroke extends 1.4 pt beyond the slab.
+let gap: CGFloat = 1.4
+
 // MARK: - Render
 
 let side = 18
-let center = CGPoint(x: 9, y: 9)
-
-func circle(radius: CGFloat) -> CGRect {
-    CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-}
 
 for scale in [1, 2] {
     let pixels = side * scale
@@ -40,18 +53,34 @@ for scale in [1, 2] {
     context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
     context.setShouldAntialias(true)
 
-    context.setFillColor(NSColor.black.cgColor)
-    context.addEllipse(in: circle(radius: 8))
-    context.addEllipse(in: circle(radius: 6.86))
-    context.fillPath(using: .evenOdd)
-    context.fillEllipse(in: circle(radius: 1.94))
+    // Cut out the slabs above this one, leaving a transparent gap around each.
+    func draw(_ shape: CGPath, clearing above: [CGPath]) {
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        context.setFillColor(NSColor.black.cgColor)
+        context.addPath(shape)
+        context.fillPath()
+        context.setBlendMode(.clear)
+        context.setLineJoin(.round)
+        context.setLineWidth(gap * 2)
+        for path in above {
+            context.addPath(path)
+            context.drawPath(using: .fillStroke)
+        }
+        context.setBlendMode(.normal)
+        context.endTransparencyLayer()
+    }
 
-    // Flat ends at twelve and three o’clock leave a 1 pt gap to the outer ring.
-    context.setStrokeColor(NSColor.black.cgColor)
-    context.setLineCap(.butt)
-    context.setLineWidth(2.17)
-    context.addArc(center: center, radius: 4.775, startAngle: -.pi / 2, endAngle: 0, clockwise: false)
-    context.strokePath()
+    // Each slab on its own layer, then composited at its opacity.
+    for (shape, alpha, above) in [
+        (base, CGFloat(0.55), [top, middle]),
+        (middle, CGFloat(0.75), [top]),
+        (top, CGFloat(1.0), []),
+    ] {
+        context.saveGState()
+        context.setAlpha(alpha)
+        draw(shape, clearing: above)
+        context.restoreGState()
+    }
 
     guard let image = context.makeImage() else { exit(1) }
     let representation = NSBitmapImageRep(cgImage: image)
