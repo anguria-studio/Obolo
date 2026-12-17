@@ -14,9 +14,9 @@ configFiles:
 
 packages:
   OboloCore:
-    path: Core
+    path: Packages/Core
   OboloImport:
-    path: Import
+    path: Packages/Import
   swift-nio-imap:
     url: https://github.com/apple/swift-nio-imap
     exactVersion: 0.5.0
@@ -25,7 +25,7 @@ targets:
   Obolo:
     type: application
     platform: macOS
-    # `App/Info.plist` is generated from the properties below, and it is tracked because
+    # `Apps/Mac/Resources/Info.plist` is generated from the properties below, and it is tracked because
     # the target reads it as a file.
     #
     # `LSUIElement: false` is deliberate and has to stay false. Obolo hides and shows
@@ -35,7 +35,7 @@ targets:
     # makes that promotion impossible — the process is an agent for its whole life — so
     # the Dock icon would never come back.
     info:
-      path: App/Info.plist
+      path: Apps/Mac/Resources/Info.plist
       properties:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -49,10 +49,11 @@ targets:
             CFBundleURLSchemes:
               - studio.anguria.obolo
     sources:
-      - path: App
+      - path: Apps/Mac/Sources
+      # The direct edition supplies its own Info.plist. Never copy the base plist as an asset.
+      - path: Apps/Mac/Resources
+        excludes: [Info.plist]
       - path: Shared
-      - path: MacImport
-        excludes: ["*.entitlements", "*.applescript"]
       - path: licenses/SwiftNIO-IMAP.txt
         buildPhase: resources
     dependencies:
@@ -75,7 +76,7 @@ targets:
         # in an open panel.
         ENABLE_APP_SANDBOX: YES
         ENABLE_HARDENED_RUNTIME: YES
-        CODE_SIGN_ENTITLEMENTS: Obolo.entitlements
+        CODE_SIGN_ENTITLEMENTS: Configuration/Mac.entitlements
 
         # Signing defaults come from Configuration/Signing.xcconfig (ad-hoc for open-source
         # builds, or your Apple Development team via gitignored Configuration/LocalSigning.xcconfig).
@@ -90,15 +91,14 @@ targets:
     sources:
       # Compile the application code without its entry point. This keeps the tests
       # hostless, so they cannot open a window or load the live application container.
-      - path: App
+      - path: Apps/Mac/Sources
         excludes:
           - OboloApp.swift
-          - Info.plist
-          - Resources/AppIcon.icon
-      - path: AppTests
+      - path: Apps/Mac/Tests
+      - path: Apps/Mac/Resources
+        excludes: [Info.plist]
       - path: Shared
-      - path: MacImport
-        excludes: ["*.entitlements", "*.applescript"]
+        excludes: [Resources/AppIcon.icon]
     dependencies:
       - package: OboloCore
         product: OboloCore
@@ -114,15 +114,15 @@ targets:
         BUNDLE_LOADER: ""
         ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS: YES
 
-  MailPreviewTests:
+  ImportTests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - MailPreviewTests
-      # The logo fetcher and its offline blank-icon test; `MailPreviewTests/LogoJudgeForTests.swift`
+      - Apps/Mac/ImportTests
+      # The logo fetcher and its offline blank-icon test; `Apps/Mac/ImportTests/LogoJudgeForTests.swift`
       # stands in for the app's platform judge.
-      - Shared/LogoFetcher.swift
-      - AppTests/LogoBlankIconTests.swift
+      - Shared/Services/LogoFetcher.swift
+      - Apps/Mac/Tests/LogoBlankIconTests.swift
     dependencies:
       - package: OboloCore
         product: OboloCore
@@ -157,8 +157,8 @@ schemes:
   Obolo Import Tests:
     build:
       targets:
-        MailPreviewTests: [test]
+        ImportTests: [test]
     test:
       config: Debug
       targets:
-        - MailPreviewTests
+        - ImportTests

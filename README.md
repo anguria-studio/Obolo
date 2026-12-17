@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/obolo-icon.png" width="96" height="96" alt="">
+  <img src="Docs/images/obolo-icon.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">Obolo</h1>
@@ -23,8 +23,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
-    <img src="docs/images/home-light.png" width="560" alt="Obolo’s Home screen with sample subscriptions. Monthly spending totals €129.41, with €23.40 in payments still due in August.">
+    <source media="(prefers-color-scheme: dark)" srcset="Docs/images/home-dark.png">
+    <img src="Docs/images/home-light.png" width="560" alt="Obolo’s Home screen with sample subscriptions. Monthly spending totals €129.41, with €23.40 in payments still due in August.">
   </picture>
 </p>
 
@@ -47,11 +47,11 @@ You can also install Obolo with Homebrew.
 brew install --cask anguria-studio/tap/obolo
 ```
 
-To explore an example, drop the [sample CSV](design/fixtures/sample.csv) onto the Obolo window. Review the rows in the import preview before adding them. In **Home**, select **Subscriptions** and click a name to see its renewal date and price history.
+To explore an example, drop the [sample CSV](Design/fixtures/sample.csv) onto the Obolo window. Review the rows in the import preview before adding them. In **Home**, select **Subscriptions** and click a name to see its renewal date and price history.
 
 ## Your data
 
-Obolo saves your library on your Mac. It requires no Obolo account and collects no telemetry. See the [privacy policy](docs/privacy.md) for what leaves your Mac and how to manage your data.
+Obolo saves your library on your Mac. It requires no Obolo account and collects no telemetry. See the [privacy policy](https://anguria.studio/obolo/privacy/) for what leaves your Mac and how to manage your data.
 
 | Feature | How it uses your data |
 | --- | --- |
@@ -63,6 +63,22 @@ Obolo saves your library on your Mac. It requires no Obolo account and collects 
 
 ## Development
 
+### Where to find things
+
+| Folder | Contents |
+| --- | --- |
+| [Apps/Mac](Apps/Mac) | Mac window, menu bar, preferences and import interface. The app tests live in [Tests](Apps/Mac/Tests) and the separate Obolo Import Tests scheme uses [ImportTests](Apps/Mac/ImportTests). |
+| [Apps/iPhone](Apps/iPhone) | iPhone screens and integration code. [Tests](Apps/iPhone/Tests) checks the logic on macOS. [UITests](Apps/iPhone/UITests) drives the app in the simulator. |
+| [Packages/Core](Packages/Core) | Billing, renewal schedules, storage and subscription editing rules. |
+| [Packages/Import](Packages/Import) | Import engine for mail, receipts and statements. Both packages have their own Swift tests. |
+| [Shared](Shared) | Services, sync, drawing code, fonts and app icon used by both apps. |
+| [Tools](Tools) | [SyncValidation](Tools/SyncValidation) is a separate iPhone app for [two-device sync checks](Docs/iphone-sync-validation.md). [CompareBackups](Tools/CompareBackups) compares exported libraries. |
+| [Scripts](Scripts) | Build, test and distribution scripts. The Python test verifies signed Mac updates using disposable files. |
+
+Each app keeps its Swift files in **Sources** and platform-specific assets in **Resources**. For example, the iPhone subscription form has [rules](Apps/iPhone/Sources/Form/FormRules.swift), [unit tests](Apps/iPhone/Tests/FormRulesTests.swift) and [UI tests](Apps/iPhone/UITests/FormUITests.swift).
+
+### Mac app
+
 Building the app requires XcodeGen and Xcode with the macOS 26 SDK or later. On Sequoia, use Xcode 26.3 on macOS 15.6 or later. From the repository root, generate the project and open it in Xcode.
 
 ```sh
@@ -71,11 +87,11 @@ xcodegen generate
 open Obolo.xcodeproj
 ```
 
-Choose the **Obolo** scheme and press **⌘R**. A signed run requires a development profile for the app ID `studio.anguria.obolo`, its App Group `group.studio.anguria.obolo` and its CloudKit container `iCloud.studio.anguria.obolo`. Edit build settings in [project.yml](project.yml), which XcodeGen uses to create the Xcode project.
+Choose the **Obolo** scheme and press **⌘R**. For signed builds, copy [the example](Configuration/LocalSigning.xcconfig.example) to `Configuration/LocalSigning.xcconfig` and enter your team ID. A signed run requires a development profile for the app ID `studio.anguria.obolo`, its App Group `group.studio.anguria.obolo` and its CloudKit container `iCloud.studio.anguria.obolo`. Edit build settings in [project.yml](project.yml), which XcodeGen uses to create the Xcode project.
 
 ### iPhone app
 
-The iPhone app in `iPhone/` requires iOS 26 or later and keeps its library in Application Support. Generate its project and run the **OboloiPhone** scheme on an iPhone simulator or device.
+The iPhone app in `Apps/iPhone/` requires iOS 26 or later and keeps its library in Application Support. Generate its project and run the **OboloiPhone** scheme on an iPhone simulator or device.
 
 ```sh
 xcodegen generate --spec project-iphone.yml
@@ -96,17 +112,19 @@ xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneUITests \
   -destination 'id=<simulator-UDID>' -testLanguage en -testRegion GB test
 ```
 
-### Run the Mac tests
+### Run the Mac and package tests
 
-Both suites run without signing credentials. The app tests run without opening Obolo or reading your library.
+The following suites run without signing credentials. The app tests run without opening Obolo or reading your library.
 
 ```sh
-swift test --package-path Core
+swift test --package-path Packages/Core
+swift test --package-path Packages/Import
+swift test --package-path Tools/CompareBackups
 xcodebuild -project Obolo.xcodeproj -scheme Obolo \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+xcodebuild -project Obolo.xcodeproj -scheme 'Obolo Import Tests' \
+  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 ```
-
-The [Swift package](Core/Sources/OboloCore) contains the billing calculations, renewal schedule, importers and subscription editor model. The [shared sources](Shared) contain the CloudKit service, rate refresh queue and other code used by both apps. The [Mac app](App) and [iPhone app](iPhone) each supply their own views and platform integrations.
 
 [CI](.github/workflows/ci.yml) runs Core and Mac app tests on macOS 15 and 26. The iPhone job builds for Release, runs the model tests on macOS, compiles the full UI test target and runs selected UI tests on an iOS simulator. Separate jobs archive both Mac distribution editions without signing.
 
@@ -116,20 +134,20 @@ The [Swift package](Core/Sources/OboloCore) contains the billing calculations, r
 To check the iOS build locally, run this from the repository root with the iOS simulator SDK installed.
 
 ```sh
-(cd Core && xcodebuild -scheme OboloCore -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build)
+(cd Packages/Core && xcodebuild -scheme OboloCore -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build)
 ```
 
 If you change the CSV export format, regenerate the sample and review its diff.
 
 ```sh
-(cd Core && OBOLO_REGENERATE_FIXTURES=1 swift test --filter sampleFixtureIsCurrent)
+(cd Packages/Core && OBOLO_REGENERATE_FIXTURES=1 swift test --filter sampleFixtureIsCurrent)
 ```
 
-To package a signed development build, run these scripts in order. See the [distribution guide](docs/distribution.md) for Developer ID and Mac App Store archives.
+To package a signed development build, run these scripts in order. See the [distribution guide](Docs/distribution.md) for Developer ID and Mac App Store archives.
 
 ```sh
-scripts/build-release.sh
-scripts/make-dmg.sh
+Scripts/build-release.sh
+Scripts/make-dmg.sh
 ```
 
 </details>
@@ -140,4 +158,4 @@ Obolo’s design draws heavily on the work of **Maxim Kuznetsov**. [@disarto_max
 
 ## License
 
-Obolo uses the [MIT License](LICENSE). The bundled Geist and Geist Mono fonts have their own [SIL Open Font License](App/Resources/Fonts/Geist-OFL.txt). The direct-download edition includes [Sparkle and its notices](licenses/Sparkle.txt).
+Obolo uses the [MIT License](LICENSE). The bundled Geist and Geist Mono fonts have their own [SIL Open Font License](Shared/Resources/Fonts/Geist-OFL.txt). The direct-download edition includes [Sparkle and its notices](licenses/Sparkle.txt).

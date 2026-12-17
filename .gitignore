@@ -3,6 +3,7 @@ Obolo.xcodeproj/
 OboloDirect.xcodeproj/
 OboloStore.xcodeproj/
 OboloPhoneValidation.xcodeproj/
+OboloSyncValidation.xcodeproj/
 OboloMailPreview.xcodeproj/
 
 # Xcode Cloud discovers the iPhone project and schemes before the post-clone hook regenerates them.
@@ -26,7 +27,7 @@ dist/
 Configuration/LocalSigning.xcconfig
 
 # Real personal data. Never commit.
-design/fixtures/private/
+Design/fixtures/private/
 BACKLOG.local.md
 
 # Local planning documents and Claude workspace settings
@@ -36,5 +37,5 @@ BACKLOG.local.md
 /.claude/
 
 # Design handoff stays local.
-design/*
-!design/fixtures/
+Design/*
+!Design/fixtures/

@@ -8,7 +8,7 @@ let package = Package(
         .executable(name: "obolo-compare-backups", targets: ["OboloCompareBackups"])
     ],
     dependencies: [
-        .package(path: "../../Core")
+        .package(path: "../../Packages/Core")
     ],
     targets: [
         .executableTarget(
