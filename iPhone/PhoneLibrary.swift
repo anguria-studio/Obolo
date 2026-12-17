@@ -332,6 +332,15 @@ final class PhoneLibrary {
         return version
     }
 
+    /// A new row gets its own logo filename at save time, even when copied.
+    /// Edits keep the draft as the baseline so a synced icon wins over a late lookup.
+    @discardableResult
+    func applyFormLogo(
+        _ logo: FormLogo.Found, to saved: Subscription, from draft: SubscriptionDraft, replacing original: Subscription?
+    ) async -> Bool {
+        await applyLogo(logo, to: saved.id, expectedIcon: original == nil ? saved.icon : draft.icon)
+    }
+
     /// Gives a saved subscription the logo that was still being looked up when it was
     /// saved, unless it has been given another icon since.
     @discardableResult

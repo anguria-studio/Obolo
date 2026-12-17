@@ -277,10 +277,10 @@ struct SubscriptionFormSheet: View {
                 onSaved?(saved)
                 // One still being looked up arrives after the form has closed.
                 if let pending {
-                    Task { [logo, model] in
+                    Task { [logo, model, original] in
                         await pending.value
                         if let found = logo.foundLater(for: prepared, saved: withSave) {
-                            await model.applyLogo(found, to: saved.id, expectedIcon: prepared.icon)
+                            await model.applyFormLogo(found, to: saved, from: prepared, replacing: original)
                         }
                     }
                 }

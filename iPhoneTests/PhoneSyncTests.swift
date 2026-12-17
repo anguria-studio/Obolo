@@ -411,7 +411,7 @@ struct PhoneSyncTests {
 
         let logo = FormLogo.Found(domain: "new.com", logo: PhoneLogoTests.png(64), dark: nil)
         let saved = try await library.save(edit, replacing: original, logo: found ? logo : nil)
-        #expect(await !library.applyLogo(logo, to: original.id, expectedIcon: edit.icon))
+        #expect(await !library.applyFormLogo(logo, to: saved, from: edit, replacing: original))
         #expect(saved.icon == icon && saved.website == "new.com")
         #expect(!library.logos.has(PhoneLogoFiles.filename(for: original.id)))
         #expect(try await setup.store.load().subscription(id: original.id)?.icon == icon)
@@ -460,7 +460,7 @@ struct PhoneSyncTests {
         try store.storeArrived(imageData: uploaded, for: original.id)
         let logo = FormLogo.Found(domain: "new.com", logo: PhoneLogoTests.png(64), dark: nil, syncedVersion: version)
         let saved = try await library.save(edit, replacing: original, logo: logo)
-        #expect(await !library.applyLogo(logo, to: original.id, expectedIcon: edit.icon))
+        #expect(await !library.applyFormLogo(logo, to: saved, from: edit, replacing: original))
         #expect(saved.icon == .image(filename) && saved.website == "new.com")
         #expect(try store.containsArrivedImage(uploaded, for: original.id))
 

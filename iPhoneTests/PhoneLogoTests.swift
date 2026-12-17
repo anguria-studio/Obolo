@@ -184,6 +184,35 @@ struct PhoneLogoTests {
         await model.applyLogo(found, to: UUID())
     }
 
+    @Test("A duplicate receives its new website's logo after Save without changing the original")
+    func duplicatePendingLogo() async throws {
+        let fetcher = SuspendedLookup()
+        let (model, files, folder) = try await library(fetcher: fetcher)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        await model.setFetchLogos(true)?.value
+        let oldLogo = Self.png(64), newLogo = Self.png(96)
+        let source = try await model.save(draft("old.com"), logo: .init(domain: "old.com", logo: oldLogo, dark: nil))
+        var copy = model.editDraft(model.duplicate(source))
+        copy.websiteText = "new.com"
+        let form = FormLogo(fetcher: model.logoFetcher, original: source)
+        form.websiteSettled(copy)
+        let pending = try #require(form.lookupUnderWay(for: copy))
+        var started = fetcher.started.stream.makeAsyncIterator()
+        _ = await started.next()
+        let withSave = form.logo(for: copy)
+        let saved = try await model.save(copy, copying: source, logo: withSave)
+        let store = LogoStore(directory: files.directory)
+        #expect(saved.icon != copy.icon)
+        #expect(try store.containsArrivedImage(oldLogo, for: saved.id))
+
+        await fetcher.release(logo: newLogo)
+        await pending.value
+        let found = try #require(form.foundLater(for: copy, saved: withSave))
+        #expect(await model.applyFormLogo(found, to: saved, from: copy, replacing: nil))
+        #expect(try store.containsArrivedImage(newLogo, for: saved.id))
+        #expect(try store.containsArrivedImage(oldLogo, for: source.id))
+    }
+
     @Test("Allow after iCloud fills only the missing dark variants and skips the open editor")
     func lateOptIn() async throws {
         let fetcher = StubFetcher(logo: Self.png(64), dark: Self.png(48))
@@ -249,21 +278,21 @@ struct PhoneLogoTests {
     private actor SuspendedLookup: LogoFetching {
         let started = AsyncStream<Void>.makeStream()
         private var calls = 0
-        private var wait: CheckedContinuation<Void, Never>?
+        private var wait: CheckedContinuation<Data?, Never>?
 
         func fetchWithDarkVariant(domain: String, allowGoogleFallback: Bool) async -> (logo: Data?, dark: Data?) {
             calls += 1
             if calls == 1 {
-                await withCheckedContinuation {
+                let logo = await withCheckedContinuation {
                     wait = $0
                     started.continuation.yield(())
                 }
-                return (nil, nil)
+                return (logo, nil)
             }
             return (PhoneLogoTests.png(64), nil)
         }
 
-        func release() { wait?.resume() }
+        func release(logo: Data? = nil) { wait?.resume(returning: logo) }
         func fetchDarkVersion(domain: String) async -> Data? { nil }
     }
 
