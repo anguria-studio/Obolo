@@ -82,8 +82,8 @@ private struct FormPanelContent: View {
 
     var body: some View {
         switch panel.kind {
-        case .icon:
-            FormIconPanel(draft: $draft, logo: logo, model: model, storedIcon: storedIcon, onClose: { close() })
+        case .icon(let subscription):
+            FormIconPanel(draft: $draft, logo: logo, model: model, editedID: subscription.id, storedIcon: storedIcon, onClose: { close() })
         case .currency:
             FormCurrencyPanel(choices: choices, current: draft.currency) { code in
                 close { draft.setCurrency(code) }
@@ -292,6 +292,7 @@ private struct FormIconPanel: View {
     @Binding var draft: SubscriptionDraft
     let logo: FormLogo
     let model: PhoneLibrary
+    let editedID: Subscription.ID
     /// What it opened with: going back to Logo gives a stored one back.
     let storedIcon: Icon
     let onClose: () -> Void
@@ -358,7 +359,7 @@ private struct FormIconPanel: View {
                     .accessibilityElement(children: .combine)
                     let title = model.canFetchLogos ? logo.title(domain) : "Allow"
                     Button {
-                        model.setFetchLogos(true)
+                        model.setFetchLogos(true, excluding: editedID)
                         logo.fetch(domain)
                     } label: { Text(verbatim: title) }
                         .buttonStyle(FormPillStyle(height: 30))

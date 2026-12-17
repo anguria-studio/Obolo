@@ -184,12 +184,16 @@ protocol CloudSyncService: Sendable {
     /// brought. It may be asked at any time, and decides itself whether one is due.
     func fetchLatest() async
 
+    /// A push is evidence of new work even if a foreground refresh just finished.
+    func fetchForPush() async throws
+
     /// Stops network work without deleting local data or the durable sync state.
     func stop() async
 }
 
 extension CloudSyncService {
     func fetchLatest() async {}
+    func fetchForPush() async throws { await fetchLatest() }
 
     @discardableResult
     func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice) async -> Bool {

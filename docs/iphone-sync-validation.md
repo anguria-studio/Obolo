@@ -46,4 +46,12 @@ The Mac and iPhone 15 both ran 27.2.1. Testing began on build revision `c144014`
 
 The shared adapter now pauses for approval when CloudKit reports that an established zone is missing. A signed Mac regression runner supplied an established local sync history for a separate, never-created Development zone. One real CloudKit send returned `zoneNotFound`. The corrected adapter paused for approval, retained all three local record identities and the pending save, and left the zone absent. This exercised the error and pause without a second zone deletion. Automated tests cover pending deletions, a prior user deletion of a zone and the fresh-zone creation path.
 
-**Remaining check.** The Mac can report **Up to date** after it misses an iPhone change. A passing automatic-delivery retest should show the iPhone’s creation and deletion arriving on the Mac without a diagnostic refresh.
+## Remaining delivery checks for Release
+
+The earlier run missed an iPhone change while the Mac reported **Up to date**. Later builds check for changes when the Mac wakes or comes forward. A successful foreground refresh alone does not establish that background delivery works.
+
+Use the signed TestFlight app and a production-signed Mac build with the same disposable Apple Account, both in the private `OboloData` zone. The validation pair above and the Debug iPhone app use different zones. Use only disposable test subscriptions and record the build numbers, timestamps and actual changes on each device.
+
+1. Keep the Mac active. Create, edit and delete a subscription on iPhone, waiting for each change to appear on Mac before the next action. Record whether each arrives without a diagnostic refresh, relaunch or focus change.
+2. With reminders allowed on iPhone, send the app to the background without force-quitting it. Change a test payment on the Mac. Verify the updated reminder or inspect device logs for delivery and completion before reopening the iPhone app. Record any change that appears only on foregrounding separately.
+3. Repeat with the phone app launched in the background by the system, when available. Verify the library and reminders update without an interactive launch. If no background notification arrives, record the check as unobserved.

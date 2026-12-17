@@ -241,6 +241,25 @@ struct DataTests {
         func fetchDarkVersion(domain: String) async -> Data? { nil }
     }
 
+    @Test("Recovery respects a saved logo choice and sets the default only when absent", arguments: [true, false, nil] as [Bool?])
+    func logoRecovery(choice: Bool?) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DocumentStore(url: root.appending(path: DocumentStore.fileName))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        if let choice { defaults.set(choice, forKey: "fetchLogos") }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: store.url)
+        let library = PhoneLibrary(store: store, logoFetcher: NoLogos(), rateService: RatesOffline(), defaults: defaults)
+        await library.load()
+        #expect(library.loadError != nil && library.canFetchLogos == (choice ?? false))
+        var backup = StoreDocument.initial()
+        backup.subscriptions = [Subscription(name: "Restored", categoryID: Category.fallbackID, price: 1, currency: "EUR", cycle: .monthly)]
+        try await library.restore(DocumentStore.encode(backup))
+        #expect(library.canFetchLogos == (choice ?? true))
+        #expect(defaults.bool(forKey: "fetchLogos") == library.canFetchLogos)
+    }
+
     @Test("Logo consent stays on this iPhone and gates import and website requests")
     func logoOptIn() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

@@ -51,7 +51,7 @@ struct DataPage: View {
                 }
             }
             SettingsSection(title: "Logos", note: "\(model.canFetchLogos ? model.logosNote : "Downloaded logos stay on this iPhone.")") {
-                Toggle(isOn: Binding(get: { model.canFetchLogos }, set: model.setFetchLogos)) {
+                Toggle(isOn: Binding(get: { model.canFetchLogos }, set: { model.setFetchLogos($0) })) {
                     Text("Fetch logos from websites")
                         .font(PhoneDS.font(.sans, 15))
                         .foregroundStyle(PhoneDS.Palette.ink)

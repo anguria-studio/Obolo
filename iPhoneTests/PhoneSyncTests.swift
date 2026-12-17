@@ -12,6 +12,9 @@ private actor FakeSync: CloudSyncService {
     private(set) var resolved: [SyncRecordID] = []
     private(set) var stops = 0
     private(set) var latest = 0
+    private(set) var pushFetches = 0
+    var pushDelay: Duration = .zero
+    func delayPush() { pushDelay = .seconds(10) }
     private(set) var replays = 0
     private(set) var receive: CloudSyncRemoteChangeHandler?
     private(set) var report: CloudSyncStatusHandler?
@@ -30,6 +33,11 @@ private actor FakeSync: CloudSyncService {
 
     func localDocumentDidSave(_ snapshot: CloudSyncLocalSnapshot) { saved.append(snapshot) }
     func fetchLatest() { latest += 1 }
+    func fetchForPush() async throws {
+        pushFetches += 1
+        try await Task.sleep(for: pushDelay)
+        await replayRemoteChanges(approving: nil)
+    }
     func resolveConflict(_ reviewed: SyncConflict, choice: SyncConflictChoice, keeping: SyncRateChoice?) -> Bool {
         resolved.append(reviewed.recordID)
         return true
@@ -88,7 +96,8 @@ struct PhoneSyncTests {
     }
 
     private func setUp(
-        _ subscriptions: [Subscription] = [one("Here")], isOn: Bool = false, entitlements: [String: Any]? = entitlements, in existing: Setup? = nil
+        _ subscriptions: [Subscription] = [one("Here")], isOn: Bool = false, entitlements: [String: Any]? = entitlements,
+        in existing: Setup? = nil, load: Bool = true
     ) async throws -> Setup {
         let setup = existing ?? Setup()
         if existing == nil {
@@ -109,6 +118,7 @@ struct PhoneSyncTests {
             store: setup.store, logos: PhoneLogoFiles(directory: setup.root.appending(path: "Icons", directoryHint: .isDirectory)),
             rateService: RatesStub([:], asOf: Self.now), defaults: UserDefaults(suiteName: UUID().uuidString)!, sync: sync
         ) { Self.now }
+        guard load else { return setup }
         await setup.library.load()
         await sync.libraryDidLoad()
         await sync.settle()
@@ -627,6 +637,54 @@ struct PhoneSyncTests {
         let copy = try trace.copyForExport()
         defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
         #expect(try String(contentsOf: copy, encoding: .utf8) == text)
+    }
+
+    @Test("A cold push loads the opted-in library, applies the change, and waits for reminders")
+    func coldPush() async throws {
+        let setup = try await setUp([], isOn: true, load: false)
+        let reminders = PhoneReminders(center: NoReminderCenter(), delay: .milliseconds(10))
+        var scheduled: [Subscription.ID] = []
+        let library = try #require(setup.library)
+        library.didApply = { [weak library] in
+            reminders.reschedule {
+                scheduled = library?.document.subscriptions.map(\.id) ?? []
+                return library?.ledger
+            }
+        }
+        let base = SyncedDocument(document: try await setup.store.load())
+        var remote = base
+        let fromMac = Self.one("From Mac")
+        remote.subscriptions = [SyncedSubscription(fromMac)]
+        await setup.service.stage(base: base, remote: remote)
+        #expect(await setup.sync.receivePush(reminders: reminders) == .newData)
+        #expect(try await setup.store.load().subscriptions.map(\.id) == [fromMac.id])
+        #expect(scheduled == [fromMac.id])
+        #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
+        #expect(await setup.service.pushFetches == 2)
+        #expect(setup.made == 1)
+    }
+
+    @Test("A stale push respects opt-out and account approval, and a slow fetch has a deadline")
+    func pushGuards() async throws {
+        let setup = try await setUp([], load: false)
+        let reminders = PhoneReminders(center: NoReminderCenter())
+        #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
+        #expect(!setup.library.isLoaded && setup.made == 0)
+        await setup.library.load()
+        await setup.sync.libraryDidLoad()
+        await setup.sync.turnOn()
+        await setup.sync.settle()
+        let report = try #require(await setup.service.report)
+        await report(CloudSyncSnapshot(phase: .paused, requiresAccountApproval: true))
+        #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
+        #expect(await setup.service.pushFetches == 0)
+        await report(CloudSyncSnapshot(phase: .current))
+        await setup.service.delayPush()
+        #expect(await setup.sync.receivePush(reminders: reminders, limit: .milliseconds(100)) == .failed)
+        #expect(await setup.service.pushFetches == 1)
+        await setup.sync.turnOff()
+        #expect(await setup.sync.receivePush(reminders: reminders) == .noData)
+        #expect(await setup.service.pushFetches == 1)
     }
 
     @Test("Coming forward looks once more only while sync is on")

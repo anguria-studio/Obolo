@@ -105,7 +105,56 @@ final class PhoneSync {
         Task { await service.fetchLatest() }
     }
 
-    /// Waits for the calls made so far: for tests.
+    enum PushResult: Sendable { case newData, noData, failed }
+
+    /// Leave time to return to iOS even when a CloudKit operation ignores cancellation.
+    func receivePush(reminders: PhoneReminders, limit: Duration = .seconds(25)) async -> PushResult {
+        let (results, continuation) = AsyncStream<PushResult>.makeStream()
+        let work = Task {
+            let result = await fetchForPush()
+            await reminders.run?.value
+            continuation.yield(result)
+            continuation.finish()
+        }
+        let timeout = Task {
+            try await Task.sleep(for: limit)
+            continuation.finish()
+        }
+        defer {
+            work.cancel()
+            timeout.cancel()
+        }
+        var iterator = results.makeAsyncIterator()
+        return await iterator.next() ?? .failed
+    }
+
+    private func fetchForPush() async -> PushResult {
+        guard environment != nil, let library else { return .noData }
+        do {
+            if !library.isLoaded {
+                // A stale notification must not start a disabled library on a cold launch.
+                guard try await deviceStore.load().cloudSyncEnabled else { return .noData }
+                await library.load(inBackground: true)
+            }
+            guard library.isLoaded, library.loadError == nil else { return .failed }
+            let before = library.document
+            // Serialize with an in-flight foreground load or opt-in.
+            await libraryDidLoad()
+            guard isOn, let session, let service else { return localError == nil ? .noData : .failed }
+            // Wait for start, but keep the network fetch out of the local save queue.
+            await settle()
+            guard self.session == session, !status.requiresAccountApproval, review == nil else { return .noData }
+            try Task.checkCancellation()
+            try await service.fetchForPush()
+            guard self.session == session else { return .noData }
+            if library.document != before { return .newData }
+            return status.phase == .failed || remoteError != nil ? .failed : .noData
+        } catch {
+            return .failed
+        }
+    }
+
+    /// Waits for the calls made so far.
     func settle() async { await calls.enqueue {}.value }
 
     // MARK: Actions
