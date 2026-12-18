@@ -2,7 +2,6 @@ import CoreGraphics
 import CoreText
 import Foundation
 import OboloCore
-import PDFKit
 import Testing
 @testable import OboloImport
 
@@ -480,24 +479,43 @@ import Testing
 
     // MARK: A guessed date
 
-    /// A PDF with or without its own creation date.
-    static func pdf(_ pages: [String], created: Date?) throws -> Data {
-        let document = try #require(PDFDocument(data: Self.pdf(pages)))
-        var attributes = document.documentAttributes ?? [:]
-        attributes[PDFDocumentAttribute.creationDateAttribute] = created
-        document.documentAttributes = attributes
-        return try #require(document.dataRepresentation())
+    /// Write the invoice bytes directly. On macOS 26, saving through PDFKit can
+    /// leave the original creation timestamp even when we change or remove it.
+    private static func invoicePDF(creationDate: String?) -> Data {
+        let text = "BT /F1 12 Tf 40 800 Td (Fernhill Water) Tj 0 -16 Td (Total 38,20 EUR) Tj ET"
+        let metadata = creationDate.map { "/CreationDate (\($0))" } ?? ""
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+                + "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream",
+            "<< \(metadata) >>",
+        ]
+        var pdf = "%PDF-1.4\n"
+        let size = objects.count + 1
+        var xref = "xref\n0 \(size)\n0000000000 65535 f \n"
+        for (index, object) in objects.enumerated() {
+            xref += String(format: "%010ld 00000 n \n", pdf.utf8.count)
+            pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let start = pdf.utf8.count
+        pdf += xref + "trailer\n<< /Size \(size) /Root 1 0 R /Info 6 0 R >>\nstartxref\n\(start)\n%%EOF\n"
+        return Data(pdf.utf8)
     }
 
     @Test func thePDFsOwnDateIsRealAndTheFilesDateAGuess() async throws {
         let reader = Self.reader(document: [Self.evidence()])
-        let dated = try Self.pdf(["Fernhill Water\nTotal 38,20 EUR"], created: Fixture.day("2026-07-20"))
+        let dated = Self.invoicePDF(creationDate: "D:20260720000000Z")
+        #expect(PDFText.read(dated, pages: 1)?.created == Fixture.day("2026-07-20"))
         let fromPDF = try #require(await reader.read(dated, name: "dated.pdf", fileDate: Fixture.day("2026-09-01"), url: nil).evidence.first)
         #expect(fromPDF.date == Fixture.day("2026-07-20"))
         #expect(fromPDF.file?.dateIsGuess == false)
 
-        let undated = try Self.pdf(["Fernhill Water\nTotal 38,20 EUR"], created: nil)
-        #expect(PDFText.read(undated, pages: 1)?.created == nil)
+        let undated = Self.invoicePDF(creationDate: nil)
+        let undatedText = try #require(PDFText.read(undated, pages: 1))
+        #expect(undatedText.created == nil)
         let fromFile = try #require(await reader.read(undated, name: "undated.pdf", fileDate: Fixture.day("2026-09-01"), url: nil).evidence.first)
         #expect(fromFile.date == Fixture.day("2026-09-01"))
         #expect(fromFile.file?.dateIsGuess == true)
