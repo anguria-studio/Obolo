@@ -341,6 +341,32 @@ final class FormUITests: XCTestCase {
         expectClosed(app)
     }
 
+    func testSameDayReminderSurvivesEditing() {
+        let app = launch()
+        edit(app, "Old monthly")
+        let reminder = app.buttons["form-Remind me"]
+        if !reminder.isHittable { app.scrollViews["form-scroll"].swipeUp() }
+        XCTAssertTrue(reminder.waitForHittable())
+        XCTAssertEqual(reminder.value as? String, "2 days")
+        reminder.tap()
+        let sameDay = app.buttons["panel-On the day"]
+        XCTAssertTrue(sameDay.waitForHittable())
+        XCTAssertTrue(app.buttons["panel-2 days"].isSelected)
+        XCTAssertTrue(app.buttons["panel-Off"].isHittable)
+        sameDay.tap()
+        XCTAssertTrue(reminder.waitForValue("On the day"))
+        app.buttons["form-save"].tap()
+        expectClosed(app)
+
+        XCTAssertTrue(app.buttons["detail-edit"].waitForHittable())
+        app.buttons["detail-edit"].tap()
+        XCTAssertTrue(reminder.waitForValue("On the day"))
+        if !reminder.isHittable { app.scrollViews["form-scroll"].swipeUp() }
+        reminder.tap()
+        XCTAssertTrue(sameDay.waitForSelected())
+        XCTAssertFalse(app.buttons["panel-Off"].isSelected)
+    }
+
     func testMoreOptions() {
         let app = launch()
         new(app)
@@ -366,8 +392,10 @@ final class FormUITests: XCTestCase {
         app.buttons["day-none"].tap()
         XCTAssertTrue(app.pickerWheels.firstMatch.waitForNonExistence(timeout: 2))
         XCTAssertEqual(value(app, "Trial ends"), "Optional")
-        app.buttons["1 week"].tap()
-        XCTAssertTrue(app.buttons["1 week"].isSelected)
+        app.buttons["form-Remind me"].tap()
+        XCTAssertTrue(app.buttons["panel-1 week"].waitForHittable())
+        app.buttons["panel-1 week"].tap()
+        XCTAssertTrue(app.buttons["form-Remind me"].waitForValue("1 week"))
         app.scrollViews["form-scroll"].swipeUp()
         app.switches["form-estimate"].firstMatch.tap()
         app.buttons["form-save"].tap()

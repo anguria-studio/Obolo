@@ -148,6 +148,14 @@ struct RemindersTests {
         #expect(first?.fire == Self.at(2026, 3, 13, 9) && first?.identifier.hasSuffix(".lead") == true)
     }
 
+    @Test("On the day overrides an advance reminder without turning reminders off")
+    func sameDayOverride() {
+        let one = Self.one("A", anchor: Self.at(2026, 1, 20), lead: 0)
+        let plan = ReminderPlan.reminders(for: Self.ledger([one], now: Self.at(2026, 3, 10), lead: 2))
+        #expect(plan.first?.fire == Self.at(2026, 3, 20, 9))
+        #expect(plan.allSatisfy { $0.identifier.hasSuffix(".today") })
+    }
+
     @Test("The soonest 60 of a full library, in order, each its own")
     func soonest() {
         let many = (0..<20).map { Self.one("S\($0)", anchor: Self.at(2026, 1, 1 + $0)) }
