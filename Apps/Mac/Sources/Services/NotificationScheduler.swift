@@ -125,9 +125,9 @@ final class NotificationScheduler: SchedulerHook {
                 isEstimate: summary.isEstimate, paymentMethod: summary.subscription.paymentMethod
             )
 
-            // The lead reminder. Skipped when the charge is today, because the
-            // due-today notification below says the same thing better.
-            if summary.daysUntil != 0,
+            // A zero-day lead fires on the payment date, even if scheduled days earlier.
+            let onPaymentDay = lead == 0 || summary.daysUntil == 0
+            if !onPaymentDay,
                let leadDate = calendar.date(byAdding: .day, value: -lead, to: nextPayment),
                let fire = ReminderWords.time(settings.notificationTime, on: leadDate, calendar: calendar),
                fire > now {
@@ -141,9 +141,7 @@ final class NotificationScheduler: SchedulerHook {
                 ))
             }
 
-            // Due today, if the hour has not already gone by. A reminder posted at
-            // 09:00 for a charge that lands today is the last useful moment to cancel.
-            if summary.daysUntil == 0,
+            if onPaymentDay,
                let fire = ReminderWords.time(settings.notificationTime, on: nextPayment, calendar: calendar),
                fire > now {
                 requests.append(request(

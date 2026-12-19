@@ -812,7 +812,6 @@ struct SubscriptionForm: View {
                     HStack {
                         FormLabel("Remind me", isFocused: false)
                         Spacer()
-                        // Four segments, and a fifth for a lead that has none of its own.
                         let reminderSwitch = SubscriptionReminderSwitch(
                             stored: draft.reminderLeadDays,
                             defaultLead: model.document.settings.defaultReminderLeadDays
@@ -823,7 +822,7 @@ struct SubscriptionForm: View {
                             onSelect: { draft.reminderLeadDays = $0 },
                             accessibilityLabel: "Remind me",
                             itemHeight: 24,
-                            itemPadding: 10,
+                            itemPadding: reminderSwitch.segments.count > 5 ? 8 : 10,
                             trackFill: DS.Palette.bg100
                         )
                     }

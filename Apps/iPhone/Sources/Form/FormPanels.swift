@@ -4,12 +4,13 @@ import SwiftUI
 /// A panel the form opened.
 struct FormPanel: Identifiable {
     enum Anchor: Hashable {
-        case icon, currency, category, repeats
+        case icon, currency, category, repeats, reminder
     }
 
     enum Kind {
         case icon(Subscription)
         case currency, category, repeats
+        case reminder(SubscriptionReminderSwitch)
     }
 
     let id = UUID()
@@ -23,15 +24,17 @@ struct FormPanel: Identifiable {
     }
 
     fileprivate var edge: HorizontalAlignment {
-        if case .repeats = kind { return .trailing }
-        return .leading
+        switch kind {
+        case .repeats, .reminder: .trailing
+        case .icon, .currency, .category: .leading
+        }
     }
 
     fileprivate var gap: CGFloat {
         switch kind {
         case .icon: 9
         case .currency: 8
-        case .category, .repeats: 6
+        case .category, .repeats, .reminder: 6
         }
     }
 }
@@ -94,6 +97,17 @@ private struct FormPanelContent: View {
                     draft.categoryID = id
                 }
             } onClose: { close() }
+        case .reminder(let reminders):
+            FormListPanel(title: "Remind me", identifier: "reminder-panel", onClose: { close() }) {
+                ForEach(reminders.segments, id: \.days) { option in
+                    let isCurrent = option.days == reminders.selected
+                    PanelRow(title: option.title, isCurrent: isCurrent, hasLine: option.days != Subscription.noReminder, picks: true) {
+                        close {
+                            if !isCurrent { draft.reminderLeadDays = option.days }
+                        }
+                    }
+                }
+            }
         case .repeats:
             FormListPanel(title: "Repeats", identifier: "repeats-panel", onClose: { close() }) {
                 ForEach(FormCycle.Choice.allCases, id: \.self) { choice in

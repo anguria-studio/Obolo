@@ -12,19 +12,17 @@ struct SubscriptionReminderSwitch {
     let segments: [Segment]
     let selected: Int
 
-    /// The four segments the switch always has.
-    private static let standardSegments = [
-        Segment(days: Subscription.noReminder, title: "Off"),
-        Segment(days: 1, title: "1 day"),
-        Segment(days: 2, title: "2 days"),
-        Segment(days: 7, title: "1 week")
-    ]
+    var selectedTitle: String { Self.segmentTitle(days: selected) }
+
+    private static let standardSegments = [Subscription.noReminder, 0, 1, 2, 7].map {
+        Segment(days: $0, title: segmentTitle(days: $0))
+    }
 
     /// The Remind me switch for a stored lead (`nil` uses `defaultLead`, the default
     /// from Settings › Reminders).
     ///
     /// The lit segment is always the lead that applies. When that lead has no standard
-    /// segment (on the day, 3 or 14 days from Settings, or 5 from an older document), one
+    /// segment (3 or 14 days from Settings, or 5 from an older document), one
     /// more segment shows it, in its numeric place. It goes when a standard segment is
     /// picked. Showing it writes nothing: only a pick sets `reminderLeadDays`.
     init(stored: Int?, defaultLead: Int) {

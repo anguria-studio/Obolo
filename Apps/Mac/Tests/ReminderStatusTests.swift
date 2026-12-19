@@ -37,6 +37,27 @@ struct ReminderStatusTests {
         #expect(requests(for: plan, today: day(2026, 8, 1)) == 0)
     }
 
+    @Test("On the day schedules one payment-day reminder, including when set in advance", arguments: [25, 28])
+    func sameDayReminder(scheduledOn: Int) throws {
+        var document = StoreDocument.initial()
+        document.settings.defaultReminderLeadDays = 2
+        document.settings.notificationTime = DateComponents(hour: 10, minute: 15)
+        document.subscriptions = [
+            Subscription(
+                name: "Music", categoryID: OboloCore.Category.unknown.id, price: 10, currency: "EUR",
+                cycle: .monthly, anchorDate: BillingDay(isoDate: "2026-08-28"), reminderLeadDays: 0
+            )
+        ]
+        let ledger = Ledger(document: document, today: day(2026, 11, scheduledOn), calendar: calendar)
+        let reminders = NotificationScheduler.requests(for: ledger)
+        #expect(reminders.count == 1)
+        let reminder = try #require(reminders.first)
+        #expect(reminder.content.title == "Music renews today")
+        let trigger = try #require(reminder.trigger as? UNCalendarNotificationTrigger)
+        let expected = DateComponents(year: 2026, month: 11, day: 28, hour: 10, minute: 15)
+        #expect(calendar.date(from: trigger.dateComponents) == calendar.date(from: expected))
+    }
+
     @Test("A reminder uses the announced price and its From date instead of the old billing day")
     func reminderUsesPriceChangeDate() throws {
         let first = BillingDay(isoDate: "2026-08-30")!

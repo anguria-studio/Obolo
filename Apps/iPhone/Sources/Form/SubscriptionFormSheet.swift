@@ -780,17 +780,11 @@ struct SubscriptionFormSheet: View {
                 if draft.status == .trial {
                     dayRow("Trial ends", .trialEnds)
                 }
-                FormRow("Remind me") {
-                    let reminders = SubscriptionReminderSwitch(
-                        stored: draft.reminderLeadDays, defaultLead: model.document.settings.defaultReminderLeadDays
-                    )
-                    HStack {
-                        Spacer(minLength: 0)
-                        FormSegments(
-                            options: reminders.segments.map { ($0.days, $0.title) }, selection: reminders.selected, label: "Remind me"
-                        ) { draft.reminderLeadDays = $0 }
-                            .frame(maxWidth: reminders.segments.count > 4 ? .infinity : 232)
-                    }
+                let reminders = SubscriptionReminderSwitch(
+                    stored: draft.reminderLeadDays, defaultLead: model.document.settings.defaultReminderLeadDays
+                )
+                FormButtonRow("Remind me", value: reminders.selectedTitle, onFrame: track(.reminder)) {
+                    show(.reminder(reminders), at: .reminder)
                 }
                 FormRow("Account page") {
                     FormTextField(text: $draft.manageURLText, prompt: "Optional", face: .mono)
