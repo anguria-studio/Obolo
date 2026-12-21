@@ -1,6 +1,8 @@
 import Foundation
 import OboloCore
+import OboloImport
 import Testing
+import UserNotifications
 
 /// Keeps what it is given, as the system does. `slow` lets another run overtake one.
 private actor FakeCenter: ReminderCenter {
@@ -34,6 +36,33 @@ private actor FakeCenter: ReminderCenter {
 @MainActor
 @Suite("Reminders on the phone")
 struct RemindersTests {
+    enum Tap: CaseIterable {
+        case payment, importFinished, dismissal, malformed
+    }
+
+    @Test("A notification response finishes on the main thread, including ignored actions", arguments: Tap.allCases)
+    func notificationResponse(_ tap: Tap) async {
+        let route = ReminderRoute()
+        let responder = ReminderTaps(route: route)
+        let id = UUID()
+        let completedOnMain = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                let action = tap == .dismissal ? UNNotificationDismissActionIdentifier : UNNotificationDefaultActionIdentifier
+                let userInfo: [AnyHashable: Any] = switch tap {
+                case .payment, .dismissal: ["subscriptionID": id.uuidString]
+                case .importFinished: [MailFinderPresentation.endNoticeKey: true]
+                case .malformed: ["subscriptionID": "bad-id"]
+                }
+                responder.respond(actionIdentifier: action, userInfo: userInfo) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        #expect(completedOnMain)
+        #expect(route.subscription == (tap == .payment ? id : nil))
+        #expect(route.wantsImport == (tap == .importFinished))
+    }
+
     @Test("A reminder waits for forms and dismissal, then opens the latest available subscription")
     func routesAfterDismissal() {
         let route = ReminderRoute()
