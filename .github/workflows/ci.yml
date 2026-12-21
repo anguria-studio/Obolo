@@ -199,7 +199,7 @@ jobs:
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
 
       - name: Run all iPhone UI tests
-        if: inputs.full_iphone_ui
+        if: ${{ !cancelled() && inputs.full_iphone_ui && steps.iphone_ui.outputs.device != '' }}
         run: |
           xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneUITests \
             -destination "id=${{ steps.iphone_ui.outputs.device }}" -parallel-testing-enabled NO \
