@@ -13,13 +13,6 @@ final class DetailUITests: XCTestCase {
         return app
     }
 
-    private func open(_ app: XCUIApplication, _ name: String) {
-        let card = app.revealSubscription(name)
-        XCTAssertTrue(card.waitForHittable())
-        card.tap()
-        XCTAssertTrue(app.staticTexts["detail-name"].waitForLabel(name))
-    }
-
     /// The list of cancelled ones, or All.
     private func show(_ app: XCUIApplication, cancelled: Bool) {
         let back = app.buttons["all-back"]
@@ -41,7 +34,7 @@ final class DetailUITests: XCTestCase {
 
     func testOpensAndCloses() {
         let app = launch()
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
         let readout = app.descendants(matching: .any)["detail-readout"]
         XCTAssertTrue(readout.label.hasPrefix("AI tools, \(testNumber(121.71, fractionDigits: 2, in: app))"), readout.label)
         XCTAssertTrue(readout.label.hasSuffix("/ yr"), readout.label)
@@ -55,7 +48,7 @@ final class DetailUITests: XCTestCase {
         app.buttons["detail-close"].tap()
         expectClosed(app)
         // Swiped down.
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
         app.dismissSheet(from: app.staticTexts["detail-name"])
         expectClosed(app)
     }
@@ -65,7 +58,7 @@ final class DetailUITests: XCTestCase {
         for name in ["Access left", "Cancelled", "Domain", "Estimate", "Large yearly", "No date", "No rate at all", "Old monthly", "Quarterly", "Trial", "Weekly box"] {
             let inactive = ["Access left", "Cancelled"].contains(name)
             show(app, cancelled: inactive)
-            open(app, name)
+            app.openSubscription(name)
             XCTAssertEqual(app.descendants(matching: .any)["detail-history"].exists, name != "No date")
             XCTAssertEqual(app.buttons["Account page"].exists, name == "Old monthly")
             // The card always ends with the reminder, "Off" when none comes.
@@ -155,7 +148,7 @@ final class DetailUITests: XCTestCase {
 
     func testAPaymentLightsAndGoesOut() {
         let app = launch()
-        open(app, "Large yearly")
+        app.openSubscription("Large yearly")
         let history = app.descendants(matching: .any)["detail-history"]
         XCTAssertTrue(history.waitForHittable())
         // The strip's blocks run down from the left: the one at the left end is paid.
@@ -183,7 +176,7 @@ final class DetailUITests: XCTestCase {
 
     func testEditingReturnsToDetailWithTheNewValues() {
         let app = launch()
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
         app.buttons["detail-edit"].tap()
         XCTAssertTrue(app.staticTexts["form-title"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.staticTexts["form-title"].label, "Edit")
@@ -203,7 +196,7 @@ final class DetailUITests: XCTestCase {
     private func more(_ app: XCUIApplication, _ row: String) {
         app.buttons["detail-more"].tap()
         let action = app.buttons["panel-\(row)"]
-        XCTAssertTrue(action.waitForHittable())
+        XCTAssertTrue(action.waitForExistence(timeout: 8), row)
         action.tap()
         XCTAssertTrue(action.waitForNonExistence(timeout: 3))
     }
@@ -223,7 +216,7 @@ final class DetailUITests: XCTestCase {
 
     func testReminderWaitsForAnEditedDraft() {
         let app = launch("mixed", ["-reminderOnReturn", "Domain"])
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
         more(app, "Duplicate")
         let name = app.textFields["form-name"]
         XCTAssertTrue(name.waitForHittable())
@@ -247,7 +240,7 @@ final class DetailUITests: XCTestCase {
 
     func testDuplicate() {
         let app = launch()
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
         more(app, "Duplicate")
         XCTAssertTrue(app.textFields["form-name"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.textFields["form-name"].value as? String, "Dollar plan copy")
@@ -267,7 +260,7 @@ final class DetailUITests: XCTestCase {
 
     func testCancelAndReactivate() {
         let app = launch()
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
         more(app, "Mark as cancelled…")
         XCTAssertTrue(app.buttons["cancel-confirm"].waitForExistence(timeout: 2))
         app.buttons["Keep"].tap()
@@ -286,7 +279,7 @@ final class DetailUITests: XCTestCase {
         expectClosed(app)
         XCTAssertFalse(app.buttons["Dollar plan"].exists)
         show(app, cancelled: true)
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
         more(app, "Reactivate")
         XCTAssertTrue(app.buttons["form-save"].waitForExistence(timeout: 3))
         app.buttons["form-save"].tap()
@@ -296,9 +289,8 @@ final class DetailUITests: XCTestCase {
 
     /// The action buttons are hidden from VoiceOver in favour of custom actions
     /// on the card. Touch the revealed button at its position in the list.
-    private func swipeAction(_ app: XCUIApplication, card: XCUIElement, delete: Bool = false) {
-        XCTAssertTrue(card.waitForHittable())
-        let frame = card.frame
+    private func swipeAction(_ app: XCUIApplication, card name: String, delete: Bool = false) {
+        let frame = app.revealSubscription(name).frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: frame.maxX - 35, dy: frame.midY))
         let action = origin.withOffset(CGVector(dx: frame.maxX - (delete ? 35 : 111), dy: frame.midY))
@@ -309,25 +301,23 @@ final class DetailUITests: XCTestCase {
 
     func testSwipeKeepLeavesSubscriptionActive() {
         let app = launch()
-        let card = app.buttons["Dollar plan"].firstMatch
-        swipeAction(app, card: card)
+        swipeAction(app, card: "Dollar plan")
         let confirm = app.buttons["cancel-confirm"]
         XCTAssertTrue(confirm.waitForHittable())
         app.buttons["Keep"].tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 3))
-        swipeAction(app, card: card, delete: true)
+        swipeAction(app, card: "Dollar plan", delete: true)
         let alert = app.alerts["Delete Dollar plan?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 3))
         alert.buttons["Keep"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
     }
 
     func testSwipeReactivationWaitsForConfirmation() {
         let app = launch()
         show(app, cancelled: true)
-        let card = app.buttons["Access over"].firstMatch
-        swipeAction(app, card: card)
+        swipeAction(app, card: "Access over")
         let save = app.buttons["form-save"]
         XCTAssertTrue(save.waitForHittable())
         save.tap()
@@ -337,12 +327,13 @@ final class DetailUITests: XCTestCase {
         app.buttons["form-close"].tap()
         XCTAssertTrue(save.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons["all-back"].exists)
-        XCTAssertTrue(card.waitForHittable())
+        app.openSubscription("Access over")
+        XCTAssertTrue(app.descendants(matching: .any)["detail-readout"].label.contains("Cancelled"))
     }
 
     func testDelete() {
         let app = launch()
-        open(app, "Dollar plan")
+        app.openSubscription("Dollar plan")
         more(app, "Delete…")
         let alert = app.alerts["Delete Dollar plan?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 2))
@@ -370,14 +361,14 @@ final class DetailUITests: XCTestCase {
         app.chartPoint(x: 201 + 120 * sin(angle), y: 186 - 120 * cos(angle)).tap()
         XCTAssertTrue(rail.waitUntil(selected))
         app.tabBars.buttons["All"].firstMatch.tap()
-        open(app, "Cloud storage 1")
+        app.openSubscription("Cloud storage 1")
         more(app, "Delete…")
         app.alerts.firstMatch.buttons["Delete"].tap()
         expectClosed(app)
         app.tabBars.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(rail.waitUntil(selected), rail.value as? String ?? "")
         app.tabBars.buttons["All"].firstMatch.tap()
-        open(app, "AI tools 2")
+        app.openSubscription("AI tools 2")
         more(app, "Mark as cancelled…")
         app.buttons["cancel-confirm"].tap()
         XCTAssertTrue(app.buttons["cancel-confirm"].waitForNonExistence(timeout: 3))

@@ -46,10 +46,15 @@ final class SettingsUITests: XCTestCase {
         let chooseFile = app.buttons["settings-Choose a file"]
         chooseFile.tap()
 
-        let cancel = app.buttons.matching(NSPredicate(format: "label == %@", "Cancel")).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        // Files can take several seconds to start. Its Cancel control can be exposed as Other.
+        let picker = app.searchFields.firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 30))
+        let cancel = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Cancel'")).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         cancel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(chooseFile.waitForHittable())
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+        expectTitle(app, "Restore")
+        XCTAssertTrue(chooseFile.waitForHittable(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 

@@ -30,16 +30,26 @@ extension XCUIApplication {
     }
 
     @MainActor
-    func revealSubscription(_ name: String) -> XCUIElement {
-        let card = buttons[name].firstMatch
+    func revealSubscription(_ name: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let list = scrollViews["subscriptions-list"]
-        for _ in 0..<6 {
+        let card = list.buttons[name].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5), file: file, line: line)
+        // Wait for the transition before deciding to scroll past a visible card.
+        for attempt in 0...6 {
             let bar = tabBars.firstMatch
             let bottom = bar.exists ? bar.frame.minY : frame.maxY
-            if card.isHittable, card.frame.maxY <= bottom { break }
-            list.swipeUp(velocity: .slow)
+            if card.exists, card.frame.maxY <= bottom, card.waitForHittable(timeout: 8) { return card }
+            if attempt < 6 { list.swipeUp(velocity: .slow) }
         }
+        XCTFail("Could not reach the subscription card for \(name)", file: file, line: line)
         return card
+    }
+
+    @MainActor
+    func openSubscription(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
+        revealSubscription(name, file: file, line: line).tap()
+        let title = staticTexts["detail-name"]
+        XCTAssertTrue(title.wait(for: \.label, toEqual: name, timeout: 8), name, file: file, line: line)
     }
 
     @MainActor
@@ -60,7 +70,7 @@ extension XCUIElement {
 
     @MainActor
     func waitForHittable(timeout: TimeInterval = 3) -> Bool {
-        waitUntil(NSPredicate(format: "hittable == true"), timeout: timeout)
+        wait(for: \.isHittable, toEqual: true, timeout: timeout)
     }
 
     @MainActor
