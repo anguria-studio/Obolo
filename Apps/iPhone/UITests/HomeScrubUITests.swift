@@ -115,7 +115,10 @@ final class HomeScrubUITests: XCTestCase {
             "-fixture", "mixed", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ])
         let readout = app.descendants(matching: .any)["home-readout"].firstMatch
-        XCTAssertTrue(readout.waitForHittable(timeout: 10))
+        // The readout and card are static accessibility groups. Exercise the gestures
+        // directly, since XCTest may not find an activation point for either group.
+        XCTAssertTrue(readout.waitForExistence(timeout: 10))
+        expectReadout(app, startsWith: "Per month")
         let scroll = app.scrollViews["home-scroll"]
         XCTAssertTrue(scroll.exists)
 
@@ -127,18 +130,27 @@ final class HomeScrubUITests: XCTestCase {
         let card = app.descendants(matching: .any)["home-card"].firstMatch
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.exists)
+        expectMonth(app, TestDay.month)
         for _ in 0..<3 where card.frame.maxY > tabBar.frame.minY {
-            scroll.swipeUp()
+            scroll.swipeUp(velocity: .slow)
         }
-        XCTAssertTrue(card.waitForHittable())
+        XCTAssertFalse(card.frame.isEmpty)
+        XCTAssertGreaterThanOrEqual(card.frame.minY, scroll.frame.minY)
         XCTAssertLessThanOrEqual(card.frame.maxY, tabBar.frame.minY)
 
         let rail = app.descendants(matching: .any)["home-rail"].firstMatch
         XCTAssertTrue(rail.isHittable)
         let restingValue = rail.value as? String ?? ""
         XCTAssertTrue(restingValue.hasSuffix("none selected"))
-        app.chartPoint(x: 320, y: 186).tap()
-        XCTAssertTrue(rail.waitUntil(NSPredicate(format: "NOT (value CONTAINS %@)", "none selected")))
+        func selectSubscription() {
+            app.chartPoint(x: 320, y: 186).tap()
+            XCTAssertTrue(rail.waitUntil(NSPredicate(format: "NOT (value CONTAINS %@)", "none selected")))
+        }
+        selectSubscription()
+        tapOutside(app)
+        XCTAssertTrue(rail.waitForValue(restingValue))
+
+        selectSubscription()
         app.chartPoint(x: 380, y: 175).press(
             forDuration: 0.1, thenDragTo: app.chartPoint(x: 380, y: 300),
             withVelocity: .slow, thenHoldForDuration: 0.3
