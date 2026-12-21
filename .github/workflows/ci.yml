@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      full_iphone_ui:
+        description: Also run the complete iPhone UI test suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -159,26 +164,46 @@ jobs:
           ./Scripts/check-iphone-release.sh --project --app "$RUNNER_TEMP/phone/Build/Products/Release-iphoneos/Obolo.app"
 
       - name: Test the iPhone app on a simulator
+        id: iphone_ui
         run: |
           device=$(xcrun simctl list devices available --json | jq -er '
             [.devices | to_entries[] | select(.key | contains(".iOS-"))
               | (.key | split(".iOS-")[1] | split("-") | map(tonumber)) as $version
               | select($version[0] >= 26) | .value[] | select(.name | startswith("iPhone"))
               | {version: $version, udid}] | sort_by(.version) | last.udid')
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+          tests=(
+            -only-testing:OboloiPhoneUITests/CalendarUITests/testOpeningDetailAndComingBack
+            -only-testing:OboloiPhoneUITests/SettingsUITests/testOpeningClosingAndTheBaseCurrency
+            -only-testing:OboloiPhoneUITests/HomeScrubUITests/testEmptyHomeCloudSetup
+            -only-testing:OboloiPhoneUITests/HomeScrubUITests/testMonthCardAndChartPagingAtLargestTextSize
+            -only-testing:OboloiPhoneUITests/AllUITests/testAllSortChoicesAreReachableAtLargestTextSize
+            -only-testing:OboloiPhoneUITests/DetailUITests/testAccessibilityTextReflowsFactsAndCard
+            -only-testing:OboloiPhoneUITests/DetailUITests/testLongNameScrollsAtAccessibilityTextSize
+          )
+          result="$RUNNER_TEMP/OboloUI.xcresult"
           xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneUITests \
             -destination "id=$device" -parallel-testing-enabled NO -testLanguage en -testRegion GB \
-            -only-testing:OboloiPhoneUITests/CalendarUITests/testOpeningDetailAndComingBack \
-            -only-testing:OboloiPhoneUITests/SettingsUITests/testOpeningClosingAndTheBaseCurrency \
-            -only-testing:OboloiPhoneUITests/HomeScrubUITests/testEmptyHomeCloudSetup \
-            -only-testing:OboloiPhoneUITests/HomeScrubUITests/testMonthCardAndChartPagingAtLargestTextSize \
-            -only-testing:OboloiPhoneUITests/AllUITests/testAllSortChoicesAreReachableAtLargestTextSize \
-            -only-testing:OboloiPhoneUITests/DetailUITests/testAccessibilityTextReflowsFactsAndPriceChanges \
-            -only-testing:OboloiPhoneUITests/DetailUITests/testLongNameScrollsAtAccessibilityTextSize test
+            -resultBundlePath "$result" "${tests[@]}" test
+
+          # Xcode silently ignores a renamed test when other selectors still match.
+          passed=$(xcrun xcresulttool get test-results summary --path "$result" | jq -er .passedTests)
+          if [[ "$passed" != "${#tests[@]}" ]]; then
+            echo "::error::Expected ${#tests[@]} iPhone UI tests to pass, got $passed"
+            exit 1
+          fi
 
       - name: Test the iPhone library
         run: |
           xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneTests \
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+
+      - name: Run all iPhone UI tests
+        if: inputs.full_iphone_ui
+        run: |
+          xcodebuild -project OboloiPhone.xcodeproj -scheme OboloiPhoneUITests \
+            -destination "id=${{ steps.iphone_ui.outputs.device }}" -parallel-testing-enabled NO \
+            -testLanguage en -testRegion GB test
 
       - name: Build the sync validation app
         run: |

@@ -127,10 +127,12 @@ final class HomeScrubUITests: XCTestCase {
         let card = app.descendants(matching: .any)["home-card"].firstMatch
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.exists)
-        for _ in 0..<3 where card.frame.maxY > tabBar.frame.minY {
-            scroll.swipeUp()
+        // After chart paging, a card above the tab bar can still be outside the hit area.
+        for _ in 0..<3 {
+            if card.isHittable && card.frame.maxY <= tabBar.frame.minY { break }
+            scroll.swipeUp(velocity: .slow)
         }
-        XCTAssertTrue(card.waitForHittable())
+        XCTAssertTrue(card.waitForHittable(timeout: 10), "Month card \(card.frame), scroll view \(scroll.frame), tab bar \(tabBar.frame)")
         XCTAssertLessThanOrEqual(card.frame.maxY, tabBar.frame.minY)
 
         let rail = app.descendants(matching: .any)["home-rail"].firstMatch
