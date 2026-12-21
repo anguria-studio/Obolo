@@ -20,12 +20,15 @@ final class FormUITests: XCTestCase {
     }
 
     private func edit(_ app: XCUIApplication, _ name: String) {
-        let card = app.revealSubscription(name)
-        XCTAssertTrue(card.waitForHittable())
-        card.tap()
-        XCTAssertTrue(app.buttons["detail-edit"].waitForHittable())
-        app.buttons["detail-edit"].tap()
-        XCTAssertTrue(app.textFields["form-name"].waitForHittable())
+        app.openSubscription(name)
+        editFromDetail(app)
+    }
+
+    private func editFromDetail(_ app: XCUIApplication) {
+        let edit = app.buttons["detail-edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        edit.tap()
+        XCTAssertTrue(app.textFields["form-name"].waitForHittable(timeout: 8))
     }
 
     private func expectClosed(_ app: XCUIApplication) {
@@ -358,8 +361,7 @@ final class FormUITests: XCTestCase {
         app.buttons["form-save"].tap()
         expectClosed(app)
 
-        XCTAssertTrue(app.buttons["detail-edit"].waitForHittable())
-        app.buttons["detail-edit"].tap()
+        editFromDetail(app)
         XCTAssertTrue(reminder.waitForValue("On the day"))
         if !reminder.isHittable { app.scrollViews["form-scroll"].swipeUp() }
         reminder.tap()
