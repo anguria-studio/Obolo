@@ -208,6 +208,19 @@ final class DetailUITests: XCTestCase {
         XCTAssertTrue(action.waitForNonExistence(timeout: 3))
     }
 
+    func testReminderOpensFromHomeOnReturn() {
+        let app = TestDay.launch(["-fixture", "mixed", "-reminderOnReturn", "Domain"])
+        let home = app.descendants(matching: .any)["home-readout"]
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+
+        XCTAssertTrue(app.staticTexts["detail-name"].waitForLabel("Domain", timeout: 8))
+        app.buttons["detail-close"].tap()
+        expectClosed(app)
+        XCTAssertTrue(home.waitForExistence(timeout: 4))
+    }
+
     func testReminderWaitsForAnEditedDraft() {
         let app = launch("mixed", ["-reminderOnReturn", "Domain"])
         open(app, "Dollar plan")

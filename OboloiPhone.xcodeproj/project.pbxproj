@@ -187,6 +187,7 @@
 		C0F60A54B06A02FC1C0A102E /* ImportStartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 073FFDABFD7A105B9CCDF9F9 /* ImportStartView.swift */; };
 		C65B56A094B6EFB0AEABCF30 /* FormLogo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 073F198DEE154613B69900D4 /* FormLogo.swift */; };
 		C6958E3D5DB8BC03F628CF49 /* CloudSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BF6B1769A3D0EFD11360557 /* CloudSyncService.swift */; };
+		C7AC075D0E2A8396E6BF96D4 /* ReminderTaps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D6BECABBA567F24306992A7 /* ReminderTaps.swift */; };
 		C9E9291C3D4B893C3150586A /* CalendarScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C9B2D8768C06E82A021D692 /* CalendarScreen.swift */; };
 		D0F215D2989CBB88374924AC /* RateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40DACF0589BDF534C503B714 /* RateService.swift */; };
 		D519820CA1A56463F4A545CF /* ColorTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F86A890176DD55AE261C6D5 /* ColorTokens.swift */; };
@@ -1166,6 +1167,7 @@
 				4ED78E7E1630EC95EF6BE9DB /* RatesTests.swift in Sources */,
 				E4E69B662DA982C9B324273A /* ReminderPlan.swift in Sources */,
 				5725CE189482D7EEC3836BAB /* ReminderRoute.swift in Sources */,
+				C7AC075D0E2A8396E6BF96D4 /* ReminderTaps.swift in Sources */,
 				B57DC2DB18A66D90075AEFD3 /* ReminderWords.swift in Sources */,
 				C020D63A18ABB11B0AF75A14 /* Reminders.swift in Sources */,
 				DA89ADA156D06AABB84257F6 /* RemindersTests.swift in Sources */,

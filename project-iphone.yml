@@ -96,6 +96,7 @@ targets:
       - path: Apps/iPhone/Sources/Form/FormRules.swift
       - path: Apps/iPhone/Sources/Settings/RatesModel.swift
       - path: Apps/iPhone/Sources/Reminders/ReminderRoute.swift
+      - path: Apps/iPhone/Sources/Reminders/ReminderTaps.swift
       - path: Apps/iPhone/Sources/Reminders/ReminderPlan.swift
       - path: Apps/iPhone/Sources/Reminders/Reminders.swift
       - path: Shared/DesignSystem/IsoScene.swift

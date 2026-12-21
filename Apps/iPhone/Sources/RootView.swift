@@ -2,6 +2,7 @@ import OboloCore
 import OboloImport
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// The app's shell: the native Liquid Glass tab bar with Home, Calendar and All, and
 /// the + beside it as the bar's trailing circle, opening the editor for a new
@@ -154,12 +155,16 @@ struct RootView: View {
             default: break
             }
         }
-        // A fixture can deliver a reminder when a UI test brings the app back over a draft.
+        // Exercise the same response path on return without asking for notification permission.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             let defaults = UserDefaults.standard
             guard defaults.string(forKey: "fixture") != nil, let name = defaults.string(forKey: "reminderOnReturn"),
                   let subscription = model.document.subscriptions.first(where: { $0.name == name }) else { return }
-            ReminderRoute.shared.subscription = subscription.id
+            ReminderTaps.shared.respond(
+                actionIdentifier: UNNotificationDefaultActionIdentifier,
+                userInfo: ["subscriptionID": subscription.id.uuidString],
+                completionHandler: {}
+            )
         }
         #endif
         .onChange(of: scenePhase) { _, phase in
