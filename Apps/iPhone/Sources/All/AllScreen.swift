@@ -17,12 +17,8 @@ struct AllScreen: View {
     @State private var isPulledForSearch = false
     /// The list is pulled down past its top.
     @State private var isPulling = false
-    /// Where the shown field came to rest, in the list's own space: it stays there while the
-    /// list scrolls on. `nil` until it has.
-    @State private var searchRest: CGFloat?
-    /// The field's place in the list's space as laid out, before it is held.
-    @State private var searchPlace: CGFloat = 0
-    @State private var isScrollIdle = true
+    /// How far to hold the search field down while results scroll under it.
+    @State private var searchOffset: CGFloat = 0
     @FocusState private var isTyping: Bool
     @State private var position = ScrollPosition(edge: .top)
     /// Read only by the header itself, so that following a finger redraws nothing else.
@@ -125,15 +121,10 @@ struct AllScreen: View {
                 searchField(isLive: true)
                     .padding(.horizontal, 16)
                     .padding(.bottom, searchRoom - searchHeight)
-                    .background(alignment: .top) { if searchRest != nil { searchGround } }
+                    .background(alignment: .top) { if showsSearch { searchGround } }
                     // Over the first card, in the room that is only there while it shows.
                     .alignmentGuide(.top) { [searchRoom] dimensions in dimensions[.top] + searchRoom }
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { place in
-                        searchPlace = place
-                        if showsSearch, isScrollIdle, searchRest == nil { searchRest = place }
-                    }
-                    // Once at rest it stays there; pulled down, it goes with the list.
-                    .offset(y: searchRest.map { max(0, $0 - searchPlace) } ?? 0)
+                    .offset(y: searchOffset)
                     .opacity(isShown ? 1 : 0)
                     .offset(y: isShown || reduceMotion ? 0 : 8)
                     .animation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.2), value: isShown)
@@ -168,9 +159,6 @@ struct AllScreen: View {
                 if !showsSearch { reveal(focusing: false) }
                 isPulledForSearch = false
             }
-            isScrollIdle = phase == .idle
-            // Come to rest: that is where it stays.
-            if showsSearch, phase == .idle, searchRest == nil { searchRest = searchPlace }
         }
         // With the header gone, the cards run on under the clock, blurred and dimmed by the system.
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -497,6 +485,9 @@ struct AllScreen: View {
     /// Pulled past the mark, the field fades in, and stays once the list is let go; pulled back
     /// short of it first, it goes. Scrolled on with nothing in it, it goes.
     private func scrolled(to y: CGFloat) {
+        // Measuring the field itself includes its previous offset. Use the list's distance
+        // from the top instead, letting the field follow a pull down.
+        if showsSearch { searchOffset = max(0, y) }
         let pulling = y < -8
         if pulling != isPulling { isPulling = pulling }
         if !showsSearch, isPulling || isPulledForSearch {
@@ -511,7 +502,6 @@ struct AllScreen: View {
     /// Without an animation of its own: where the list is let go, its spring back does it.
     /// Asked for by VoiceOver, it is at rest at once.
     private func reveal(focusing: Bool) {
-        searchRest = nil
         if isPulling {
             showsSearch = true
         } else {
@@ -524,7 +514,7 @@ struct AllScreen: View {
         isTyping = false
         withAnimation(.easeOut(duration: 0.2)) {
             showsSearch = false
-            searchRest = nil
+            searchOffset = 0
             query = ""
         }
     }

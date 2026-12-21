@@ -164,10 +164,23 @@ final class AllUITests: XCTestCase {
         for _ in 0..<4 where !field.exists { drag(app, by: 400) }
         XCTAssertTrue(field.waitForExistence(timeout: 2))
         field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         field.typeText("a")
         XCTAssertTrue(field.waitForValue("a"))
-        drag(app, by: -300)
+        // Start on a result. A drag from the bottom of the screen lands on the keyboard.
+        let fieldY = field.frame.midY
+        let result = list.buttons["AI tools 3"].firstMatch
+        XCTAssertTrue(result.waitForHittable())
+        let resultY = result.frame.midY
+        let centre = CGVector(dx: 0.5, dy: 0.5)
+        result.coordinate(withNormalizedOffset: centre).press(
+            forDuration: 0.05, thenDragTo: field.coordinate(withNormalizedOffset: centre),
+            withVelocity: .slow, thenHoldForDuration: 0.3
+        )
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(!result.exists || result.frame.midY < resultY)
         XCTAssertTrue(field.isHittable)
+        XCTAssertEqual(field.frame.midY, fieldY, accuracy: 1)
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["All"].waitForHittable())
     }
@@ -244,13 +257,15 @@ final class AllUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)), withVelocity: .slow, thenHoldForDuration: 0.2)
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         // Across both lists.
         field.typeText("acc")
+        XCTAssertTrue(field.waitForValue("acc"))
         XCTAssertTrue(app.buttons["Access left"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["Access over"].waitForExistence(timeout: 3))
         XCTAssertEqual(Set(cards(app)), ["Access left", "Access over"])
         field.typeText("zz")
-        XCTAssertEqual(app.staticTexts["all-empty"].label, "No results for “acczz”")
+        XCTAssertTrue(app.staticTexts["all-empty"].waitForLabel("No results for “acczz”"))
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.descendants(matching: .any)["all-total"].exists)
