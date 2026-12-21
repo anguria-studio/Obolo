@@ -43,10 +43,12 @@ final class AttentionUITests: XCTestCase {
         expectForm(app, "No rate at all")
         let rate = app.textFields["form-rate"]
         XCTAssertTrue(rate.isHittable)
-        XCTAssertEqual(app.staticTexts["form-price-line"].label, "No CHF exchange rate")
+        let price = app.staticTexts["form-price-line"]
+        XCTAssertEqual(price.label, "No CHF exchange rate")
         rate.tap()
         rate.typeText(testNumber(1.1, fractionDigits: 1, in: app))
-        XCTAssertTrue(app.staticTexts["form-price-line"].label.hasPrefix(testNumber(10.99, fractionDigits: 2, in: app)), app.staticTexts["form-price-line"].label)
+        let converted = testNumber(10.99, fractionDigits: 2, in: app)
+        XCTAssertTrue(price.waitUntil(NSPredicate(format: "label BEGINSWITH %@", converted)), price.label)
         app.buttons["form-save"].tap()
         // Back on Home, with one left.
         XCTAssertTrue(pill.waitForExistence(timeout: 4))
