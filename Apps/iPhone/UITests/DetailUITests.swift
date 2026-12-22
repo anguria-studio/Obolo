@@ -214,26 +214,33 @@ final class DetailUITests: XCTestCase {
         XCTAssertTrue(home.waitForExistence(timeout: 4))
     }
 
-    func testReminderWaitsForAnEditedDraft() {
+    func testReminderWaitsForAnEditedDraft() throws {
         let app = launch("mixed", ["-reminderOnReturn", "Domain"])
         app.openSubscription("Dollar plan")
         more(app, "Duplicate")
         let name = app.textFields["form-name"]
-        XCTAssertTrue(name.waitForHittable())
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
         name.typeText(" draft")
-        let typed = name.value as? String
+        XCTAssertTrue(name.waitUntil(NSPredicate(format: "value CONTAINS ' draft'"), timeout: 8))
+        let typed = try XCTUnwrap(name.value as? String)
 
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertTrue(name.waitForHittable())
-        XCTAssertEqual(name.value as? String, typed)
+        XCTAssertTrue(name.waitForValue(typed, timeout: 8))
+        // iOS can dismiss the keyboard or restore it with no valid tap point on the focused field.
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { name.tap() }
+        name.typeText("!")
+        XCTAssertTrue(name.waitUntil(NSPredicate(format: "value CONTAINS '!'"), timeout: 8))
         app.buttons["form-close"].tap()
         let discard = app.alerts["Discard changes?"].buttons["Discard"]
         XCTAssertTrue(discard.waitForHittable())
         discard.tap()
 
-        XCTAssertTrue(app.staticTexts["detail-name"].waitForLabel("Domain", timeout: 8))
+        // The editor and the underlying subscription close before the reminder opens.
+        XCTAssertTrue(name.waitForNonExistence(timeout: 8))
+        let reminded = app.staticTexts.matching(NSPredicate(format: "identifier == 'detail-name' AND label == 'Domain'"))
+        XCTAssertTrue(reminded.firstMatch.waitForExistence(timeout: 8))
         app.buttons["detail-close"].tap()
         expectClosed(app)
     }

@@ -865,8 +865,7 @@ final class HomeScrubUITests: XCTestCase {
     }
 }
 
-/// The native tab bar: the + opens the editor without leaving the tab, the ⚠ pill
-/// opens All, and scrolling All down minimises the bar.
+/// The + opens the editor without leaving the tab. Scrolling All minimises and restores the bar.
 @MainActor
 final class TabBarUITests: XCTestCase {
     override func setUp() {
@@ -874,7 +873,8 @@ final class TabBarUITests: XCTestCase {
     }
 
     func testTabBarAddAndAttention() {
-        let app = TestDay.launch(["-fixture", "board"])
+        // Keep both swipes well away from the bottom of the list on every screen size.
+        let app = TestDay.launch(["-fixture", "hundred"])
         let home = app.tabBars.buttons["Home"].firstMatch
         XCTAssertTrue(home.waitForExistence(timeout: 10))
         XCTAssertTrue(home.isSelected)
@@ -892,16 +892,19 @@ final class TabBarUITests: XCTestCase {
 
         let all = app.tabBars.buttons["All"].firstMatch
         all.tap()
+        let list = app.scrollViews["subscriptions-list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
         XCTAssertTrue(all.waitForSelected())
 
-        // Scrolling the list down minimises the bar; scrolling up brings it back.
-        // Minimised, the bar keeps only the selected tab and the + circle.
         let calendar = app.tabBars.buttons["Calendar"].firstMatch
         XCTAssertTrue(calendar.exists)
-        app.swipeUp(velocity: .slow)
-        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: calendar)
-        XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 3), .completed)
-        app.swipeDown(velocity: .slow)
+        list.swipeUp(velocity: .slow)
+        XCTAssertTrue(calendar.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["All"].firstMatch.exists)
+
+        // A matching slow swipe can stop just short of the top with the bar still collapsed.
+        list.swipeDown(velocity: .fast)
         XCTAssertTrue(calendar.waitForExistence(timeout: 3))
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
     }
 }
