@@ -261,6 +261,136 @@ struct CloudSyncMissedChangeTests {
         #expect(!state.changesToSend.contains { $0.recordID == .subscription(film.id) })
     }
 
+    @Test("A quoted pin cannot be mistaken for an unquoted 1.0.1 rate before preferences arrive")
+    func quotedRatePayload() throws {
+        let icons = FileManager.default.temporaryDirectory
+        let value = SyncRecord.manualRate(
+            currency: "EUR", rate: SyncedManualRate(value: 0.8, updatedAt: Self.before, base: "GBP")
+        )
+        let record = try CloudKitRecordCodec.makeRecord(for: value, systemFields: nil, iconsDirectory: icons)
+        let payload = try #require(record[CloudKitRecordCodec.payloadKey] as? Data)
+        // 1.0.1 decodes SyncRecord directly, ignoring unknown fields on the rate.
+        // On a Mac still based in EUR it would normalize this pin away and upload a deletion.
+        #expect(throws: DecodingError.self) { try CloudSyncCoding.makeDecoder().decode(SyncRecord.self, from: payload) }
+        #expect(try CloudKitRecordCodec.decode(record).record == value)
+
+        let other = CKRecord(recordType: record.recordType, recordID: CloudKitRecordCodec.recordID(for: .manualRate("USD")))
+        other[CloudKitRecordCodec.payloadKey] = payload
+        #expect(throws: CloudKitRecordCodec.CodecError.recordIdentityMismatch) { _ = try CloudKitRecordCodec.decode(other) }
+
+        // Quoted pins already on the server and unquoted 1.0.1 pins remain readable.
+        record[CloudKitRecordCodec.payloadKey] = try CloudSyncCoding.makeEncoder().encode(value)
+        #expect(try CloudKitRecordCodec.decode(record).record == value)
+        let original = SyncRecord.manualRate(currency: "EUR", rate: SyncedManualRate(value: 0.8, updatedAt: Self.before))
+        record[CloudKitRecordCodec.payloadKey] = try CloudSyncCoding.makeEncoder().encode(original)
+        #expect(try CloudKitRecordCodec.decode(record).record == original)
+    }
+
+    @Test("A base change and its rate survive separate pages and a restart in either order", arguments: [true, false])
+    func splitBaseChange(rateFirst: Bool) throws {
+        var state = merged()
+        var local = state.baseDocument
+        var changed = local
+        changed.preferences.baseCurrency = "GBP"
+        changed.manualRates["EUR"] = SyncedManualRate(value: 0.8, updatedAt: Self.before, base: "GBP")
+        let keys: [SyncRecordID] = rateFirst ? [.manualRate("EUR"), .preferences] : [.preferences, .manualRate("EUR")]
+        for id in keys {
+            let value = try #require(changed.recordMap[id])
+            let cloud = try CloudKitRecordCodec.makeRecord(
+                for: value, systemFields: nil, iconsDirectory: FileManager.default.temporaryDirectory
+            )
+            _ = try state.ingest(saved: [cloud], deleted: [])
+            let remote = try #require(state.pendingRemoteDocument)
+            let result = try SyncMerge.merge(
+                base: state.baseDocument, local: local, remote: remote, today: Self.later, calendar: .current
+            )
+            #expect(result.changesForRemoteStore.changes.isEmpty)
+            local = SyncedDocument(document: result.document.applying(to: .initial()))
+            state.finishRemoteMerge(with: result, localDocument: local, iconFingerprints: [:])
+            #expect(state.changesToSend.isEmpty)
+            state = try reloaded(state)
+            state.enqueueUnqueuedLocalChanges(in: local, iconFingerprints: [:])
+            #expect(state.changesToSend.isEmpty)
+        }
+        #expect(local.recordMap == changed.recordMap)
+
+        // Removing a visible pin deliberately must still issue the delete.
+        local.manualRates.removeValue(forKey: "EUR")
+        state.enqueueUnqueuedLocalChanges(in: local, iconFingerprints: [:])
+        #expect(state.changesToSend == [.delete(.manualRate("EUR"))])
+    }
+
+    @Test("An upgrade re-reads skipped rates before replaying 1.0.1 preferences or sending offline edits")
+    func skippedRateOnUpgrade() throws {
+        var old = StoreDocument.initial()
+        old.rates.setRate(1.25, for: "GBP", updatedAt: Self.before)
+        old.rates.setRate(0.8, for: "USD", updatedAt: Self.before)
+        var base = SyncedDocument(document: old)
+        base.schemaVersion = 1
+        base.manualRates["USD"]?.base = nil
+        base.manualRates["GBP"]?.base = nil
+        var state = CloudSyncStateFile(baseDocument: base)
+        state.initialMergeCompleted = true
+        state.zoneCreated = true
+        let edit = synced("Offline edit")
+        state.enqueue(SyncChangeSet(changes: [.save(.subscription(edit))]))
+
+        // The old fetch kept the new preferences and GBP deletion but skipped
+        // both pins and the four-week plan. Its cursor may now be past them.
+        var rebased = old
+        rebased.rates = old.rates.rebased(to: "GBP")
+        rebased.settings.baseCurrency = "GBP"
+        let gym = Subscription(
+            name: "Gym", categoryID: Category.fallbackID, price: 4, currency: "GBP",
+            cycle: .everyFourWeeks, createdAt: Self.before
+        )
+        rebased.subscriptions = [gym]
+        let target = SyncedDocument(document: rebased)
+        let preferences = try #require(target.recordMap[.preferences])
+        state.stageRemoteChanges(SyncChangeSet(changes: [.save(preferences), .delete(.manualRate("GBP"))]))
+        state.legacyCatchUp = nil // The key was absent in 1.0.1.
+        state = try reloaded(state)
+
+        state.prepareLegacyCatchUp()
+        state = try reloaded(state)
+        #expect(state.legacyCatchUp == .returning && state.needsLegacyCatchUp)
+        #expect(!state.canReplayRemoteChanges && state.changesToSend.isEmpty)
+        #expect(state.baseDocument == base)
+        #expect(state.pendingChanges == [.save(.subscription(edit))])
+
+        let records = try target.records.map { value in
+            try CloudKitRecordCodec.makeRecord(
+                for: value, systemFields: nil, iconsDirectory: FileManager.default.temporaryDirectory
+            )
+        }
+        let skipped = records.filter { state.needsLegacyRecord($0) }
+        #expect(Set(skipped.map(\.recordID)) == Set([
+            CloudKitRecordCodec.recordID(for: .manualRate("EUR")),
+            CloudKitRecordCodec.recordID(for: .manualRate("USD")),
+            CloudKitRecordCodec.recordID(for: .subscription(gym.id))
+        ]))
+        _ = try state.ingest(saved: skipped, deleted: [])
+        state.initialFetchCompleted = true
+        #expect(state.canReplayRemoteChanges && !state.canSendRecords)
+        var local = SyncedDocument(document: old)
+        local.subscriptions = [edit]
+        let result = try SyncMerge.merge(
+            base: state.baseDocument, local: local, remote: #require(state.pendingRemoteDocument),
+            today: Self.later, calendar: .current
+        )
+        #expect(result.conflicts.isEmpty)
+        #expect(result.document.manualRates == target.manualRates)
+        #expect(result.document.recordMap[.subscription(gym.id)] == .subscription(SyncedSubscription(gym)))
+        #expect(result.document.preferences.baseCurrency == "GBP")
+        #expect(result.document.manualRates["USD"]?.base == "EUR")
+        state.finishRemoteMerge(with: result, localDocument: result.document, iconFingerprints: [:])
+        state.completeInitialMerge()
+        state = try reloaded(state)
+        state.prepareLegacyCatchUp()
+        #expect(!state.needsLegacyCatchUp && state.initialMergeCompleted)
+        #expect(state.changesToSend == [.save(.subscription(edit))])
+    }
+
     @Test("A torn preferences record defers legacy rates until readable settings are redelivered")
     func unreadablePreferences() throws {
         var base = merged().baseDocument
