@@ -222,8 +222,8 @@ final class DetailUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
         name.typeText(" draft")
+        XCTAssertTrue(name.waitUntil(NSPredicate(format: "value CONTAINS ' draft'"), timeout: 8))
         let typed = try XCTUnwrap(name.value as? String)
-        XCTAssertTrue(typed.contains("draft"))
 
         XCUIDevice.shared.press(.home)
         app.activate()
