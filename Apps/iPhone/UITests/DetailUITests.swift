@@ -228,8 +228,7 @@ final class DetailUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(name.waitForValue(typed, timeout: 8))
-        // The draft must still accept edits before the reminder can take its place.
-        name.tap()
+        // The draft keeps keyboard focus even when iOS reports no valid tap point on return.
         name.typeText("!")
         XCTAssertTrue(name.waitUntil(NSPredicate(format: "value CONTAINS '!'"), timeout: 8))
         app.buttons["form-close"].tap()
