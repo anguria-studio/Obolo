@@ -38,6 +38,6 @@ To revisit your old data, use a separate macOS account with Obolo 1.0.1 and leav
 
 ## Install
 
-If you already use the direct download, choose **Obolo → Check for Updates…** after backing up. For a new installation, open **Obolo-1.1.0-3.dmg** and drag **Obolo** into **Applications**. Obolo runs on Apple silicon and Intel Macs with macOS 15 or later.
+If you already use the direct download, choose **Obolo → Check for Updates…** after backing up. For a new installation, open **Obolo-1.1.0-4.dmg** and drag **Obolo** into **Applications**. Obolo runs on Apple silicon and Intel Macs with macOS 15 or later.
 
 Read the [privacy policy](https://anguria.studio/obolo/privacy/) or open **Help → Privacy Policy** in Obolo 1.1.0.
