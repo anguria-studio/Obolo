@@ -70,6 +70,14 @@ enum CloudKitRecordCodec {
         let subscriptionV3: SyncedSubscription
     }
 
+    // 1.0.1 ignores the quote currency in a plain manualRate. If the record
+    // arrives before preferences, it can price it in the wrong currency or
+    // delete a pin for its still-current base. Make that decoder skip the pin.
+    private struct QuotedRate: Codable {
+        let currency: String
+        let rate: SyncedManualRate
+    }
+
     static func makeRecord(
         for value: SyncRecord,
         systemFields: Data?,
@@ -94,6 +102,8 @@ enum CloudKitRecordCodec {
            let last = subscription.priceChanges.map(\.effectiveFrom).max(),
            last > BillingDay.latestWorldwide(at: now) {
             cloudRecord[payloadKey] = try encoder.encode(PlannedSubscription(subscriptionV3: subscription))
+        } else if case .manualRate(let currency, let rate) = value, rate.base != nil {
+            cloudRecord[payloadKey] = try encoder.encode(QuotedRate(currency: currency, rate: rate))
         } else {
             cloudRecord[payloadKey] = try encoder.encode(value)
         }
@@ -123,12 +133,20 @@ enum CloudKitRecordCodec {
         } catch {
             // The billing-date prototype wrapped only subscription records this way.
             struct LegacyPayload: Decodable { let subscriptionV2: SyncedSubscription }
-            guard case .subscription = id else { throw error }
-            if let plan = try? decoder.decode(PlannedSubscription.self, from: data) {
-                value = .subscription(plan.subscriptionV3)
-            } else if let legacy = try? decoder.decode(LegacyPayload.self, from: data) {
-                value = .subscription(legacy.subscriptionV2)
-            } else {
+            switch id {
+            case .manualRate:
+                let pin = try decoder.decode(QuotedRate.self, from: data)
+                guard pin.rate.base != nil else { throw error }
+                value = .manualRate(currency: pin.currency, rate: pin.rate)
+            case .subscription:
+                if let plan = try? decoder.decode(PlannedSubscription.self, from: data) {
+                    value = .subscription(plan.subscriptionV3)
+                } else if let legacy = try? decoder.decode(LegacyPayload.self, from: data) {
+                    value = .subscription(legacy.subscriptionV2)
+                } else {
+                    throw error
+                }
+            default:
                 throw error
             }
         }

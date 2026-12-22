@@ -313,11 +313,7 @@ public enum SyncMerge {
                 to: outputRecords,
                 excluding: conflictIDs
             )),
-            changesForRemoteStore: SyncChangeSet(changes: SyncChangeSet.changes(
-                from: remote.recordMap,
-                to: outputRecords,
-                excluding: conflictIDs
-            ))
+            changesForRemoteStore: SyncChangeSet(uploading: merged, against: remote, excluding: conflictIDs)
         )
     }
 

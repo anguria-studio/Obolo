@@ -84,6 +84,18 @@ public struct SyncChangeSet: Codable, Hashable, Sendable {
         self.init(changes: Self.changes(from: old.recordMap, to: new.recordMap))
     }
 
+    /// The local library cannot represent a rate for its own base. During a
+    /// rebase, iCloud can deliver that pin before the preferences that make
+    /// it visible. Keep it in the remote snapshot until the base changes.
+    public init(uploading local: SyncedDocument, against remote: SyncedDocument, excluding ids: Set<SyncRecordID> = []) {
+        var excluded = ids
+        let base = remote.preferences.baseCurrency
+        if local.preferences.baseCurrency == base, remote.manualRates[base]?.base != nil {
+            excluded.insert(.manualRate(base))
+        }
+        self.init(changes: Self.changes(from: remote.recordMap, to: local.recordMap, excluding: excluded))
+    }
+
     static func changes(
         from old: [SyncRecordID: SyncRecord],
         to new: [SyncRecordID: SyncRecord],

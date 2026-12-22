@@ -256,6 +256,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             await cleanChoiceReceipt()
         }
         guard isRunning, sessionNumber == session else { return }
+        state?.prepareLegacyCatchUp()
         // An update may read what the last version could not.
         if var current = state, current.readUnreadRecords() { state = current }
         // A first session refetches before offering even a previously staged review.
@@ -941,9 +942,12 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
                 // The first fetch can encounter a validation zone that has never existed.
                 // Initial merge queues its creation once the reviewed data is durable.
             }
+            guard isRunning, syncEngine === engine, state?.accountNeedsApproval == false else { return }
+            if let firstFetchError { throw firstFetchError }
+            let skipped = state?.needsLegacyCatchUp == true ? try await fetchSkippedRecords(using: engine) : []
             guard isRunning, syncEngine === engine, var fetched = state,
                   !fetched.accountNeedsApproval else { return }
-            if let firstFetchError { throw firstFetchError }
+            if !skipped.isEmpty { _ = try fetched.ingest(saved: skipped, deleted: []) }
             if fetched.pendingRemoteDocument == nil { fetched.stageRemoteChanges(SyncChangeSet(changes: [])) }
             fetched.initialFetchCompleted = true
             try keepRemoteChanges(fetched)
@@ -955,6 +959,48 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
             guard isRunning, syncEngine === engine, state?.accountNeedsApproval == false else { return }
             await publishStatus(phase: .failed, message: "Obolo could not complete the first sync. \(error.localizedDescription)")
         }
+    }
+
+    /// Keep the engine's incremental token. Scan only system fields, then
+    /// retrieve missing revisions in full so a skipped plan keeps its logo.
+    private func fetchSkippedRecords(using engine: CKSyncEngine) async throws -> [CKRecord] {
+        let database = container.privateCloudDatabase
+        var token: CKServerChangeToken?
+        var missing = Set<CKRecord.ID>()
+        repeat {
+            try Task.checkCancellation()
+            let page = try await database.recordZoneChanges(
+                inZoneWith: CloudKitRecordCodec.zoneID, since: token, desiredKeys: []
+            )
+            guard isRunning, syncEngine === engine, let state, !state.accountNeedsApproval else {
+                throw CancellationError()
+            }
+            for (id, result) in page.modificationResultsByID {
+                if try state.needsLegacyRecord(result.get().record) { missing.insert(id) }
+            }
+            for deletion in page.deletions { missing.remove(deletion.recordID) }
+            token = page.moreComing ? page.changeToken : nil
+        } while token != nil
+
+        var recovered: [CKRecord] = []
+        while !missing.isEmpty {
+            try Task.checkCancellation()
+            guard isRunning, syncEngine === engine, state?.accountNeedsApproval == false else {
+                throw CancellationError()
+            }
+            let ids = Array(missing.prefix(100))
+            let results = try await database.records(for: ids)
+            for result in results.values {
+                do {
+                    recovered.append(try result.get())
+                } catch let error as CKError where error.code == .unknownItem {
+                    // Deleted since the scan. The engine receives the deletion.
+                    continue
+                }
+            }
+            missing.subtract(ids)
+        }
+        return recovered
     }
 
     private func isMissingFreshValidationZone(_ error: any Error) -> Bool {
@@ -977,7 +1023,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
               !mergedState.initialMergeCompleted,
               mergedState.pendingRemoteDocument == nil,
               !mergedState.accountNeedsApproval else { return }
-        mergedState.initialMergeCompleted = true
+        mergedState.completeInitialMerge()
         try persist(mergedState)
         self.state = mergedState
 
@@ -1019,7 +1065,7 @@ actor CloudKitSyncService: CloudSyncService, CKSyncEngineDelegate {
               let remote = state.pendingRemoteDocument,
               let receiveRemoteChanges else { return false }
         let base = state.baseDocument
-        let firstSync = state.initialMergeCompleted ? nil : FirstSyncBatch(
+        let firstSync = state.initialMergeCompleted || state.legacyCatchUp == .returning ? nil : FirstSyncBatch(
             id: firstSyncBatchID,
             logoIDs: Set(state.pendingRemoteAssets.keys.compactMap { name in
                 CloudKitRecordCodec.syncRecordID(for: CKRecord.ID(recordName: name, zoneID: CloudKitRecordCodec.zoneID))

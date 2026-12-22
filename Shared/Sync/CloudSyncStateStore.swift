@@ -57,6 +57,14 @@ struct CloudSyncStateFile: Codable, Sendable {
     /// written before this key.
     var pendingChoice: PendingChoice?
 
+    // 1.0.1 could advance its token past a rate or subscription it could not decode.
+    // Reuse the fetch-only startup path once, retaining the original token for
+    // deletions and the original common ancestor for offline edits.
+    enum LegacyCatchUp: String, Codable, Sendable {
+        case firstSync, returning, complete
+    }
+    var legacyCatchUp: LegacyCatchUp?
+
     static let currentVersion = 2
 
     /// What keeping iCloud's side of `conflict` writes, as worked out when the user chose.
@@ -100,6 +108,41 @@ struct CloudSyncStateFile: Codable, Sendable {
 
     init(baseDocument: SyncedDocument) {
         self.baseDocument = baseDocument
+        legacyCatchUp = .complete
+    }
+
+    mutating func prepareLegacyCatchUp() {
+        guard legacyCatchUp == nil, !accountNeedsApproval else { return }
+        guard baseDocument.schemaVersion == 1, zoneCreated else {
+            legacyCatchUp = .complete
+            return
+        }
+        legacyCatchUp = initialMergeCompleted ? .returning : .firstSync
+        initialMergeCompleted = false
+        initialFetchCompleted = false
+    }
+
+    mutating func completeInitialMerge() {
+        initialMergeCompleted = true
+        legacyCatchUp = .complete
+    }
+
+    var needsLegacyCatchUp: Bool {
+        legacyCatchUp == .returning || legacyCatchUp == .firstSync
+    }
+
+    /// 1.0.1 saved system fields only after decoding the payload. A matching
+    /// change tag means it already kept this revision, including any logo.
+    func needsLegacyRecord(_ record: CKRecord) -> Bool {
+        switch CloudKitRecordCodec.syncRecordID(for: record.recordID) {
+        case .manualRate, .subscription:
+            guard let tag = record.recordChangeTag,
+                  let fields = recordSystemFields[record.recordID.recordName],
+                  let known = try? CloudKitRecordCodec.record(fromSystemFields: fields) else { return true }
+            return known.recordChangeTag != tag
+        default:
+            return false
+        }
     }
 
     mutating func enqueue(_ changeSet: SyncChangeSet) {
@@ -263,7 +306,7 @@ struct CloudSyncStateFile: Codable, Sendable {
         let expected = baseDocument.applying(SyncChangeSet(changes: pendingChanges))
         let conflictIDs = Set(conflicts.map(\.recordID))
         let changes = (
-            SyncChangeSet(from: expected, to: localDocument).changes
+            SyncChangeSet(uploading: localDocument, against: expected).changes
                 + iconChanges(in: localDocument, iconFingerprints: iconFingerprints)
         ).filter { !conflictIDs.contains($0.recordID) }
         let changeSet = SyncChangeSet(changes: changes)
@@ -505,7 +548,7 @@ struct CloudSyncStateFile: Codable, Sendable {
                       value.icon.imageFilename != nil else { return false }
                 return localRecords[change.recordID] == .subscription(value)
             }
-        let payloadChanges = SyncChangeSet(from: remote, to: localDocument).changes
+        let payloadChanges = SyncChangeSet(uploading: localDocument, against: remote).changes
         pendingChanges = SyncChangeSet(changes: (iconSaves + payloadChanges).filter {
             conflictsByID[$0.recordID] == nil
         }).changes
