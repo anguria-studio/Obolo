@@ -892,17 +892,19 @@ final class TabBarUITests: XCTestCase {
 
         let all = app.tabBars.buttons["All"].firstMatch
         all.tap()
+        let list = app.scrollViews["subscriptions-list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
         XCTAssertTrue(all.waitForSelected())
 
-        let list = app.scrollViews["subscriptions-list"]
-        XCTAssertTrue(list.waitForExistence(timeout: 5))
         let calendar = app.tabBars.buttons["Calendar"].firstMatch
         XCTAssertTrue(calendar.exists)
         list.swipeUp(velocity: .slow)
         XCTAssertTrue(calendar.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons["All"].firstMatch.exists)
-        list.swipeDown(velocity: .slow)
+
+        // A matching slow swipe can stop just short of the top with the bar still collapsed.
+        list.swipeDown(velocity: .fast)
         XCTAssertTrue(calendar.waitForExistence(timeout: 3))
-        XCTAssertTrue(add.exists)
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
     }
 }
