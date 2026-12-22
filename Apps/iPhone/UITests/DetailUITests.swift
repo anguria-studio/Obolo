@@ -228,7 +228,8 @@ final class DetailUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(name.waitForValue(typed, timeout: 8))
-        // The draft keeps keyboard focus even when iOS reports no valid tap point on return.
+        // iOS can dismiss the keyboard or restore it with no valid tap point on the focused field.
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { name.tap() }
         name.typeText("!")
         XCTAssertTrue(name.waitUntil(NSPredicate(format: "value CONTAINS '!'"), timeout: 8))
         app.buttons["form-close"].tap()
