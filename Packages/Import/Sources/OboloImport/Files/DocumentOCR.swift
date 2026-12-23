@@ -96,7 +96,8 @@ enum DocumentOCR {
                     cgImage: rendered.cgImage,
                     orientation: .up,
                     pageNumber: index + 1,
-                    pageSize: rendered.pageSize
+                    pageSize: rendered.pageSize,
+                    source: .scannedPDF
                 )
             }
             if let pageResult {
@@ -134,7 +135,7 @@ enum DocumentOCR {
                 pageNumber: 1,
                 pageSize: CGSize(width: logicalWidth, height: logicalHeight),
                 modes: modes,
-                isDarkScreenshot: inverted != nil
+                source: inverted == nil ? .image : .darkImage
             )
         }
     }
@@ -182,6 +183,10 @@ enum DocumentOCR {
         case accurate, cpuAccurate, cpuFast
     }
 
+    private enum Source {
+        case scannedPDF, image, darkImage
+    }
+
     /// Recognizes text in `cgImage` and clusters Vision word/line bounding boxes into
     /// `StatementPDFParser.PositionedRow` visual lines.
     private static func recognize(
@@ -190,7 +195,7 @@ enum DocumentOCR {
         pageNumber: Int = 1,
         pageSize: CGSize? = nil,
         modes: [RecognitionMode] = RecognitionMode.allCases,
-        isDarkScreenshot: Bool = false
+        source: Source
     ) -> PageResult {
         let logicalSize = pageSize ?? CGSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
         func makeRequest(for mode: RecognitionMode) -> VNRecognizeTextRequest {
@@ -218,14 +223,18 @@ enum DocumentOCR {
         }) else {
             return PageResult(page: pageNumber, text: "", rows: [])
         }
-        let checkSlashes = isDarkScreenshot && orientation == .up && request.recognitionLevel == .fast
+        let checkSlashes = source == .darkImage && orientation == .up && request.recognitionLevel == .fast
 
-        let observations = (request.results ?? []).compactMap { obs -> (candidate: VNRecognizedText, box: CGRect)? in
-            guard let top = obs.topCandidates(1).first,
+        let observations = (request.results ?? []).compactMap { obs -> (VNRecognizedText, CGRect, String?)? in
+            let candidates = obs.topCandidates(source == .scannedPDF ? 3 : 1)
+            guard let top = candidates.first,
                   top.confidence >= minimumConfidence else { return nil }
             let trimmed = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            return (top, obs.boundingBox)
+            let alternative = candidates.count > 1
+                ? tiedWordAlternative(candidates.map { ($0.string, $0.confidence) })
+                : nil
+            return (top, obs.boundingBox, alternative)
         }
         guard !observations.isEmpty else {
             return PageResult(page: pageNumber, text: "", rows: [])
@@ -233,6 +242,7 @@ enum DocumentOCR {
 
         struct RawWord {
             let text: String
+            let tiedAlternative: String?
             let minX: Double
             let maxX: Double
             let midY: Double
@@ -245,7 +255,7 @@ enum DocumentOCR {
         let pageW = Double(logicalSize.width)
         let pageH = Double(logicalSize.height)
 
-        for (candidate, obsBox) in observations {
+        for (candidate, obsBox, alternative) in observations {
             let full = candidate.string
             let words = splitWordRanges(in: full)
             if words.isEmpty { continue }
@@ -267,7 +277,10 @@ enum DocumentOCR {
                 let maxX = Double(rect.maxX) * pageW
                 let midY = Double(rect.midY) * pageH
                 let h = max(1.0, Double(rect.height) * pageH)
-                rawWords.append(RawWord(text: wordText, minX: minX, maxX: maxX, midY: midY, height: h))
+                rawWords.append(RawWord(
+                    text: wordText, tiedAlternative: alternative,
+                    minX: minX, maxX: maxX, midY: midY, height: h
+                ))
             }
         }
         guard !rawWords.isEmpty else {
@@ -321,7 +334,8 @@ enum DocumentOCR {
                     text: word.text,
                     minX: word.minX,
                     maxX: word.maxX,
-                    range: range
+                    range: range,
+                    tiedAlternative: word.tiedAlternative
                 ))
             }
 
@@ -341,6 +355,19 @@ enum DocumentOCR {
 
         let joinedText = rows.map(\.text).joined(separator: "\n")
         return PageResult(page: pageNumber, text: joinedText, rows: rows)
+    }
+
+    /// Keep a second reading only for an entire word with one uncertain letter.
+    /// The original page text and token ranges always follow Vision's first reading.
+    static func tiedWordAlternative(_ readings: [(text: String, confidence: VNConfidence)]) -> String? {
+        guard readings.count >= 2, readings[0].confidence == readings[1].confidence,
+              readings.count == 2 || readings[2].confidence < readings[0].confidence else { return nil }
+        let word = readings[0].text
+        let other = readings[1].text
+        guard word.count >= 5, word.count == other.count,
+              word.allSatisfy(\.isLetter), other.allSatisfy(\.isLetter),
+              zip(word, other).count(where: { $0 != $1 }) == 1 else { return nil }
+        return other
     }
 
     // MARK: - Fast OCR on dark billing screenshots

@@ -22,6 +22,8 @@ enum StatementPDFParser {
         let maxX: Double
         /// UTF-16 range of this token within its parent `PositionedRow.text`.
         let range: NSRange
+        /// A single-word alternative tied for first place in a scanned PDF.
+        var tiedAlternative: String? = nil
 
         var midX: Double { (minX + maxX) / 2.0 }
     }
@@ -140,6 +142,7 @@ enum StatementPDFParser {
                     let prev = candidates[candidates.count - 1]
                     if prev.description.count < 160 {
                         candidates[candidates.count - 1].description = prev.description + " " + extra
+                        candidates[candidates.count - 1].tiedAlternative = nil
                     }
                     candidates[candidates.count - 1].lastY = row.y
                 }
@@ -169,6 +172,10 @@ enum StatementPDFParser {
         let positiveCount = candidates.filter { $0.explicitSign == nil || $0.explicitSign == .positive }.count
         let creditCardInverted = !hasSplitColumns && isCreditCard && candidates.count >= 4
             && Double(positiveCount) / Double(candidates.count) >= 0.75
+
+        if !creditCardInverted {
+            resolveTiedMerchantNames(in: &candidates)
+        }
 
         var transactions: [StatementCSVParser.Transaction] = []
         transactions.reserveCapacity(candidates.count)
@@ -540,11 +547,55 @@ enum StatementPDFParser {
         var lastY: Double
         let date: Date
         var description: String
+        var tiedAlternative: String?
         let category: String?
         let amount: Decimal
         let currency: String?
         let columnDirection: StatementCSVParser.Direction?
         let explicitSign: SignMarker?
+    }
+
+    /// Break a Vision tie only when two other dates on this page support the same
+    /// debit. Count original readings once so repairs cannot validate one another.
+    private static func resolveTiedMerchantNames(in rows: inout [RawRowCandidate]) {
+        guard rows.contains(where: { $0.tiedAlternative != nil }) else { return }
+
+        struct Charge: Hashable {
+            let page: Int
+            let amount: Decimal
+            let currency: String
+            let name: String
+
+            init?(_ row: RawRowCandidate, name: String) {
+                guard let currency = row.currency, row.amount > 0 else { return nil }
+                if let category = row.category, StatementPDFParser.skippedCategories.contains(category.lowercased()) {
+                    return nil
+                }
+                if let direction = row.columnDirection {
+                    guard direction == .debit else { return nil }
+                } else {
+                    guard row.explicitSign == .negative || row.explicitSign == .debitMarker else { return nil }
+                }
+                self.page = row.page
+                self.amount = row.amount
+                self.currency = currency
+                self.name = name
+            }
+        }
+
+        var dates: [Charge: Set<Date>] = [:]
+        for row in rows {
+            guard let charge = Charge(row, name: row.description) else { continue }
+            dates[charge, default: []].insert(row.date)
+        }
+        for index in rows.indices {
+            let row = rows[index]
+            guard let alternative = row.tiedAlternative,
+                  let original = Charge(row, name: row.description), dates[original]?.count == 1,
+                  let other = Charge(row, name: alternative), let supportingDates = dates[other],
+                  supportingDates.count >= 2, !supportingDates.contains(row.date) else { continue }
+            rows[index].description = alternative
+        }
     }
 
     struct MoneyHit {
@@ -624,6 +675,9 @@ enum StatementPDFParser {
             lastY: row.y,
             date: firstDate.date,
             description: description,
+            tiedAlternative: row.tokens.first {
+                $0.range.location >= descStart && $0.range.location < firstMoneyStart && $0.text == description
+            }?.tiedAlternative,
             category: category,
             amount: selected.hit.amount,
             currency: selected.hit.currency ?? defaultCurrency,
