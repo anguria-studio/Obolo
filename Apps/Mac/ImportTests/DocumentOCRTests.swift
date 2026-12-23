@@ -136,8 +136,9 @@ import UniformTypeIdentifiers
 
     // MARK: - Scanned (Image-Only) Bank Statement PDF → StatementPDFParser
 
-    @Test func scannedBankStatementPDFParsesTabularRowsWithoutLLM() async throws {
+    private static func scannedBankStatement(bakeryAmount: String) -> Data {
         // Render an A4-proportioned (1190×1684 = 2× 595×842) columnar bank statement into a bitmap.
+        let isDebit = bakeryAmount.hasPrefix("-")
         let img = Self.rasterImage(fontSize: 20, spans: [
             (78, 1580, "Account Statement"),
             (78, 1535, "Personal Account (EUR)"),
@@ -153,11 +154,14 @@ import UniformTypeIdentifiers
             (78, 1255, "Jan 15, 2026"), (260, 1255, "Spotify"), (530, 1255, "Merchant"), (700, 1255, "-10.99"), (920, 1255, "1,933.44"),
             (78, 1200, "Feb 15, 2026"), (260, 1200, "Spotify"), (530, 1200, "Merchant"), (700, 1200, "-10.99"), (920, 1200, "1,922.45"),
             (78, 1145, "Mar 15, 2026"), (260, 1145, "Spotify"), (530, 1145, "Merchant"), (700, 1145, "-10.99"), (920, 1145, "1,911.46"),
-            (78, 1090, "Feb 20, 2026"), (260, 1090, "Corner Bakery"), (530, 1090, "Merchant"), (700, 1090, "-6.40"), (920, 1090, "1,905.06"),
-            (78, 1035, "Mar 18, 2026"), (260, 1035, "City Transit"), (530, 1035, "Merchant"), (700, 1035, "-2.50"), (920, 1035, "1,902.56"),
+            (78, 1090, "Feb 20, 2026"), (260, 1090, "Corner Bakery"), (530, 1090, "Merchant"), (700, 1090, bakeryAmount), (920, 1090, isDebit ? "1,905.06" : "1,917.86"),
+            (78, 1035, "Mar 18, 2026"), (260, 1035, "City Transit"), (530, 1035, "Merchant"), (700, 1035, "-2.50"), (920, 1035, isDebit ? "1,902.56" : "1,915.36"),
         ])
-        let pdfData = Self.scannedPDF(pages: [img])
+        return Self.scannedPDF(pages: [img])
+    }
 
+    @Test func scannedBankStatementPDFParsesTabularRowsWithoutLLM() async throws {
+        let pdfData = Self.scannedBankStatement(bakeryAmount: "-6.40")
         let llmCalls = ImportFilesTests.Calls()
         let reader = ImportFileReader(
             extractDocument: { doc in
@@ -181,6 +185,72 @@ import UniformTypeIdentifiers
             $0.kind == .charge && $0.amount == Decimal(string: "10.99") && $0.currency == "EUR"
                 && $0.file?.kind == .pdf && $0.file?.page == 1
         })
+        let bakery = try #require(result.evidence.first { $0.excerpt == "Corner Bakery" })
+        #expect(bakery.kind == .charge && bakery.amount == Decimal(string: "6.40") && bakery.currency == "EUR")
+        #expect(bakery.date == StatementCSVParser.makeDate(year: 2026, month: 2, day: 20))
+        #expect(bakery.file?.page == 1)
+    }
+
+    @Test func scannedBankStatementPreservesCredits() throws {
+        // Inspect parsed rows before the importer filters out unmatched credits.
+        for amount in ["6.40", "+6.40"] {
+            let data = Self.scannedBankStatement(bakeryAmount: amount)
+            let page = try #require(DocumentOCR.recognizePDF(data, pages: 0..<1).first)
+            let statement = try #require(StatementPDFParser.parse(rows: page.rows))
+            let bakery = try #require(statement.transactions.first { $0.rawDescription == "Corner Bakery" })
+            #expect(bakery.direction == .credit && bakery.amount == Decimal(string: "6.40"))
+        }
+    }
+
+    @Test func scannedMinusRequiresMatchingReadingAndVisibleDash() {
+        // Intel macOS 15 returned these readings for the debit at 220 DPI.
+        let readings: [(String, Float)] = [("6.40", 1), ("-6.40", 0.5), ("-640", 0.3)]
+        let box = CGRect(x: 0, y: 0, width: 1, height: 1)
+        func image(_ text: String) -> CGImage {
+            Self.rasterImage(width: 150, height: 50, fontSize: 30, spans: [(10, 14, text)])
+        }
+        let debit = image("-6.40")
+        #expect(DocumentOCR.hasVerifiedMinus(readings, in: debit, box: box))
+        #expect(DocumentOCR.hasVerifiedMinus([("6,40", 1), ("−6,40", 0.5)], in: image("−6,40"), box: box))
+        for text in ["6.40", "+6.40", "_6.40", "-    6.40", ""] {
+            #expect(!DocumentOCR.hasVerifiedMinus(readings, in: image(text), box: box))
+        }
+        for alternatives: [(String, Float)] in [
+            [("6.40", 1)], [("6.40", 1), ("-6.41", 0.5)], [("6.40", 1), ("-6.40", 0.1)],
+            [("6.40", 1), ("-6.40", 0.5), ("+6.40", 0.3)], [("640", 1), ("-640", 0.5)],
+        ] {
+            #expect(!DocumentOCR.hasVerifiedMinus(alternatives, in: debit, box: box))
+        }
+    }
+
+    @Test func scannedMinusOnlyAffectsTheSelectedAmountInASignedStatement() throws {
+        let header = Self.makeRow(y: 740, tokens: [
+            ("Date", 40, 70), ("Description", 130, 200), ("Amount", 350, 390), ("Balance", 470, 510),
+        ])
+        let debit = Self.makeRow(y: 700, tokens: [
+            ("Feb 19, 2026", 40, 100), ("Store", 130, 170), ("-2.50", 350, 390),
+        ])
+        func purchase(verified: String, credit: Bool = false) -> StatementPDFParser.PositionedRow {
+            var tokens: [(String, Double, Double)] = [
+                ("Feb 20, 2026", 40, 100), ("Bakery", 130, 170), ("6.40", 350, 390),
+            ]
+            if credit { tokens.append(("CR", 395, 410)) }
+            tokens.append(("105.06", 470, 510))
+            return Self.makeRow(y: 660, tokens: tokens, verifiedMinusOn: verified)
+        }
+        let bakery = purchase(verified: "6.40")
+        #expect(StatementPDFParser.parse(rows: [header, bakery]) == nil)
+        let statement = try #require(StatementPDFParser.parse(rows: [
+            header, debit, bakery, purchase(verified: "105.06"), purchase(verified: "6.40", credit: true),
+        ]))
+        #expect(statement.transactions.map(\.direction) == [.debit, .debit, .credit, .credit])
+
+        let split = Self.makeRow(y: 740, tokens: [
+            ("Date", 40, 70), ("Description", 130, 200), ("Debit", 260, 300),
+            ("Credit", 350, 390), ("Balance", 470, 510),
+        ])
+        let separateColumns = try #require(StatementPDFParser.parse(rows: [split, bakery]))
+        #expect(separateColumns.transactions.map(\.direction) == [.credit])
     }
 
     @Test func scannedStatementUsesOnlyTiedSingleLetterReadings() {
@@ -535,7 +605,8 @@ import UniformTypeIdentifiers
     }
 
     private static func makeRow(
-        y: Double, tokens: [(String, Double, Double)], page: Int = 1, alternatives: [String: String] = [:]
+        y: Double, tokens: [(String, Double, Double)], page: Int = 1,
+        alternatives: [String: String] = [:], verifiedMinusOn: String? = nil
     ) -> StatementPDFParser.PositionedRow {
         var text = ""
         var positioned: [StatementPDFParser.PositionedToken] = []
@@ -545,7 +616,8 @@ import UniformTypeIdentifiers
             let len = (word as NSString).length
             positioned.append(.init(
                 text: word, minX: minX, maxX: maxX,
-                range: NSRange(location: offset, length: len), tiedAlternative: alternatives[word]
+                range: NSRange(location: offset, length: len), tiedAlternative: alternatives[word],
+                hasVerifiedMinus: word == verifiedMinusOn
             ))
             text.append(word)
             offset += len
