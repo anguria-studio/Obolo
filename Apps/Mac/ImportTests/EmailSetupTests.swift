@@ -204,9 +204,14 @@ import Testing
     }
 
     @Test func recordDataIsRead() {
-        let mx = Data([0, 10, 3] + Array("mx1".utf8) + [7] + Array("example".utf8) + [3] + Array("com".utf8) + [0])
+        var domain = Data([7])
+        domain.append(contentsOf: "example".utf8)
+        domain.append(3)
+        domain.append(contentsOf: "com".utf8)
+        domain.append(0)
+        let mx = Data([0, 10, 3]) + Data("mx1".utf8) + domain
         #expect(DNSWire.name(in: mx, from: 2) == "mx1.example.com")
-        let srv = Data([0, 10, 0, 5, 0x03, 0xE1, 4] + Array("imap".utf8) + [7] + Array("example".utf8) + [3] + Array("com".utf8) + [0])
+        let srv = Data([0, 10, 0, 5, 0x03, 0xE1, 4]) + Data("imap".utf8) + domain
         #expect(DNSWire.srv(srv) == EmailSRVRecord(priority: 10, weight: 5, port: 993, target: "imap.example.com"))
         // Truncated, or a compression pointer: not trusted.
         #expect(DNSWire.name(in: Data([0, 10, 5, 0x6D]), from: 2) == nil)
