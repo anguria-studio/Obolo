@@ -257,6 +257,19 @@ extension MailExtraction {
         return nil
     }
 
+    /// A standalone receipt has no sender. Only trust a heading corroborated by the
+    /// receipt's own issuer or subscription wording, never a plan or a billing address.
+    static func printedMerchant(in document: Document) -> String? {
+        guard let first = document.lines.first,
+              let heading = clean(first.replacingRegex(#"(?i)\s+paid$"#, with: "")) else { return nil }
+        let pattern = #"(?i)^(?:thank you for subscribing to|receipt from|invoice from|sold by|merchant:)\s+(.+?)[.!]?$"#
+        let names = document.lines.compactMap { firstMatch(pattern, in: $0)?[1] }
+        let key = fold(heading)
+        guard !names.isEmpty, names.allSatisfy({ fold($0) == key }), !hasClue(heading),
+              !isReader(heading, readers: readerNames(in: document)) else { return nil }
+        return heading
+    }
+
     // MARK: - Line roles (folded text, all supported languages)
 
     static let clue = #"subscri|abonn|abbonam|suscrip|assinatur|lidmaatschap|mitglied|membership|tesser|renew|rinnov|renouvel|verlang|renova|verleng|trial|prova|essai|probe|prueba|proef|teste|gratuit|gratis|invoice|fattur|factur|rechnung|fatura|receipt|ricevut|recu\b|quittung|recibo|ontvangst|total|totaal|gesamt|summe|importo|importe|montant|betrag|bedrag|valor|paid|pagat|paye|bezahlt|pagado|betaald|pago\b|charge|addebit|preleve|prelevement|abbuch|abgebucht|cobr|afschrijv|debito|cancel|annul|disdett|resili|kundig|opgezegd|opzeg|expir|scad|abgelaufen|caduc|verlopen|refund|rimbors|rembours|erstatt|reembols|terugbetal|reemb|estorn|price|prezzo|prix|preis|precio|prijs|preco|tarif|month|mese|mensil|mois|mensuel|monat|mensual|maand|mensal|year|annu|jahr|jahrl|ano\b|anual|jaar|week|settiman|semaine|woche|semana|due|echeance|fallig|vencim|verval|next|prossim|prochain|nachst|proxim|volgend|until|fino al|jusqu|bis zum|hasta|tot en met|ate\b|order|ordine|commande|bestell|pedido|plan\b|piano|forfait|abo\b|mandat|lastschrift|sepa|welcome|benvenut|bienvenue|willkommen|bienvenid|welkom|bem-vind"#

@@ -122,6 +122,55 @@ import Testing
         #expect(item.messageID == read.key)
     }
 
+    private static let subscriptionBill = """
+        Subscription invoice
+        Invoice number 8803
+        Monthly subscription
+        Fernhill Cloud Premium
+        Renews monthly. Your payment was successful.
+        Amount paid EUR 12.50
+        """
+
+    @Test(arguments: [false, true])
+    func aPrintedMerchantGroundsAReceiptWithoutAModel(scanned: Bool) async throws {
+        let heading = scanned ? "Fernhill Cloud\nPAID" : "Fernhill Cloud PAID"
+        let text = "\(heading)\n\(Self.subscriptionBill)\nThank you for subscribing to Fernhill Cloud."
+        let reader = ImportFileReader(extractDocument: { document in
+            guard case .receipt(let found) = MailExtraction.gate(document) else {
+                Issue.record("A confirmed merchant and a single payment should need no model")
+                return []
+            }
+            return found
+        }, recognizePDF: { _, _ in [.init(page: 1, text: text, rows: [])] })
+        let read = await reader.read(Self.pdf([scanned ? "" : text]), name: "invoice.pdf", fileDate: nil, url: nil)
+        #expect(read.outcome == .found)
+        #expect(read.evidence.count == 1)
+        let payment = try #require(read.evidence.first)
+        #expect(payment.merchant.name == "Fernhill Cloud")
+        #expect(payment.amount == Decimal(string: "12.50"))
+        #expect(payment.currency == "EUR")
+        #expect(payment.statedCycle == .monthly)
+    }
+
+    @Test(arguments: [
+        ("Fernhill Cloud", "Invoice to Jamie Green"),
+        ("Fernhill Cloud", "Thank you for subscribing to Loomwise."),
+        ("Fernhill Cloud", "Thank you for subscribing to Fernhill Cloud.\nSold by Loomwise"),
+        ("Fernhill Cloud", "Bill to: Fernhill Cloud\nThank you for subscribing to Fernhill Cloud."),
+        ("Monthly subscription", "Thank you for subscribing to Monthly subscription.")
+    ])
+    func anUnconfirmedMerchantLeavesThePDFForTheModel(heading: String, ending: String) {
+        let text = "\(heading) PAID\n\(Self.subscriptionBill)\n\(ending)"
+        let message = BillingMessage(subject: "", sender: "", body: text, source: "")
+        let document = MailExtraction.Document(message, date: T.date(2026, 7, 21), messageID: "file:1", channel: .direct)
+        guard case .model = MailExtraction.gate(document) else {
+            Issue.record("An unnamed charge must not bypass the model")
+            return
+        }
+        let fallback = MailExtraction.evidence(for: document, proposed: nil)
+        #expect(ImportFileRules.grounded(fallback).isEmpty)
+    }
+
     @Test func aPDFWithoutTextIsNotRead() async {
         let calls = Calls()
         let read = await Self.reader(calls, document: [Self.evidence()]).read(Self.pdf(["", ""]), name: "scan.pdf", fileDate: nil, url: nil)

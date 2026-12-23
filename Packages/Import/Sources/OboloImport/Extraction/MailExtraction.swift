@@ -361,7 +361,7 @@ enum MailExtraction {
         if (isTravelOrEvent(document) || isShippingNotice(document)), !statesSubscription(document),
            subjectStatus(document.subject) == nil {
             let found = fallback(for: document)
-            if found.count == 1, let only = found.first, !MerchantResolver.isUnknown(only.merchant),
+            if found.count == 1, let only = found.first, MerchantResolver.isNamed(only.merchant),
                !hasPricedAmount || only.amount != nil {
                 return only.kind == .other ? .other(found) : .receipt(found)
             }
@@ -370,7 +370,7 @@ enum MailExtraction {
         // notices settle via fallback without invoking the LLM.
         if let status = subjectStatus(document.subject), status == .refund || (status == .ended && !renewalComesDue(document)) {
             let found = fallback(for: document)
-            if found.count == 1, let only = found.first, only.kind == status, !MerchantResolver.isUnknown(only.merchant),
+            if found.count == 1, let only = found.first, only.kind == status, MerchantResolver.isNamed(only.merchant),
                (status == .ended && !hasPricedAmount) || (status == .refund && (!hasPricedAmount || only.amount != nil)) {
                 return .receipt(found)
             }
@@ -395,10 +395,10 @@ enum MailExtraction {
         if !cycleCues(in: text).isEmpty || !servicePeriodCues(in: document).isEmpty || statesDuePayment(text) { return .model }
         let found = fallback(for: document)
         guard found.count == 1, let only = found.first else { return .model }
+        let named = MerchantResolver.isNamed(only.merchant)
         // An amountless completed payment is settled here; one with an unsigned amount is the model's to read.
-        if !priced, !unsigned, only.kind == .charge, only.amount == nil, statesCompletedOwnPayment(document) { return .receipt(found) }
+        if !priced, !unsigned, named, only.kind == .charge, only.amount == nil, statesCompletedOwnPayment(document) { return .receipt(found) }
         if !priced { return only.kind == .other && !unsigned ? .other(found) : .model }
-        let named = !MerchantResolver.isUnknown(only.merchant)
         if only.kind == .charge, only.amount != nil, named { return .receipt(found) }
         let invitations = document.invitationIndices
         if only.kind == .other, named, isOfferOnly(document, invitations: invitations) { return .receipt(found) }
@@ -417,9 +417,14 @@ enum MailExtraction {
         guard let facts = document.sections.lazy.compactMap({
             MailReceiptFacts.extract(in: $0, subject: document.subject, sender: document.sender, date: document.date)
         }).first, facts.isSubscriptionReceipt, facts.amountPaid > 0 else { return nil }
-        let identity = MerchantResolver.identity(named: document.channel == .direct ? nil : businessNamed(in: document),
-                                                 sender: document.sender)
-        guard !MerchantResolver.isUnknown(identity) else { return nil }
+        let merchant: String?
+        if document.channel == .direct {
+            merchant = document.sender.isEmpty ? printedMerchant(in: document) : nil
+        } else {
+            merchant = businessNamed(in: document)
+        }
+        let identity = MerchantResolver.identity(named: merchant, sender: document.sender)
+        guard MerchantResolver.isNamed(identity) else { return nil }
         let currency = resolveCurrency(facts.currency, stated: nil, document: document, occurrences: document.allOccurrences)
         guard let currency else { return nil }
         let cues = cycleCues(in: billingText(document)).union(servicePeriodCues(in: document))
