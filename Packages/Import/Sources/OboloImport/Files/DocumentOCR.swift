@@ -271,7 +271,8 @@ enum DocumentOCR {
                 let midY = Double(rect.midY) * pageH
                 let h = max(1.0, Double(rect.height) * pageH)
                 rawWords.append(RawWord(
-                    text: wordText, tiedAlternative: alternative, hasVerifiedMinus: verifiedMinus,
+                    text: wordText, tiedAlternative: alternative,
+                    hasVerifiedMinus: verifiedMinus && swiftRange.upperBound == full.endIndex,
                     minX: minX, maxX: maxX, midY: midY, height: h
                 ))
             }
@@ -364,16 +365,16 @@ enum DocumentOCR {
         return other
     }
 
-    /// Accurate Vision can drop a minus even when the entire amount is inside the
-    /// observation. Require both the same digits in a signed reading and a visible dash.
+    /// Vision can drop a minus or separate it from the digits within one observation.
+    /// Require both the same digits in a signed reading and a visible dash.
     static func hasVerifiedMinus(
         _ readings: [(text: String, confidence: VNConfidence)], in image: CGImage, box: CGRect
     ) -> Bool {
-        guard readings.count > 1, let amount = readings.first?.text,
-              amount.wholeMatch(of: /[0-9]+[.,][0-9]{2}/) != nil,
+        guard readings.count > 1, let first = readings.first?.text,
+              let match = first.wholeMatch(of: /(?:[-−]\s+)?([0-9]+[.,][0-9]{2})/),
               !readings.contains(where: { $0.text.hasPrefix("+") }),
               readings.dropFirst().contains(where: {
-                  $0.confidence >= minimumConfidence && ($0.text == "-" + amount || $0.text == "−" + amount)
+                  $0.confidence >= minimumConfidence && ($0.text == "-\(match.1)" || $0.text == "−\(match.1)")
               }),
               let crop = image.cropping(to: pixelRect(for: box, in: image)),
               let context = CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8,

@@ -181,10 +181,12 @@ import UniformTypeIdentifiers
             try #require(StatementCSVParser.makeDate(year: 2026, month: month, day: 15))
         }
         #expect(spotifyRows.map(\.date).sorted() == expectedDates)
-        #expect(spotifyRows.allSatisfy {
-            $0.kind == .charge && $0.amount == Decimal(string: "10.99") && $0.currency == "EUR"
-                && $0.file?.kind == .pdf && $0.file?.page == 1
-        })
+        for payment in spotifyRows {
+            #expect(payment.kind == .charge, "Spotify on \(payment.date)")
+            #expect(payment.amount == Decimal(string: "10.99"))
+            #expect(payment.currency == "EUR")
+            #expect(payment.file?.kind == .pdf && payment.file?.page == 1)
+        }
         let bakery = try #require(result.evidence.first { $0.excerpt == "Corner Bakery" })
         #expect(bakery.kind == .charge && bakery.amount == Decimal(string: "6.40") && bakery.currency == "EUR")
         #expect(bakery.date == StatementCSVParser.makeDate(year: 2026, month: 2, day: 20))
@@ -211,6 +213,11 @@ import UniformTypeIdentifiers
         }
         let debit = image("-6.40")
         #expect(DocumentOCR.hasVerifiedMinus(readings, in: debit, box: box))
+        // Apple silicon macOS 26 put a space after the minus in the March Spotify charge.
+        let separated: [(String, Float)] = [("- 10.99", 1), ("-10.99", 1), ("- 1099", 0.5)]
+        #expect(DocumentOCR.hasVerifiedMinus(separated, in: image("-10.99"), box: box))
+        #expect(!DocumentOCR.hasVerifiedMinus(separated, in: image("10.99"), box: box))
+        #expect(!DocumentOCR.hasVerifiedMinus(separated, in: image("+10.99"), box: box))
         #expect(DocumentOCR.hasVerifiedMinus([("6,40", 1), ("−6,40", 0.5)], in: image("−6,40"), box: box))
         for text in ["6.40", "+6.40", "_6.40", "-    6.40", ""] {
             #expect(!DocumentOCR.hasVerifiedMinus(readings, in: image(text), box: box))
@@ -218,6 +225,7 @@ import UniformTypeIdentifiers
         for alternatives: [(String, Float)] in [
             [("6.40", 1)], [("6.40", 1), ("-6.41", 0.5)], [("6.40", 1), ("-6.40", 0.1)],
             [("6.40", 1), ("-6.40", 0.5), ("+6.40", 0.3)], [("640", 1), ("-640", 0.5)],
+            [("+ 6.40", 1), ("-6.40", 1)], [("Store - 6.40", 1), ("-6.40", 1)],
         ] {
             #expect(!DocumentOCR.hasVerifiedMinus(alternatives, in: debit, box: box))
         }
