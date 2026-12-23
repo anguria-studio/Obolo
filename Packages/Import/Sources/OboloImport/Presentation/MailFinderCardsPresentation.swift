@@ -81,7 +81,8 @@ public extension MailFinderPresentation {
         guard !charges.isEmpty else { return first }
         let count = charges.count
         let kind = cycleAdjective(candidate.cycle).map { "\($0) " } ?? ""
-        var second = "\(count) \(kind)\(count == 1 ? "payment" : "payments") in the emails"
+        let source = charges.contains { $0.file != nil } ? sources(Array(charges)) : "the emails"
+        var second = "\(count) \(kind)\(count == 1 ? "payment" : "payments") in \(source)"
         let currency = candidate.currency ?? charges.compactMap(\.currency).first
         let amounts = charges.filter { $0.currency == currency }.compactMap(\.amount)
         if let currency, let low = amounts.min(), let high = amounts.max() {

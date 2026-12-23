@@ -7,7 +7,7 @@ import OboloCore
 public enum MailFinderPresentation {
     /// Months in a row's payment strip.
     public static let monthsShown = 24
-    /// Emails an opened row lists before "Show N more emails".
+    /// Evidence rows shown before the expand button.
     public static let mailsShown = 4
     /// Ticks in the scan's progress bar.
     public static let tickCount = 60
@@ -299,6 +299,7 @@ public enum MailFinderPresentation {
         public let id: String
         public let date: String
         public let kind: String
+        let isPayment: Bool
         /// Price changes, failures and refunds: shown in the warning colour.
         public let notable: Bool
         public let subject: String
@@ -459,6 +460,7 @@ public enum MailFinderPresentation {
             let file = item.file
             return MailLine(id: item.id, date: shortDay(item.date, now: now, locale: locale),
                             kind: file.map { fileKind(item, source: $0) } ?? kind(item),
+                            isPayment: item.kind == .charge,
                             notable: [.priceChange, .paymentFailed, .refund].contains(item.kind),
                             subject: file.map(fileTitle) ?? (item.subject.isEmpty ? "(no subject)" : item.subject), amount: amount,
                             inferred: item.certainty == .inferred, details: details, excerpt: item.excerpt,
@@ -501,6 +503,19 @@ public enum MailFinderPresentation {
     /// "Show 3 more" under an opened row's sources.
     public static func moreMails(_ total: Int) -> String? {
         showMore(total: total, shown: mailsShown)
+    }
+
+    /// One file can contain many payments. Describe the rows the button will reveal.
+    public static func moreEvidence(_ lines: [MailLine]) -> (title: String, accessibilityLabel: String)? {
+        guard let title = moreMails(lines.count) else { return nil }
+        let hidden = lines.dropFirst(mailsShown)
+        let noun: String
+        if hidden.allSatisfy(\.isPayment) {
+            noun = hidden.count == 1 ? "payment" : "payments"
+        } else {
+            noun = hidden.count == 1 ? "entry" : "entries"
+        }
+        return (title, "\(title) \(noun)")
     }
 
     /// "Show N more" under a list cut to its first `shown` items; nil when nothing is hidden.

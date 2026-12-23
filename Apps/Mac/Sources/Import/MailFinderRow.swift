@@ -373,14 +373,14 @@ struct FinderRowDetails<Trailing: View>: View {
             .padding(.top, 14)
 
             HStack(spacing: 8) {
-                if !showsAll, let more = MailFinderPresentation.moreMails(mails.count) {
-                    Button(more) { showsAll = true }
+                if !showsAll, let more = MailFinderPresentation.moreEvidence(mails) {
+                    Button(more.title) { showsAll = true }
                         .buttonStyle(.plain)
                         .dsStyle(.label)
                         .font(DSFonts.font(DSFonts.monoMedium, size: 11))
                         .foregroundStyle(DS.Palette.inkMuted)
                         .dsFocusRing(Capsule())
-                        .accessibilityLabel("\(more) \(MailFinderPresentation.sourceNoun(evidence))")
+                        .accessibilityLabel(more.accessibilityLabel)
                 }
                 Spacer()
                 trailing()

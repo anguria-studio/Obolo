@@ -378,6 +378,47 @@ import Testing
         #expect(P.interruption(P.Progress(state: .stopped, files: finder.filesRead, mail: finder.hasMail))?.title == "Reading stopped")
     }
 
+    @Test @MainActor func retryingStoppedFilesClearsTheWarningAndKeepsEachPaymentOnce() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("retry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("first.pdf")
+        let second = folder.appendingPathComponent("second.pdf")
+        try Self.pdf(["Fernhill Water\nTotal 38,20 EUR"]).write(to: first)
+        try Self.pdf(["Loomwise\nTotal 38,20 EUR"]).write(to: second)
+        let finder = MailFinder()
+        finder.reportDirectory = nil
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        finder.fileReader = ImportFileReader(extractDocument: { document in
+            let secondBill = document.text.contains("Loomwise")
+            if secondBill {
+                for await _ in gate.stream {}
+                try Task.checkCancellation()
+            }
+            return [Self.evidence(secondBill ? Self.loom : Self.fern, id: document.messageID, date: document.date)]
+        })
+
+        finder.readFiles([first, second])
+        try await Self.waitUntil { finder.fileReading?.done == 1 }
+        finder.cancel()
+        #expect(finder.phase == .stopped)
+        #expect(finder.filesRead == 1)
+        gate.continuation.finish()
+        finder.readFiles([first, second])
+        try await Self.waitUntil { finder.phase != .scanning }
+        #expect(finder.phase == .finished)
+        #expect(finder.filesRead == 2)
+        #expect(finder.candidates.count == 2)
+
+        let saved = try #require(finder.storedResults(endedAt: T.now, added: [:], unseen: false))
+        let reopened = MailFinder()
+        reopened.showStored(saved)
+        let progress = P.Progress(state: P.scanState(reopened.phase), files: reopened.filesRead, mail: reopened.hasMail)
+        #expect(P.interruption(progress) == nil)
+        #expect(reopened.filesRead == 2)
+    }
+
     @Test @MainActor func filesJoinKeptMailResultsAndAMessageReadTwiceCountsOnce() throws {
         let finder = MailFinder()
         finder.reportDirectory = nil
@@ -729,7 +770,10 @@ import Testing
 
     // MARK: Pass 3 hardening regressions
 
-    @Test @MainActor func fileReadOverIncompleteOrStoppedMailReportsItsOwnEndingAndDeduplicatesStoredPDFs() async throws {
+    @Test(arguments: [StoredImportResults.Ending.incomplete, .stopped])
+    @MainActor func fileReadOverInterruptedMailPreservesItsWarningAndDeduplicatesStoredPDFs(
+        ending: StoredImportResults.Ending
+    ) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("obolo-pass3-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -742,21 +786,21 @@ import Testing
         let finder = MailFinder()
         finder.reportDirectory = nil
         var stored = ImportBackgroundTests.sample(unseen: false)
-        stored.ending = .incomplete
+        stored.ending = ending
         var existingFile = Self.evidence(Self.loom, .charge, amount: "9.99", id: storedKey, date: T.date(2026, 11, 28))
         existingFile.file = FileSource(name: "invoice.pdf")
         stored.dismissed.append(DismissedMerchant(merchant: Self.loom, reason: .oneOff, basis: "One payment.", evidence: [existingFile]))
         stored.counts.files = 1
         finder.showStored(stored)
-        #expect(finder.phase == .incomplete && finder.filesRead == 1)
+        #expect(finder.phase == ending.phase && finder.filesRead == 1)
 
         var outcomes = [MailFinder.ReadEnded]()
         finder.onReadEnded = { outcomes.append($0) }
         finder.readFiles([pdfURL])
         try await Self.waitUntil { finder.phase != .scanning }
 
-        // The file read finished cleanly over previously incomplete mail: onReadEnded reports .finished,
-        // and the previously stored PDF was recognised as a duplicate without inflating filesRead.
+        // The file read finished, but it didn't complete the interrupted mail scan.
+        #expect(finder.phase == ending.phase)
         #expect(outcomes.count == 1 && outcomes[0].ending == .finished && outcomes[0].files)
         #expect(finder.lastReadEnding == .finished)
         #expect(finder.filesRead == 1)
