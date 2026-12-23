@@ -289,6 +289,24 @@ import Testing
         #expect(P.moreMails(19) == "Show 15 more")
     }
 
+    @Test func showMoreDescribesTheHiddenRowsRatherThanCountingTheirFiles() {
+        let payments = (1...6).map { day in
+            var item = Self.mail(Self.date(2026, 11, day), .charge, amount: 12, id: "file:history#\(day)")
+            item.file = FileSource(name: "history.png", kind: .image, row: day)
+            return item
+        }
+        let lines = P.mailLines(payments, now: Self.now)
+        #expect(P.moreEvidence(Array(lines.prefix(4))) == nil)
+        let one = P.moreEvidence(Array(lines.prefix(5)))
+        #expect(one?.title == "Show 1 more")
+        #expect(one?.accessibilityLabel == "Show 1 more payment")
+        #expect(P.moreEvidence(lines)?.accessibilityLabel == "Show 2 more payments")
+
+        let refund = Self.mail(Self.date(2026, 10, 1), .refund)
+        let mixed = P.mailLines([refund] + payments.prefix(5), now: Self.now)
+        #expect(P.moreEvidence(mixed)?.accessibilityLabel == "Show 2 more entries")
+    }
+
     @Test func kindNamesTheChannel() {
         var item = Self.mail(Self.now, .charge)
         #expect(P.kind(item) == "Payment")

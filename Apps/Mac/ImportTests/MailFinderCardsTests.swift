@@ -77,6 +77,21 @@ import Testing
                 == "Already in Obolo. 1 payment in the emails, of €11.99, as in Obolo.")
     }
 
+    @Test func alreadyAddedCountsPaymentSourcesWithoutCallingScreenshotRowsEmails() {
+        var image = T.mail(T.date(2026, 11, 14), .charge, amount: 12, id: "file:screen#1")
+        image.file = FileSource(name: "history.png", kind: .image, row: 1)
+        var previous = T.mail(T.date(2026, 10, 14), .charge, amount: 8, id: "file:screen#2")
+        previous.file = FileSource(name: "history.png", kind: .image, row: 2)
+        let notice = T.mail(T.date(2026, 9, 14), .started)
+        let screenshot = T.candidate(evidence: [image, previous, notice])
+        #expect(P.alreadyAddedBasis(screenshot, matches: [Self.stored()], locale: Self.locale)
+                == "Already in Obolo. 2 monthly payments in 1 file, from €8.00 to €12.00.")
+        let receipt = T.mail(T.date(2026, 9, 14), .charge, amount: 8)
+        let mixed = T.candidate(evidence: [image, receipt])
+        #expect(P.alreadyAddedBasis(mixed, matches: [Self.stored()], locale: Self.locale)
+                == "Already in Obolo. 2 monthly payments in 1 email and 1 file, from €8.00 to €12.00.")
+    }
+
     // MARK: Not subscriptions
 
     @Test func notSubscriptionPriceIsARangeOneAmountOrADash() {

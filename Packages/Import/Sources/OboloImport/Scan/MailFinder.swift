@@ -666,8 +666,8 @@ extension MailFinder {
         applyResults()
     }
 
-    /// The read ended or was stopped: Import goes back to how its results ended, or, for
-    /// files on their own, to finished (stopped when Stop ended it).
+    /// Adding files can't finish an interrupted mail scan. With files alone the latest
+    /// read determines the status we show and save, including after a retry.
     private func endFileRead(stopped: Bool) {
         guard let progress = fileReading else { return }
         fileWork = nil
@@ -676,7 +676,7 @@ extension MailFinder {
         fileReadStartedAt = nil
         endScanActivity()
         let fileEnding: StoredImportResults.Ending = stopped ? .stopped : .finished
-        if let ending = StoredImportResults.Ending(phaseBeforeFiles) {
+        if hasMail, let ending = StoredImportResults.Ending(phaseBeforeFiles) {
             phase = ending.phase
         } else {
             phase = fileEnding.phase
