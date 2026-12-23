@@ -173,7 +173,60 @@ import UniformTypeIdentifiers
         #expect(llmCalls.documents.isEmpty)
         let spotifyRows = result.evidence.filter { $0.merchant.key == "spotify" }
         #expect(spotifyRows.count == 3)
-        #expect(spotifyRows.allSatisfy { $0.amount == Decimal(string: "10.99") && $0.currency == "EUR" && $0.file?.kind == .pdf })
+        let expectedDates = try (1...3).map { month in
+            try #require(StatementCSVParser.makeDate(year: 2026, month: month, day: 15))
+        }
+        #expect(spotifyRows.map(\.date).sorted() == expectedDates)
+        #expect(spotifyRows.allSatisfy {
+            $0.kind == .charge && $0.amount == Decimal(string: "10.99") && $0.currency == "EUR"
+                && $0.file?.kind == .pdf && $0.file?.page == 1
+        })
+    }
+
+    @Test func scannedStatementUsesOnlyTiedSingleLetterReadings() {
+        // The three Vision candidates for the February payment on Intel macOS 15.
+        let readings: [(String, Float)] = [("Spotity", 0.5), ("Spotify", 0.5), ("Spotty", 0.3)]
+        #expect(DocumentOCR.tiedWordAlternative(readings) == "Spotify")
+        #expect(DocumentOCR.tiedWordAlternative([("Spotity", 0.5), ("Spotify", 0.3)]) == nil)
+        #expect(DocumentOCR.tiedWordAlternative([("Spotity", 0.5), ("Spotify", 0.5), ("Spotty", 0.5)]) == nil)
+        for word in ["Spotter", "Spotify Premium", "Spotit1", "Spotit!", "Spotity"] {
+            #expect(DocumentOCR.tiedWordAlternative([("Spotity", 0.5), (word, 0.5)]) == nil)
+        }
+    }
+
+    @Test func scannedStatementRequiresTwoIndependentMatchingDebitsToResolveATie() throws {
+        typealias Row = StatementPDFParser.PositionedRow
+        func charge(
+            _ month: String, _ name: String, amount: String = "-10.99", currency: String = "EUR",
+            page: Int = 1, alternative: String? = nil
+        ) -> Row {
+            Self.makeRow(y: 600, tokens: [
+                ("\(month) 15, 2026", 40, 100), (name, 130, 170), ("\(amount) \(currency)", 350, 420),
+            ], page: page, alternatives: alternative.map { [name: $0] } ?? [:])
+        }
+
+        let january = charge("Jan", "Spotify", alternative: "Spotity")
+        let february = charge("Feb", "Spotity", alternative: "Spotify")
+        let march = charge("Mar", "Spotify", alternative: "Spotity")
+        let result = try #require(StatementPDFParser.parse(rows: [january, february, march]))
+        #expect(result.transactions.map(\.rawDescription) == ["Spotify", "Spotify", "Spotify"])
+
+        let controls = [
+            [january, february],
+            [january, february, january],
+            [january, february, charge("Feb", "Spotify")],
+            [january, february, charge("Mar", "Spotify", amount: "+10.99")],
+            [january, february, charge("Mar", "Spotify", amount: "-11.99")],
+            [january, february, charge("Mar", "Spotify", currency: "USD")],
+            [january, february, charge("Mar", "Spotify", page: 2)],
+            [january, february, march, charge("Apr", "Spotity")],
+            [january, charge("Feb", "Spotity"), march],
+            [january, charge("Feb", "Spotity", amount: "+10.99", alternative: "Spotify"), march],
+        ]
+        for rows in controls {
+            let parsed = try #require(StatementPDFParser.parse(rows: rows))
+            #expect(parsed.transactions.map(\.rawDescription) == rows.map { $0.tokens[1].text })
+        }
     }
 
     // MARK: - Standalone PNG & JPEG Receipt Images
@@ -481,19 +534,24 @@ import UniformTypeIdentifiers
         #expect(candidate.currency == "EUR")
     }
 
-    private static func makeRow(y: Double, tokens: [(String, Double, Double)]) -> StatementPDFParser.PositionedRow {
+    private static func makeRow(
+        y: Double, tokens: [(String, Double, Double)], page: Int = 1, alternatives: [String: String] = [:]
+    ) -> StatementPDFParser.PositionedRow {
         var text = ""
         var positioned: [StatementPDFParser.PositionedToken] = []
         var offset = 0
         for (word, minX, maxX) in tokens {
             if !text.isEmpty { text.append(" "); offset += 1 }
             let len = (word as NSString).length
-            positioned.append(.init(text: word, minX: minX, maxX: maxX, range: NSRange(location: offset, length: len)))
+            positioned.append(.init(
+                text: word, minX: minX, maxX: maxX,
+                range: NSRange(location: offset, length: len), tiedAlternative: alternatives[word]
+            ))
             text.append(word)
             offset += len
         }
         return StatementPDFParser.PositionedRow(
-            page: 1, y: y,
+            page: page, y: y,
             minX: tokens.map(\.1).min() ?? 0,
             maxX: tokens.map(\.2).max() ?? 0,
             text: text, tokens: positioned
