@@ -13,11 +13,12 @@ import UniformTypeIdentifiers
 @Suite struct DocumentOCRTests {
     // MARK: - Synthetic Raster Image & Scanned PDF Fixtures
 
-    /// Renders positioned text onto a crisp white RGB `CGImage` (no PDF text layer).
+    /// Renders positioned text onto an RGB `CGImage` (no PDF text layer).
     private static func rasterImage(
         width: Int = 1190,
         height: Int = 1684,
         fontSize: CGFloat = 22,
+        dark: Bool = false,
         spans: [(x: CGFloat, y: CGFloat, text: String)]
     ) -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -26,13 +27,15 @@ import UniformTypeIdentifiers
             data: nil, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: 0, space: colorSpace, bitmapInfo: bitmapInfo
         )!
-        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        let background: CGFloat = dark ? 0.06 : 1
+        let foreground: CGFloat = dark ? 0.92 : 0
+        ctx.setFillColor(CGColor(red: background, green: background, blue: background, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
         let font = CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
         let attrs: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: foreground, green: foreground, blue: foreground, alpha: 1),
         ]
         for span in spans {
             let attrStr = NSAttributedString(string: span.text, attributes: attrs)
@@ -228,22 +231,15 @@ import UniformTypeIdentifiers
     // MARK: - Dark-Mode SaaS Billing History Screenshot (Sidebar + Paid Pills)
 
     @Test func darkModeBillingHistoryScreenshotParsesWithoutLLMAndBuildsSubscription() async throws {
-        // Render a dark-mode browser screenshot (#111111 background, light text) mimicking a SaaS
-        // billing portal with a left navigation sidebar, plan column, MDY dates, Paid pills, USD amounts,
-        // and right-hand "Expense this" action buttons.
-        let width = 1400, height = 900
-        let cs = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: bitmapInfo)!
-        ctx.setFillColor(CGColor(red: 0.06, green: 0.06, blue: 0.06, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        try await checkBillingHistory(modes: DocumentOCR.RecognitionMode.allCases)
+    }
 
-        let font = CTFontCreateWithName("Helvetica" as CFString, 22, nil)
-        let attrs: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0.92, green: 0.92, blue: 0.92, alpha: 1),
-        ]
-        let spans: [(CGFloat, CGFloat, String)] = [
+    @Test func fastVisionReadsDarkBillingHistoryWithoutLLM() async throws {
+        try await checkBillingHistory(modes: [.cpuFast])
+    }
+
+    private func checkBillingHistory(modes: [DocumentOCR.RecognitionMode]) async throws {
+        let image = Self.rasterImage(width: 1400, height: 900, dark: true, spans: [
             (460, 820, "Transaction history"),
             // Sidebar tokens far to the left on the same Y-lines (must be stripped by X-gap)
             (60, 720, "Account"),
@@ -257,13 +253,8 @@ import UniformTypeIdentifiers
             (460, 560, "ChatGPT Pro 100"), (760, 560, "9/25/2026"),  (940, 560, "Paid"), (1040, 560, "$122.00"), (1190, 560, "Expense this"),
             (460, 480, "ChatGPT Plus"),    (760, 480, "8/25/2026"),  (940, 480, "Paid"), (1040, 480, "$24.40"),  (1190, 480, "Expense this"),
             (460, 400, "ChatGPT Plus"),    (760, 400, "7/25/2026"),  (940, 400, "Paid"), (1040, 400, "$24.40"),  (1190, 400, "Expense this"),
-        ]
-        for s in spans {
-            let attrStr = NSAttributedString(string: s.2, attributes: attrs)
-            ctx.textPosition = CGPoint(x: s.0, y: s.1)
-            CTLineDraw(CTLineCreateWithAttributedString(attrStr), ctx)
-        }
-        let pngData = Self.encodeImage(ctx.makeImage()!, type: .png)
+        ])
+        let pngData = Self.encodeImage(image, type: .png)
 
         let catalog = ServiceCatalog(services: [
             .init(name: "ChatGPT", category: "AI tools", website: "chatgpt.com"),
@@ -275,26 +266,57 @@ import UniformTypeIdentifiers
                 return []
             },
             catalog: catalog,
-            recognizeImage: { data in DocumentOCR.recognizeImage(data) }
+            recognizeImage: { data in DocumentOCR.recognizeImage(data, modes: modes) }
         )
 
         let read = await reader.read(pngData, name: "billing.png", fileDate: nil, url: nil)
         #expect(read.outcome == .found)
         #expect(llmCalls.documents.isEmpty)
         #expect(read.evidence.count == 5)
-        #expect(read.evidence.allSatisfy { $0.file?.kind == .image && $0.currency == "USD" })
+        #expect(read.evidence.allSatisfy { $0.kind == .charge && $0.file?.kind == .image && $0.currency == "USD" })
+        let payments = read.evidence.sorted { $0.date < $1.date }
+        let dates = (7...11).compactMap { StatementCSVParser.makeDate(year: 2026, month: $0, day: 25) }
+        #expect(payments.map(\.date) == dates)
+        #expect(payments.compactMap(\.amount) == [24.40, 24.40, 122, 122, 122])
 
-        var comps = DateComponents()
-        comps.calendar = Calendar(identifier: .gregorian)
-        comps.timeZone = TimeZone(secondsFromGMT: 0)
-        comps.year = 2026; comps.month = 12; comps.day = 6
-        let ledger = SubscriptionLedger.build(from: read.evidence, asOf: comps.date!)
+        let asOf = try #require(StatementCSVParser.makeDate(year: 2026, month: 12, day: 6))
+        let ledger = SubscriptionLedger.build(from: read.evidence, asOf: asOf)
+        #expect(ledger.candidates.count == 1)
         let chatgpt = try #require(ledger.candidates.first)
+        #expect(chatgpt.evidence.count == 5)
         #expect(chatgpt.merchant.name == "ChatGPT")
         #expect(chatgpt.merchant.domain == "chatgpt.com")
         #expect(chatgpt.cycle == .monthly)
         #expect(chatgpt.price == Decimal(string: "122.00"))
         #expect(chatgpt.currency == "USD")
+    }
+
+    @Test func fastVisionDistinguishesDayFirstDatesFromNumericInvoiceIDs() throws {
+        let image = Self.rasterImage(width: 980, height: 470, fontSize: 26, dark: true, spans: [
+            (60, 410, "Billing history"),
+            (60, 330, "Studio Plan"), (340, 330, "25/10/2026"), (595, 330, "$19.00"), (800, 330, "Paid"),
+            (60, 260, "Studio Plan"), (340, 260, "25/09/2026"), (595, 260, "$19.00"), (800, 260, "Paid"),
+            (60, 190, "Invoice"),     (340, 190, "1112512026"), (595, 190, "$90.00"), (800, 190, "Paid"),
+            (60, 120, "Invoice"),     (340, 120, "1012512026"), (595, 120, "$90.00"), (800, 120, "Paid"),
+        ])
+        let data = Self.encodeImage(image, type: .png)
+        let page = try #require(DocumentOCR.recognizeImage(data, modes: [.cpuFast]))
+        #expect(page.text.contains("1112512026"))
+        #expect(page.text.contains("1012512026"))
+        let statement = try #require(StatementPDFParser.parse(rows: page.rows))
+        let dates = [10, 9].compactMap { StatementCSVParser.makeDate(year: 2026, month: $0, day: 25) }
+        #expect(statement.transactions.map(\.date) == dates)
+        #expect(statement.transactions.map(\.amount) == [19, 19])
+    }
+
+    @Test func dateRepairRequiresVisibleSlashesAndAnUnambiguousCalendarDate() {
+        #expect(DocumentOCR.restoringDateSlashes(in: "1112512026") { [2, 5].contains($0) } == "11/25/2026")
+        #expect(DocumentOCR.restoringDateSlashes(in: "912512026") { [1, 4].contains($0) } == "9/25/2026")
+        #expect(DocumentOCR.restoringDateSlashes(in: "25110/2026") { $0 == 2 } == "25/10/2026")
+        #expect(DocumentOCR.restoringDateSlashes(in: "1112512026") { $0 == 2 } == "1112512026")
+        for word in ["1111212026", "0213112026", "0012512026", "ID1112512026", "11125120260"] {
+            #expect(DocumentOCR.restoringDateSlashes(in: word) { [2, 5].contains($0) } == word)
+        }
     }
 
     @Test func dateFirstBillingPortalIgnoresSidebarAndUsesFragmentURLDomain() async throws {

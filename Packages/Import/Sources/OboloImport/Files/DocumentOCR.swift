@@ -115,11 +115,12 @@ enum DocumentOCR {
     /// Runs Vision OCR on a standalone image file (PNG, JPEG, HEIC, TIFF, WebP, etc.), respecting
     /// EXIF orientation, auto-inverting dark-mode UI screenshots for Vision accuracy, and capping
     /// oversized photos to `maxImageDimension`.
-    static func recognizeImage(_ data: Data) -> PageResult? {
+    static func recognizeImage(_ data: Data, modes: [RecognitionMode] = RecognitionMode.allCases) -> PageResult? {
         guard !Task.isCancelled else { return nil }
         return autoreleasepool {
             guard let decoded = decodeImage(data) else { return nil }
-            let prepared = normalizeDarkModeIfNeeded(decoded.cgImage)
+            let inverted = invertedDarkImage(decoded.cgImage)
+            let prepared = inverted ?? decoded.cgImage
             // Map image coordinates onto an A4-like logical width (~600pt) so StatementPDFParser's
             // point-based column and vertical-gap heuristics work identically on screenshots/photos.
             let width = CGFloat(prepared.width)
@@ -131,7 +132,9 @@ enum DocumentOCR {
                 cgImage: prepared,
                 orientation: decoded.orientation,
                 pageNumber: 1,
-                pageSize: CGSize(width: logicalWidth, height: logicalHeight)
+                pageSize: CGSize(width: logicalWidth, height: logicalHeight),
+                modes: modes,
+                isDarkScreenshot: inverted != nil
             )
         }
     }
@@ -139,7 +142,7 @@ enum DocumentOCR {
     /// Vision's neural text detector is trained primarily on dark text over light backgrounds and
     /// frequently misses or drops low-contrast light text on dark-mode screenshots. When the image's
     /// mean perceptual luminance is below `darkModeLuminanceThreshold`, invert RGB channels first.
-    static func normalizeDarkModeIfNeeded(_ cgImage: CGImage) -> CGImage {
+    private static func invertedDarkImage(_ cgImage: CGImage) -> CGImage? {
         let sampleSize = 64
         var pixels = [UInt8](repeating: 0, count: sampleSize * sampleSize * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -152,7 +155,7 @@ enum DocumentOCR {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         ) else {
-            return cgImage
+            return nil
         }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
         var lumaSum = 0.0
@@ -163,39 +166,40 @@ enum DocumentOCR {
             lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
         }
         let meanLuma = lumaSum / Double(sampleSize * sampleSize)
-        guard meanLuma < darkModeLuminanceThreshold else { return cgImage }
+        guard meanLuma < darkModeLuminanceThreshold else { return nil }
 
         let ciImage = CIImage(cgImage: cgImage)
-        guard let filter = CIFilter(name: "CIColorInvert") else { return cgImage }
+        guard let filter = CIFilter(name: "CIColorInvert") else { return nil }
         filter.setValue(ciImage, forKey: kCIInputImageKey)
-        guard let output = filter.outputImage,
-              let inverted = ciContext.createCGImage(output, from: output.extent) else {
-            return cgImage
-        }
-        return inverted
+        guard let output = filter.outputImage else { return nil }
+        return ciContext.createCGImage(output, from: output.extent)
     }
 
     // MARK: - Core Vision Recognition
 
+    /// Ordered fallbacks for machines without the preferred compute device or recognition model.
+    enum RecognitionMode: CaseIterable, Sendable {
+        case accurate, cpuAccurate, cpuFast
+    }
+
     /// Recognizes text in `cgImage` and clusters Vision word/line bounding boxes into
     /// `StatementPDFParser.PositionedRow` visual lines.
-    static func recognize(
+    private static func recognize(
         cgImage: CGImage,
         orientation: CGImagePropertyOrientation = .up,
         pageNumber: Int = 1,
-        pageSize: CGSize? = nil
+        pageSize: CGSize? = nil,
+        modes: [RecognitionMode] = RecognitionMode.allCases,
+        isDarkScreenshot: Bool = false
     ) -> PageResult {
         let logicalSize = pageSize ?? CGSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
-        func makeRequest(
-            cpuOnly: Bool,
-            level: VNRequestTextRecognitionLevel = .accurate
-        ) -> VNRecognizeTextRequest {
+        func makeRequest(for mode: RecognitionMode) -> VNRecognizeTextRequest {
             let req = VNRecognizeTextRequest()
-            req.recognitionLevel = level
-            req.usesLanguageCorrection = level == .accurate
-            req.automaticallyDetectsLanguage = level == .accurate
+            req.recognitionLevel = mode == .cpuFast ? .fast : .accurate
+            req.usesLanguageCorrection = mode != .cpuFast
+            req.automaticallyDetectsLanguage = mode != .cpuFast
             req.minimumTextHeight = 0.008
-            if cpuOnly, let stages = try? req.supportedComputeStageDevices {
+            if mode != .accurate, let stages = try? req.supportedComputeStageDevices {
                 for (stage, devices) in stages {
                     if let cpu = devices.first(where: {
                         if case .cpu = $0 { return true }
@@ -209,22 +213,12 @@ enum DocumentOCR {
         }
 
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
-        // Try default (.accurate on ANE/GPU), then CPU-only .accurate, then CPU-only .fast
-        // (covers headless CI VMs like Xcode Cloud that lack Metal GPU / Apple Neural Engine).
-        let attempts: [(cpuOnly: Bool, level: VNRequestTextRecognitionLevel)] = [
-            (false, .accurate),
-            (true, .accurate),
-            (true, .fast),
-        ]
-        var request = makeRequest(cpuOnly: false, level: .accurate)
-        for attempt in attempts {
-            let candidate = makeRequest(cpuOnly: attempt.cpuOnly, level: attempt.level)
-            if (try? handler.perform([candidate])) != nil,
-               let results = candidate.results, !results.isEmpty {
-                request = candidate
-                break
-            }
+        guard let request = modes.lazy.map(makeRequest).first(where: {
+            (try? handler.perform([$0])) != nil && $0.results?.isEmpty == false
+        }) else {
+            return PageResult(page: pageNumber, text: "", rows: [])
         }
+        let checkSlashes = isDarkScreenshot && orientation == .up && request.recognitionLevel == .fast
 
         let observations = (request.results ?? []).compactMap { obs -> (candidate: VNRecognizedText, box: CGRect)? in
             guard let top = obs.topCandidates(1).first,
@@ -256,7 +250,13 @@ enum DocumentOCR {
             let words = splitWordRanges(in: full)
             if words.isEmpty { continue }
 
-            for (wordText, swiftRange) in words {
+            for (word, swiftRange) in words {
+                let wordText = checkSlashes ? restoringDateSlashes(in: word) { offset in
+                    let index = full.index(swiftRange.lowerBound, offsetBy: offset)
+                    let range = index..<full.index(after: index)
+                    guard let box = try? candidate.boundingBox(for: range)?.boundingBox else { return false }
+                    return isSlash(in: cgImage, box: box)
+                } : word
                 let rect: CGRect
                 if let box = try? candidate.boundingBox(for: swiftRange)?.boundingBox {
                     rect = box
@@ -341,6 +341,50 @@ enum DocumentOCR {
 
         let joinedText = rows.map(\.text).joined(separator: "\n")
         return PageResult(page: pageNumber, text: joinedText, rows: rows)
+    }
+
+    // MARK: - Fast OCR on dark billing screenshots
+
+    /// Fast Vision can read both slashes as ones. Only change a character when its own
+    /// pixels confirm a slash and the resulting date has an unambiguous month and day.
+    static func restoringDateSlashes(in word: String, isSlash: (Int) -> Bool) -> String {
+        guard (9...10).contains(word.utf8.count),
+              word.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == "/") }) else { return word }
+        var characters = Array(word)
+        for offset in [1, 2, characters.count - 5] where characters[offset] == "1" && isSlash(offset) {
+            characters[offset] = "/"
+        }
+        let parts = characters.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count <= 2, parts[1].count <= 2, parts[2].count == 4,
+              let a = Int(String(parts[0])), let b = Int(String(parts[1])), let year = Int(String(parts[2])),
+              max(a, b) > 12,
+              StatementCSVParser.makeDate(year: year, month: min(a, b), day: max(a, b)) != nil else {
+            return word
+        }
+        return String(characters)
+    }
+
+    /// Fast mode exposes character boxes. In an upright, inverted screenshot a slash
+    /// has a dark diagonal from bottom left to top right. A vertical 1 does not.
+    private static func isSlash(in image: CGImage, box: CGRect) -> Bool {
+        let bounds = VNImageRectForNormalizedRect(box, image.width, image.height)
+        // Round away coordinate conversion noise before cropping to avoid neighboring digits.
+        let rect = CGRect(
+            x: bounds.minX.rounded(), y: (CGFloat(image.height) - bounds.maxY).rounded(),
+            width: bounds.width.rounded(), height: bounds.height.rounded()
+        )
+        guard rect.width >= 3, rect.height >= 6, rect.width < rect.height,
+              let glyph = image.cropping(to: rect),
+              let context = CGContext(data: nil, width: 3, height: 3, bitsPerComponent: 8, bytesPerRow: 3,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        context.interpolationQuality = .high
+        context.draw(glyph, in: CGRect(x: 0, y: 0, width: 3, height: 3))
+        return withExtendedLifetime(context) {
+            let diagonal = max(pixels[2], pixels[4], pixels[6])
+            let background = min(pixels[0], pixels[8])
+            return Int(background) - Int(diagonal) >= 32
+        }
     }
 
     // MARK: - Rendering & Decoding Helpers
