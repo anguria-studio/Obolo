@@ -225,40 +225,33 @@ enum DocumentOCR {
         }
         let checkSlashes = source == .darkImage && orientation == .up && request.recognitionLevel == .fast
 
-        let observations = (request.results ?? []).compactMap { obs -> (VNRecognizedText, CGRect, String?)? in
-            let candidates = obs.topCandidates(source == .scannedPDF ? 3 : 1)
-            guard let top = candidates.first,
-                  top.confidence >= minimumConfidence else { return nil }
-            let trimmed = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            let alternative = candidates.count > 1
-                ? tiedWordAlternative(candidates.map { ($0.string, $0.confidence) })
-                : nil
-            return (top, obs.boundingBox, alternative)
-        }
-        guard !observations.isEmpty else {
-            return PageResult(page: pageNumber, text: "", rows: [])
-        }
-
         struct RawWord {
             let text: String
             let tiedAlternative: String?
+            let hasVerifiedMinus: Bool
             let minX: Double
             let maxX: Double
             let midY: Double
             let height: Double
         }
 
+        let observations = request.results ?? []
         var rawWords: [RawWord] = []
         rawWords.reserveCapacity(observations.count * 4)
 
         let pageW = Double(logicalSize.width)
         let pageH = Double(logicalSize.height)
 
-        for (candidate, obsBox, alternative) in observations {
+        for observation in observations {
+            let candidates = observation.topCandidates(source == .scannedPDF ? 3 : 1)
+            guard let candidate = candidates.first, candidate.confidence >= minimumConfidence else { continue }
             let full = candidate.string
             let words = splitWordRanges(in: full)
             if words.isEmpty { continue }
+            let obsBox = observation.boundingBox
+            let readings = candidates.count > 1 ? candidates.map { ($0.string, $0.confidence) } : []
+            let alternative = tiedWordAlternative(readings)
+            let verifiedMinus = hasVerifiedMinus(readings, in: cgImage, box: obsBox)
 
             for (word, swiftRange) in words {
                 let wordText = checkSlashes ? restoringDateSlashes(in: word) { offset in
@@ -279,6 +272,7 @@ enum DocumentOCR {
                 let h = max(1.0, Double(rect.height) * pageH)
                 rawWords.append(RawWord(
                     text: wordText, tiedAlternative: alternative,
+                    hasVerifiedMinus: verifiedMinus && swiftRange.upperBound == full.endIndex,
                     minX: minX, maxX: maxX, midY: midY, height: h
                 ))
             }
@@ -335,7 +329,8 @@ enum DocumentOCR {
                     minX: word.minX,
                     maxX: word.maxX,
                     range: range,
-                    tiedAlternative: word.tiedAlternative
+                    tiedAlternative: word.tiedAlternative,
+                    hasVerifiedMinus: word.hasVerifiedMinus
                 ))
             }
 
@@ -370,6 +365,52 @@ enum DocumentOCR {
         return other
     }
 
+    /// Vision can drop a minus or separate it from the digits within one observation.
+    /// Require both the same digits in a signed reading and a visible dash.
+    static func hasVerifiedMinus(
+        _ readings: [(text: String, confidence: VNConfidence)], in image: CGImage, box: CGRect
+    ) -> Bool {
+        guard readings.count > 1, let first = readings.first?.text,
+              let match = first.wholeMatch(of: /(?:[-−]\s+)?([0-9]+[.,][0-9]{2})/),
+              !readings.contains(where: { $0.text.hasPrefix("+") }),
+              readings.dropFirst().contains(where: {
+                  $0.confidence >= minimumConfidence && ($0.text == "-\(match.1)" || $0.text == "−\(match.1)")
+              }),
+              let crop = image.cropping(to: pixelRect(for: box, in: image)),
+              let context = CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8,
+                                      bytesPerRow: crop.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+
+        // Blank columns separate the sign and first digit. Measure at the native
+        // resolution so even a one-pixel gap survives.
+        var x = 0
+        func nextGlyph() -> CGRect {
+            var bounds = CGRect.null
+            while x < crop.width {
+                var blank = true
+                for y in 0..<crop.height where pixels[y * crop.width + x] < 128 {
+                    bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    blank = false
+                }
+                x += 1
+                if blank && !bounds.isNull { break }
+            }
+            return bounds
+        }
+        return withExtendedLifetime(context) {
+            let dash = nextGlyph()
+            let digit = nextGlyph()
+            guard !dash.isNull, !digit.isNull, digit.height >= 8 else { return false }
+            // A short, flat stroke near the digit's middle excludes a plus, a
+            // decimal point, a baseline rule and a distant column separator.
+            return dash.width >= 2 * dash.height && dash.height <= 0.22 * digit.height
+                && (0.2...0.85).contains(dash.width / digit.height)
+                && abs(dash.midY - digit.midY) <= 0.22 * digit.height
+                && digit.minX - dash.maxX <= 0.35 * digit.height
+        }
+    }
+
     // MARK: - Fast OCR on dark billing screenshots
 
     /// Fast Vision can read both slashes as ones. Only change a character when its own
@@ -391,15 +432,19 @@ enum DocumentOCR {
         return String(characters)
     }
 
-    /// Fast mode exposes character boxes. In an upright, inverted screenshot a slash
-    /// has a dark diagonal from bottom left to top right. A vertical 1 does not.
-    private static func isSlash(in image: CGImage, box: CGRect) -> Bool {
+    private static func pixelRect(for box: CGRect, in image: CGImage) -> CGRect {
         let bounds = VNImageRectForNormalizedRect(box, image.width, image.height)
         // Round away coordinate conversion noise before cropping to avoid neighboring digits.
-        let rect = CGRect(
+        return CGRect(
             x: bounds.minX.rounded(), y: (CGFloat(image.height) - bounds.maxY).rounded(),
             width: bounds.width.rounded(), height: bounds.height.rounded()
         )
+    }
+
+    /// Fast mode exposes character boxes. In an upright, inverted screenshot a slash
+    /// has a dark diagonal from bottom left to top right. A vertical 1 does not.
+    private static func isSlash(in image: CGImage, box: CGRect) -> Bool {
+        let rect = pixelRect(for: box, in: image)
         guard rect.width >= 3, rect.height >= 6, rect.width < rect.height,
               let glyph = image.cropping(to: rect),
               let context = CGContext(data: nil, width: 3, height: 3, bitsPerComponent: 8, bytesPerRow: 3,
