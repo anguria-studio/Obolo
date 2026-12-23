@@ -99,6 +99,11 @@ enum MerchantResolver {
 
     static func isUnknown(_ identity: MerchantIdentity) -> Bool { identity.key.hasPrefix(unknownPrefix) }
 
+    /// A receipt needs an actual merchant. Files have no sender to fall back to.
+    static func isNamed(_ identity: MerchantIdentity) -> Bool {
+        !isUnknown(identity) && !identity.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// "PayPal" for an unknown merchant's key `via:paypal`.
     static func intermediaryName(of identity: MerchantIdentity) -> String? {
         guard isUnknown(identity) else { return nil }

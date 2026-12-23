@@ -536,8 +536,7 @@ enum ImportFileRules {
     /// that is not a single bill or receipt never turns into guessed suggestions.
     static func grounded(_ evidence: [MailEvidence]) -> [MailEvidence] {
         let billing = evidence.filter { item in
-            item.kind != .other && !MerchantResolver.isUnknown(item.merchant)
-                && !item.merchant.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            item.kind != .other && MerchantResolver.isNamed(item.merchant)
         }
         guard Set(billing.map(\.merchant.key)).count == 1 else { return [] }
         let charged = Set(billing.filter { $0.kind == .charge }.compactMap(\.amount))
