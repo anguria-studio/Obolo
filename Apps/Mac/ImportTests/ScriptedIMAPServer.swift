@@ -428,15 +428,26 @@ private final class Connection: ChannelInboundHandler, @unchecked Sendable {
     private func envelope(_ mail: TestMail) -> [UInt8] {
         func address(_ name: String?, _ address: String) -> [UInt8] {
             let pieces = address.split(separator: "@", maxSplits: 1).map(String.init)
-            return Array("((".utf8) + nstring(name) + Array(" NIL ".utf8) + quotedBytes(pieces.first ?? "") + [32]
-                + quotedBytes(pieces.count > 1 ? pieces[1] : "") + Array("))".utf8)
+            var bytes = Array("((".utf8)
+            bytes += nstring(name)
+            bytes += " NIL ".utf8
+            bytes += quotedBytes(pieces.first ?? "")
+            bytes.append(32)
+            bytes += quotedBytes(pieces.count > 1 ? pieces[1] : "")
+            bytes += "))".utf8
+            return bytes
         }
         let toParts = mail.to.firstMatch(of: /(.*)<(.*)>/)
         let to = toParts.map { address(String($0.1).trimmingCharacters(in: .whitespaces), String($0.2)) } ?? address(nil, mail.to)
         var out = Array("(".utf8) + quotedBytes(Self.headerDate(mail.date)) + [32]
         out += mail.subjectAsLiteral ? literalBytes(mail.subject) : nstring(mail.subject)
         let from = address(mail.fromName, mail.from)
-        out += [32] + from + [32] + from + [32] + from + [32] + to + Array(" NIL NIL NIL ".utf8)
+        // ENVELOPE uses the same address for From, Sender and Reply-To.
+        for field in [from, from, from, to] {
+            out.append(32)
+            out += field
+        }
+        out += " NIL NIL NIL ".utf8
         out += nstring(mail.messageID) + Array(")".utf8)
         return out
     }
