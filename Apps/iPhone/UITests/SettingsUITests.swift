@@ -15,8 +15,10 @@ final class SettingsUITests: XCTestCase {
         return app
     }
 
-    private func expectTitle(_ app: XCUIApplication, _ title: String) {
-        XCTAssertTrue(app.staticTexts["settings-title"].firstMatch.waitForLabel(title, timeout: 4))
+    private func expectTitle(_ app: XCUIApplication, _ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        // Every page uses the same identifier. Wait for the destination title as the sheet changes.
+        let heading = app.staticTexts.matching(NSPredicate(format: "identifier == 'settings-title' AND label == %@", title))
+        XCTAssertTrue(heading.firstMatch.waitForExistence(timeout: 10), "Expected the \(title) heading", file: file, line: line)
     }
 
     func testOpeningClosingAndTheBaseCurrency() {
