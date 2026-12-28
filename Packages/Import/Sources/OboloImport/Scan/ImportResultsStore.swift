@@ -6,9 +6,10 @@ import OSLog
 /// relaunch: the suggestions and left-out merchants, the counts its header and footer show,
 /// how and when the scan ended, what was added from it, and whether its results were seen.
 ///
-/// Only what the screen shows goes in: the emails behind a row as the row lists them
+/// The emails behind a row are kept as the row lists them
 /// (subject, date, amount, excerpt), never a message body (`MailEvidence`'s `CodingKeys`);
 /// for a file, its name in place of the subject, never its path, bytes or text.
+/// Files without a match keep only their content key for counting retries.
 public struct StoredImportResults: Codable, Sendable {
     /// A file with another version is not read, and is removed.
     public static let currentVersion = 1
@@ -102,6 +103,8 @@ public struct StoredImportResults: Codable, Sendable {
     /// before it was recorded, and with no email to record: VIEW ↗ then falls back to the
     /// one Gmail account that holds every email, if there is one.
     public var messageAccounts: [String: Int]? = nil
+    /// Omitted by older versions and when all files matched.
+    var unmatchedFileKeys: Set<String>?
 
     public init(
         version: Int = Self.currentVersion,
@@ -144,9 +147,11 @@ extension MailFinder {
             accounts: scanAccounts.map { accountName($0.account.name) }, skippedAccounts: skippedAccounts.count,
             files: filesRead > 0 ? filesRead : nil
         )
-        return StoredImportResults(ending: ending, endedAt: endedAt, counts: counts, error: phase == .incomplete ? error : nil,
-                                   candidates: candidates, dismissed: dismissed, added: added, unseen: unseen,
-                                   mailAsOf: mailAsOf, messageAccounts: storedMessageAccounts())
+        var results = StoredImportResults(ending: ending, endedAt: endedAt, counts: counts, error: phase == .incomplete ? error : nil,
+                                          candidates: candidates, dismissed: dismissed, added: added, unseen: unseen,
+                                          mailAsOf: mailAsOf, messageAccounts: storedMessageAccounts())
+        if !unmatchedFileKeys.isEmpty { results.unmatchedFileKeys = unmatchedFileKeys }
+        return results
     }
 
     /// `messageAccounts`, for the emails the stored results list and accounts they count;
