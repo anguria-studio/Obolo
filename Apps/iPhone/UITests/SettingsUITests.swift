@@ -91,7 +91,9 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["rate-remove"].waitForHittable())
         XCTAssertEqual(app.textFields.matching(identifier: "rate-field").count, 1)
         app.buttons["rate-remove"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["rate-CHF"].firstMatch.waitForValue("No rate"))
+        // Remove closes the editor before the asynchronous write updates the row.
+        XCTAssertTrue(field.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(francs.waitForValue("No rate", timeout: 8))
         // The swipe from the edge goes back; swiped down, the sheet closes.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
