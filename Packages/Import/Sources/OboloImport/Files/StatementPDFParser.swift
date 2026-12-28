@@ -24,6 +24,8 @@ enum StatementPDFParser {
         let range: NSRange
         /// A single-word alternative tied for first place in a scanned PDF.
         var tiedAlternative: String? = nil
+        /// A scanned amount with a matching negative reading and a visible leading dash.
+        var hasVerifiedMinus = false
 
         var midX: Double { (minX + maxX) / 2.0 }
     }
@@ -196,18 +198,21 @@ enum StatementPDFParser {
                 continue
             }
 
+            // A recovered minus applies only to this transaction, after establishing
+            // statement polarity and resolving merchant names from the original readings.
+            let sign = candidate.explicitSign ?? (candidate.hasVerifiedMinus ? .negative : nil)
             let direction: StatementCSVParser.Direction
             if let colDir = candidate.columnDirection {
                 direction = colDir
             } else if creditCardInverted {
-                switch candidate.explicitSign {
+                switch sign {
                 case .negative, .creditMarker:
                     direction = .credit
                 case .positive, .debitMarker, nil:
                     direction = .debit
                 }
             } else {
-                switch candidate.explicitSign {
+                switch sign {
                 case .negative, .debitMarker:
                     direction = .debit
                 case .positive, .creditMarker, nil:
@@ -553,6 +558,7 @@ enum StatementPDFParser {
         let currency: String?
         let columnDirection: StatementCSVParser.Direction?
         let explicitSign: SignMarker?
+        let hasVerifiedMinus: Bool
     }
 
     /// Break a Vision tie only when two other dates on this page support the same
@@ -682,7 +688,10 @@ enum StatementPDFParser {
             amount: selected.hit.amount,
             currency: selected.hit.currency ?? defaultCurrency,
             columnDirection: selected.columnDirection,
-            explicitSign: selected.hit.sign
+            explicitSign: selected.hit.sign,
+            hasVerifiedMinus: layout?.amountX != nil && row.tokens.contains {
+                $0.hasVerifiedMinus && $0.range == selected.hit.range
+            }
         )
     }
 
