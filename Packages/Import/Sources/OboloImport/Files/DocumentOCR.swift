@@ -75,7 +75,8 @@ enum DocumentOCR {
     static func recognizePDF(
         _ data: Data,
         pages pageRange: Range<Int>,
-        maxCharacters: Int = ImportFileReader.maxPDFCharacters
+        maxCharacters: Int = ImportFileReader.maxPDFCharacters,
+        modes: [RecognitionMode] = RecognitionMode.allCases
     ) -> [PageResult] {
         guard let document = PDFDocument(data: data), !document.isLocked else { return [] }
         let clampedEnd = min(pageRange.upperBound, document.pageCount)
@@ -97,6 +98,7 @@ enum DocumentOCR {
                     orientation: .up,
                     pageNumber: index + 1,
                     pageSize: rendered.pageSize,
+                    modes: modes,
                     source: .scannedPDF
                 )
             }

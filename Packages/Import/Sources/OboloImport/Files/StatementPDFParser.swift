@@ -88,6 +88,7 @@ enum StatementPDFParser {
         var candidates: [RawRowCandidate] = []
         candidates.reserveCapacity(min(rows.count, StatementCSVParser.maxTransactions))
         var skippedRows = 0
+        var missingAmountRows = IndexSet()
         var seenHeader = false
 
         var index = 0
@@ -127,9 +128,15 @@ enum StatementPDFParser {
                 period: periodContext.period,
                 defaultCurrency: activeCurrency
             ) {
-                if candidates.count < StatementCSVParser.maxTransactions {
-                    candidates.append(parsed)
-                } else {
+                switch parsed {
+                case .transaction(let transaction):
+                    if candidates.count < StatementCSVParser.maxTransactions {
+                        candidates.append(transaction)
+                    } else {
+                        skippedRows += 1
+                    }
+                case .missingAmount:
+                    missingAmountRows.insert(index)
                     skippedRows += 1
                 }
                 index += 1
@@ -152,10 +159,6 @@ enum StatementPDFParser {
             index += 1
         }
 
-        guard !candidates.isEmpty else {
-            return parseBillingHistory(rows: rows, fallbackCurrency: fallbackCurrency)
-        }
-
         // Fail-closed direction verification:
         // Require either a split Debit/Credit column layout OR explicit sign polarity (at least one
         // negative/debit-marked amount or credit-card statement context). An ambiguous headerless list
@@ -165,8 +168,14 @@ enum StatementPDFParser {
         let hasNegative = candidates.contains { $0.explicitSign == .negative }
         let hasCreditMarker = candidates.contains { $0.explicitSign == .creditMarker }
         let hasDebitMarker = candidates.contains { $0.explicitSign == .debitMarker }
-        guard hasSplitColumns || hasNegative || hasCreditMarker || hasDebitMarker || (isCreditCard && seenHeader && hasExplicitSign == false) else {
-            return parseBillingHistory(rows: rows, fallbackCurrency: fallbackCurrency)
+        guard !candidates.isEmpty,
+              hasSplitColumns || hasNegative || hasCreditMarker || hasDebitMarker || (isCreditCard && seenHeader && !hasExplicitSign) else {
+            // The billing-history fallback ignores bank columns. It must not reinterpret
+            // rejected balances as payments just because the rows also say "Paid".
+            let billingRows = missingAmountRows.isEmpty ? rows : rows.indices.compactMap {
+                missingAmountRows.contains($0) ? nil : rows[$0]
+            }
+            return parseBillingHistory(rows: billingRows, fallbackCurrency: fallbackCurrency)
         }
 
         // Credit-card polarity detection: when the statement is a credit card statement and >80% of
@@ -374,7 +383,7 @@ enum StatementPDFParser {
         /// Separate credit/inflow column ("Money in", "Paid in", "Credit", "Avere", "Entrate").
         var creditX: Double?
         /// Running balance column ("Balance", "Saldo", "Solde").
-        var balanceX: Double?
+        var balanceHeader: PositionedToken?
         /// Rightmost non-transaction columns ("Tax withheld", "Other taxes", "Fees").
         var extraNumericMinX: Double?
 
@@ -510,7 +519,7 @@ enum StatementPDFParser {
                 if layout.categoryX == nil { layout.categoryX = tok.minX }
                 headerSignals += 1
             } else if balanceHeaderWords.contains(w) {
-                if layout.balanceX == nil { layout.balanceX = tok.midX }
+                if layout.balanceHeader == nil { layout.balanceHeader = tok }
                 headerSignals += 1
             } else if debitHeaderWords.contains(w) {
                 if layout.debitX == nil { layout.debitX = tok.midX }
@@ -608,10 +617,16 @@ enum StatementPDFParser {
         let range: NSRange
         let midX: Double
         let minX: Double
+        var maxX: Double { 2 * midX - minX }
         let amount: Decimal
         let currency: String?
         let sign: SignMarker?
         let hasCurrencyOrSign: Bool
+    }
+
+    private enum DatedRow {
+        case transaction(RawRowCandidate)
+        case missingAmount
     }
 
     private static func parseDatedRow(
@@ -620,7 +635,7 @@ enum StatementPDFParser {
         dateOrder: DateOrder,
         period: (start: Date, end: Date)?,
         defaultCurrency: String?
-    ) -> RawRowCandidate? {
+    ) -> DatedRow? {
         guard let firstDate = extractLeadingDate(in: row.text, dateOrder: dateOrder, period: period) else {
             return nil
         }
@@ -646,22 +661,15 @@ enum StatementPDFParser {
         let selected: (hit: MoneyHit, columnDirection: StatementCSVParser.Direction?)
         if let layout, layout.hasSplitColumns, let debitX = layout.debitX, let creditX = layout.creditX {
             guard let picked = pickFromSplitColumns(moneyHits, debitX: debitX, creditX: creditX,
-                                                    balanceX: layout.balanceX, extraMinX: layout.extraNumericMinX) else {
-                return nil
+                                                    balanceX: layout.balanceHeader?.midX, extraMinX: layout.extraNumericMinX) else {
+                return .missingAmount
             }
             selected = picked
-        } else if let layout, let amountX = layout.amountX {
-            guard let picked = pickFromSingleColumn(moneyHits, amountX: amountX,
-                                                    balanceX: layout.balanceX, extraMinX: layout.extraNumericMinX) else {
-                return nil
-            }
+        } else if let layout {
+            guard let picked = pickFromSingleColumn(moneyHits, layout: layout) else { return .missingAmount }
             selected = (picked, nil)
         } else {
-            // No header column anchor: require at least one money hit with currency or sign, and
-            // take the FIRST money hit (trailing numbers on bank rows are running balance / fees).
-            guard let firstHit = moneyHits.first(where: { $0.hasCurrencyOrSign }) ?? (layout != nil ? moneyHits.first : nil) else {
-                return nil
-            }
+            guard let firstHit = moneyHits.first(where: { $0.hasCurrencyOrSign }) else { return nil }
             selected = (firstHit, nil)
         }
 
@@ -676,7 +684,7 @@ enum StatementPDFParser {
                                                             moneyStart: firstMoneyStart, layout: layout)
         guard !description.isEmpty else { return nil }
 
-        return RawRowCandidate(
+        return .transaction(RawRowCandidate(
             page: row.page,
             lastY: row.y,
             date: firstDate.date,
@@ -692,7 +700,7 @@ enum StatementPDFParser {
             hasVerifiedMinus: layout?.amountX != nil && row.tokens.contains {
                 $0.hasVerifiedMinus && $0.range == selected.hit.range
             }
-        )
+        ))
     }
 
     private static func pickFromSplitColumns(
@@ -720,29 +728,21 @@ enum StatementPDFParser {
         return (best.hit, best.dir)
     }
 
-    private static func pickFromSingleColumn(
-        _ hits: [MoneyHit],
-        amountX: Double,
-        balanceX: Double?,
-        extraMinX: Double?
-    ) -> MoneyHit? {
-        // When token X-coordinates are accurate, pick the money hit closest to `amountX`
-        // (excluding Balance and trailing Tax/Fee columns).
+    private static func pickFromSingleColumn(_ hits: [MoneyHit], layout: ColumnLayout) -> MoneyHit? {
         let eligible = hits.filter { hit in
-            if let extraMinX, hit.midX >= extraMinX - 10 { return false }
-            if let balanceX {
-                let dAmt = abs(hit.midX - amountX)
-                let dBal = abs(hit.midX - balanceX)
-                if dBal + 6 < dAmt { return false }
+            if let extraMinX = layout.extraNumericMinX, hit.midX >= extraMinX - 10 { return false }
+            guard let balance = layout.balanceHeader else { return true }
+            guard let amountX = layout.amountX else {
+                // Fast OCR can lose the amount heading and the amount itself. Only
+                // consider values that end before the known running balance column.
+                return hit.maxX <= balance.minX
             }
-            return true
+            return abs(hit.midX - amountX) <= abs(hit.midX - balance.midX) + 6
         }
-        if let closest = eligible.min(by: { abs($0.midX - amountX) < abs($1.midX - amountX) }) {
-            return closest
+        guard let amountX = layout.amountX else {
+            return eligible.first(where: { $0.hasCurrencyOrSign }) ?? eligible.first
         }
-        // Fallback when synthetic rows have uniform X: the first money hit is always the transaction amount
-        // when Balance sits to its right.
-        return hits.first
+        return eligible.min { abs($0.midX - amountX) < abs($1.midX - amountX) }
     }
 
     // MARK: - Continuation Line Handling
@@ -959,7 +959,7 @@ enum StatementPDFParser {
 
         for m in matches {
             let fullRange = m.range
-            let rawNum: String
+            let numberRange: NSRange
             let rawCurr: String?
             let signStr: String
             let crdr: String
@@ -972,13 +972,13 @@ enum StatementPDFParser {
                 let s2 = ns.substring(with: m.range(at: 3))
                 signStr = !s1.isEmpty ? s1 : s2
                 rawCurr = ns.substring(with: m.range(at: 2))
-                rawNum = ns.substring(with: m.range(at: 4))
+                numberRange = m.range(at: 4)
                 crdr = m.range(at: 5).location != NSNotFound ? ns.substring(with: m.range(at: 5)) : ""
                 hasCurrencyOrSign = true
             } else if m.range(at: 7).location != NSNotFound {
                 // Pattern 2: sign + num + curr + crdr
                 signStr = ns.substring(with: m.range(at: 6))
-                rawNum = ns.substring(with: m.range(at: 7))
+                numberRange = m.range(at: 7)
                 rawCurr = ns.substring(with: m.range(at: 8))
                 crdr = m.range(at: 9).location != NSNotFound ? ns.substring(with: m.range(at: 9)) : ""
                 hasCurrencyOrSign = true
@@ -988,7 +988,7 @@ enum StatementPDFParser {
                 let closeParen = m.range(at: 13).location != NSNotFound
                 parenthesized = openParen && closeParen
                 signStr = ns.substring(with: m.range(at: 11))
-                rawNum = ns.substring(with: m.range(at: 12))
+                numberRange = m.range(at: 12)
                 rawCurr = nil
                 crdr = m.range(at: 14).location != NSNotFound ? ns.substring(with: m.range(at: 14)) : ""
                 hasCurrencyOrSign = !signStr.isEmpty || parenthesized || !crdr.isEmpty
@@ -996,7 +996,7 @@ enum StatementPDFParser {
                 continue
             }
 
-            guard let parsed = StatementCSVParser.parseMoney(rawNum) else { continue }
+            guard let parsed = StatementCSVParser.parseMoney(ns.substring(with: numberRange)) else { continue }
             let amount = abs(parsed.value)
             let currency = rawCurr.flatMap(StatementCSVParser.mapCurrencySymbolOrCode)
 
@@ -1013,7 +1013,9 @@ enum StatementPDFParser {
                 sign = nil
             }
 
-            let (minX, midX) = xPosition(for: fullRange, in: row)
+            // A currency code can be in the next column. Locate the number by
+            // its digits while retaining the whole match for the text and sign.
+            let (minX, midX) = xPosition(for: numberRange, in: row)
             hits.append(MoneyHit(
                 range: fullRange,
                 midX: midX,
