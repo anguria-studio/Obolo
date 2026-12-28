@@ -204,6 +204,72 @@ import UniformTypeIdentifiers
         }
     }
 
+    @Test func fastVisionDoesNotImportRunningBalances() throws {
+        // Fast Vision can omit an entire short amount while reading the balance beside it.
+        // Other Vision versions can read both. Check transactions before credit filtering.
+        for amount in ["-6.40", "+6.40", "6.40"] {
+            let data = Self.scannedBankStatement(bakeryAmount: amount)
+            let page = try #require(DocumentOCR.recognizePDF(data, pages: 0..<1, modes: [.cpuFast]).first)
+            let statement = try #require(StatementPDFParser.parse(rows: page.rows))
+            let amounts = statement.transactions.map(\.amount)
+            #expect(amounts.contains(10.99))
+            let expected: Set<Decimal> = [18.40, 18.65, 18.52, 10.99, 6.40, 2.50]
+            #expect(Set(amounts).isSubset(of: expected))
+        }
+    }
+
+    @Test(arguments: ["Amount", "Money in/out", "Money inlout", ""])
+    func statementSkipsMissingAmountsEvenWithDamagedHeaders(heading: String) throws {
+        var columns: [(String, Double, Double)] = [("Date", 39, 59), ("Description", 130, 179)]
+        for (index, word) in heading.split(separator: " ").enumerated() {
+            let x = 350 + Double(index) * 33
+            columns.append((String(word), x, x + 29))
+        }
+        columns += [("Balance", 460, 495), ("Fees", 535, 565)]
+        let header = Self.makeRow(y: 740, tokens: columns)
+        func row(_ name: String, _ amount: String?, _ balance: String) -> StatementPDFParser.PositionedRow {
+            var tokens: [(String, Double, Double)] = [("Feb 20, 2026", 39, 97), (name, 130, 195)]
+            if let amount { tokens.append((amount, 350, 379)) }
+            tokens.append((balance, 460, 498))
+            return Self.makeRow(y: 690, tokens: tokens)
+        }
+        let rows = [
+            header,
+            row("Spotify", "-10.99", "1,911.46"),
+            row("Corner Bakery", nil, "1,905.06"),
+            row("City Transit", nil, "-1,902.56"),
+            row("Refund", "6.40", "EUR 1,917.86"),
+            row("Reversal", "+6.40", "1,924.26"),
+            row("Missing", nil, "EUR 1,924.26"),
+            Self.makeRow(y: 650, tokens: [
+                ("Feb 21, 2026", 39, 97), ("Fee Only", 130, 195), ("-1.20", 535, 565),
+            ]),
+        ]
+        let statement = try #require(StatementPDFParser.parse(rows: rows))
+        #expect(statement.transactions.map(\.rawDescription) == ["Spotify", "Refund", "Reversal"])
+        #expect(statement.transactions.map(\.amount) == [10.99, 6.40, 6.40])
+        #expect(statement.transactions.map(\.direction) == [.debit, .credit, .credit])
+        #expect(statement.skippedRows == 4)
+    }
+
+    @Test func statementDoesNotReinterpretBalancesAsPaidBills() throws {
+        let header = Self.makeRow(y: 740, tokens: [
+            ("Date", 39, 59), ("Description", 130, 179), ("Amount", 350, 379),
+            ("Balance", 460, 495), ("Status", 535, 565),
+        ])
+        func payment(_ month: String, amount: String?) -> StatementPDFParser.PositionedRow {
+            var tokens: [(String, Double, Double)] = [("\(month) 20, 2026", 39, 97)]
+            if let amount { tokens.append((amount, 350, 379)) }
+            tokens += [("1,905.06", 460, 498), ("Paid", 535, 565), ("Bakery", 580, 620)]
+            return Self.makeRow(y: 690, tokens: tokens)
+        }
+        let missing = [header, payment("Feb", amount: nil), payment("Mar", amount: nil)]
+        #expect(StatementPDFParser.parse(rows: missing) == nil)
+        let mixed = missing + [payment("Apr", amount: "6.40"), payment("May", amount: "6.40")]
+        let statement = try #require(StatementPDFParser.parse(rows: mixed))
+        #expect(statement.transactions.map(\.amount) == [6.40, 6.40])
+    }
+
     @Test func scannedMinusRequiresMatchingReadingAndVisibleDash() {
         // Intel macOS 15 returned these readings for the debit at 220 DPI.
         let readings: [(String, Float)] = [("6.40", 1), ("-6.40", 0.5), ("-640", 0.3)]
