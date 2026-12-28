@@ -355,6 +355,71 @@ import Testing
                 == (name: "Files", detail: "· 1 file"))
     }
 
+    @Test @MainActor func retryAfterRelaunchFindsPaymentWithoutCountingFileTwice() async throws {
+        let store = ImportBackgroundTests.temporaryStore()
+        let folder = store.directory.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let bills = (1...4).map { folder.appendingPathComponent("bill-\($0).pdf") }
+        for (index, bill) in bills.enumerated() {
+            try Self.pdf(["Fernhill Water\nBill \(index)\nTotal 38,20 EUR"]).write(to: bill)
+        }
+        let missing = folder.appendingPathComponent("unmatched-private-name.pdf")
+        try Self.pdf(["Loomwise\nTotal 9,99 EUR"]).write(to: missing)
+        let first = MailFinder()
+        first.reportDirectory = nil
+        first.fileReader = ImportFileReader(extractDocument: { document in
+            guard let month = document.lines.first(where: { $0.hasPrefix("Bill ") })?.last?.wholeNumberValue else { return [] }
+            return [Self.evidence(id: document.messageID, date: T.date(2026, 7 + month, 20))]
+        })
+        first.readFiles(bills + [missing])
+        try await Self.waitUntil { first.phase != .scanning }
+        #expect(first.files.map(\.outcome) == [.found, .found, .found, .found, .nothingToAdd])
+        #expect(first.filesRead == 5)
+        try store.save(#require(first.storedResults(endedAt: T.now, added: [:], unseen: false)))
+        let raw = try String(contentsOf: store.fileURL, encoding: .utf8)
+        #expect(!raw.contains(missing.lastPathComponent))
+        #expect(!raw.contains(folder.path))
+
+        let renamed = folder.appendingPathComponent("retry.pdf")
+        try FileManager.default.moveItem(at: missing, to: renamed)
+        let retry = MailFinder()
+        retry.reportDirectory = nil
+        retry.showStored(try #require(store.load()))
+        let calls = Calls()
+        retry.fileReader = Self.reader(calls, document: [Self.evidence(Self.loom, amount: "9.99")])
+        retry.readFiles(bills + [renamed, renamed])
+        try await Self.waitUntil { retry.phase != .scanning }
+        #expect(calls.documents.count == 1)
+        #expect(retry.files.map(\.outcome) == [.found])
+        #expect(retry.filesRead == 5)
+        #expect(retry.fileEvidence.map(\.file?.name) == [renamed.lastPathComponent])
+        let saved = try #require(retry.storedResults(endedAt: T.now, added: [:], unseen: false))
+        #expect(saved.counts.files == 5)
+        #expect(saved.unmatchedFileKeys == nil)
+    }
+
+    @Test @MainActor func repeatedMissesKeepTheirCountUntilCleared() throws {
+        let missed = ImportFileReader.Read(name: "bill.pdf", key: "file:one", outcome: .nothingToAdd, evidence: [])
+        let first = MailFinder()
+        first.phase = .finished
+        first.record(missed)
+        let retry = MailFinder()
+        retry.showStored(try #require(first.storedResults(endedAt: T.now, added: [:], unseen: false)))
+        retry.record(missed)
+        #expect(retry.filesRead == 1)
+        let again = MailFinder()
+        again.showStored(try #require(retry.storedResults(endedAt: T.now, added: [:], unseen: false)))
+        again.record(missed)
+        again.record(.init(name: missed.name, key: "file:changed", outcome: .nothingToAdd, evidence: []))
+        #expect(again.filesRead == 2)
+        again.clearEndedResults()
+        #expect(again.unmatchedFileKeys.isEmpty)
+        again.record(missed)
+        #expect(again.filesRead == 1)
+    }
+
     @Test @MainActor func stopEndsAReadOfFilesWhereItIs() async throws {
         let finder = MailFinder()
         finder.reportDirectory = nil

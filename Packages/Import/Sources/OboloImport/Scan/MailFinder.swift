@@ -90,6 +90,9 @@ public final class MailFinder {
     @ObservationIgnored private(set) var fileEvidence: [MailEvidence] = []
     /// Files counted in results kept from an earlier launch.
     public private(set) var storedFiles = 0
+    /// Already counted, but with no evidence to prevent another extraction after relaunch.
+    /// Keep these out of knownFileKeys() so the next attempt can find a payment.
+    @ObservationIgnored private(set) var unmatchedFileKeys: Set<String> = []
     /// The results kept from an earlier launch, and every message behind them, to rebuild
     /// from when files are added. Nil once a scan runs.
     @ObservationIgnored private var stored: (result: LedgerResult, evidence: [MailEvidence], asOf: Date?)?
@@ -533,6 +536,7 @@ extension MailFinder {
         files = []
         fileEvidence = []
         storedFiles = 0
+        unmatchedFileKeys = []
         filesLeftOut = 0
         lastReadWasFiles = false
         lastReadEnding = nil
@@ -589,6 +593,7 @@ extension MailFinder {
         self.stored = (result, ImportFileRules.evidence(of: result), mailAsOf)
         messageAccounts = stored.messageAccounts ?? [:]
         storedFiles = counts.files ?? 0
+        unmatchedFileKeys = stored.unmatchedFileKeys ?? []
         error = stored.error
         phase = stored.ending.phase
     }
@@ -660,6 +665,11 @@ extension MailFinder {
     func record(_ read: ImportFileReader.Read) {
         fileReading?.done += 1
         guard !read.duplicate else { return }
+        if read.outcome.wasRead, let key = read.key {
+            // A retry moves one file from the saved count to this session's list.
+            if unmatchedFileKeys.remove(key) != nil { storedFiles = max(0, storedFiles - 1) }
+            if read.outcome == .nothingToAdd { unmatchedFileKeys.insert(key) }
+        }
         files.append(ImportedFile(id: files.count, key: read.key, name: read.name, outcome: read.outcome))
         guard !read.evidence.isEmpty else { return }
         fileEvidence = ImportFileRules.merged(mail: fileEvidence, files: read.evidence)
