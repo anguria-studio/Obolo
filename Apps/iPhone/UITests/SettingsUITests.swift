@@ -107,10 +107,11 @@ final class SettingsUITests: XCTestCase {
         // Remove closes the editor before the asynchronous write updates the row.
         XCTAssertTrue(field.waitForNonExistence(timeout: 8))
         XCTAssertTrue(francs.waitForValue("No rate", timeout: 8))
-        // The swipe from the edge goes back; swiped down, the sheet closes.
+        // Hold the edge drag past halfway so the interactive transition can finish on a busy simulator.
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        let across = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: across, withVelocity: .slow, thenHoldForDuration: 0.4)
         expectTitle(app, "Settings")
         app.dismissSheet(from: app.staticTexts["settings-title"].firstMatch)
         XCTAssertTrue(app.staticTexts["settings-title"].waitForNonExistence(timeout: 4))
