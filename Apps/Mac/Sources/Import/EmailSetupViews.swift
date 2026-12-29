@@ -402,7 +402,10 @@ struct EmailAccountView: View {
     }
 
     private func steps(_ provider: EmailProvider, needsUserName: Bool) -> some View {
-        VStack(spacing: 0) {
+        // SwiftUI can lay out rows before arrive() updates the state for a new account.
+        // Capture the same steps for the rows, their progress and both VoiceOver labels.
+        let progress = lead.steps == provider.steps ? lead : EmailSetupLead(steps: provider.steps)
+        return VStack(spacing: 0) {
             if needsUserName {
                 fieldRow("iCloud address", hint: "Primary", isFocused: focus == .userName) {
                     TextField("", text: binding.userName, prompt: placeholder("you@icloud.com"))
@@ -412,10 +415,10 @@ struct EmailAccountView: View {
                 .disabled(signingIn)
                 FinderDivider()
             }
-            ForEach(Array(provider.steps.enumerated()), id: \.offset) { index, step in
+            ForEach(Array(progress.steps.enumerated()), id: \.offset) { index, step in
                 if index > 0 { FinderDivider() }
                 HStack(spacing: 14) {
-                    stepMark(lead.mark(index))
+                    stepMark(progress.mark(index))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(step.title)
                             .font(DSFonts.font(DSFonts.sansRegular, size: 14))
@@ -427,12 +430,12 @@ struct EmailAccountView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(lead.stepLabel(index))
+                    .accessibilityLabel(progress.stepLabel(index))
                     if let button = step.button, let url = step.url {
-                        linkButton(button, url: url, index: index)
-                    } else if index == provider.steps.count - 1 {
+                        linkButton(button, url: url, index: index, progress: progress)
+                    } else if index == progress.steps.count - 1 {
                         let password = setup.form?.password ?? ""
-                        let border = lead.fieldBorder(focused: focus == .password, password: password)
+                        let border = progress.fieldBorder(focused: focus == .password, password: password)
                         EmailFieldBox(border: border == .accent ? DS.Palette.accent : DS.Palette.lineStrong, width: 232) {
                             SecureField("", text: binding.password,
                                         prompt: Text(provider.fieldPlaceholder).foregroundStyle(DS.Palette.inkDisabled))
@@ -479,9 +482,9 @@ struct EmailAccountView: View {
 
     /// A step's link: the accent pill while it leads, which Return opens while no field is
     /// being edited; the outline pill otherwise, still there for a second try.
-    private func linkButton(_ title: String, url: URL, index: Int) -> some View {
-        let leads = lead.buttonLook(index) == .lead
-        let returnOpens = lead.returnOpens(editing: focus != nil) == index
+    private func linkButton(_ title: String, url: URL, index: Int, progress: EmailSetupLead) -> some View {
+        let leads = progress.buttonLook(index) == .lead
+        let returnOpens = progress.returnOpens(editing: focus != nil) == index
         return Button {
             lead.opened(index)
             openURL(url)
@@ -493,11 +496,11 @@ struct EmailAccountView: View {
                     .foregroundStyle(leads ? DS.Palette.accentInk : DS.Palette.inkMuted)
             }
         }
-        .buttonStyle(EmailLinkButtonStyle(leads: leads, ring: lead.showsRing(index, editing: focus != nil)))
+        .buttonStyle(EmailLinkButtonStyle(leads: leads, ring: progress.showsRing(index, editing: focus != nil)))
         .keyboardShortcut(returnOpens ? KeyboardShortcut.defaultAction : nil)
         .dsFocusRing(Capsule())
         .help(url.absoluteString)
-        .accessibilityLabel(lead.buttonLabel(index))
+        .accessibilityLabel(progress.buttonLabel(index))
     }
 
     private func serverFields(_ form: EmailAccountForm) -> some View {
