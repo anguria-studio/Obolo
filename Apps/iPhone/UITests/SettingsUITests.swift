@@ -107,14 +107,20 @@ final class SettingsUITests: XCTestCase {
         // Remove closes the editor before the asynchronous write updates the row.
         XCTAssertTrue(field.waitForNonExistence(timeout: 8))
         XCTAssertTrue(francs.waitForValue("No rate", timeout: 8))
-        // Start at the screen edge and hold past halfway before releasing the back gesture.
+        // Hold both interactive transitions past halfway so they don't spring back on release.
+        func drag(_ start: XCUICoordinate, to end: CGVector) {
+            start.press(
+                forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: end),
+                withVelocity: .slow, thenHoldForDuration: 0.4
+            )
+        }
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8))
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-        let across = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
-        edge.press(forDuration: 0.05, thenDragTo: across, withVelocity: .slow, thenHoldForDuration: 0.4)
+        drag(edge, to: CGVector(dx: 0.9, dy: 0.5))
         expectTitle(app, "Settings")
-        app.dismissSheet(from: app.staticTexts["settings-title"].firstMatch)
-        XCTAssertTrue(app.staticTexts["settings-title"].waitForNonExistence(timeout: 4))
+        let title = app.staticTexts["settings-title"].firstMatch
+        drag(title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)), to: CGVector(dx: 0.5, dy: 0.9))
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
     }
 
     func testACategoryRenamedRecolouredMovedAndDeleted() {
