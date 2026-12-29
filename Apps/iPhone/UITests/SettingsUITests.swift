@@ -107,9 +107,9 @@ final class SettingsUITests: XCTestCase {
         // Remove closes the editor before the asynchronous write updates the row.
         XCTAssertTrue(field.waitForNonExistence(timeout: 8))
         XCTAssertTrue(francs.waitForValue("No rate", timeout: 8))
-        // Hold the edge drag past halfway so the interactive transition can finish on a busy simulator.
+        // Start at the screen edge and hold past halfway before releasing the back gesture.
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8))
-        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
         let across = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
         edge.press(forDuration: 0.05, thenDragTo: across, withVelocity: .slow, thenHoldForDuration: 0.4)
         expectTitle(app, "Settings")
