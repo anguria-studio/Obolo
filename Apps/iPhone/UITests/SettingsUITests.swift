@@ -15,8 +15,10 @@ final class SettingsUITests: XCTestCase {
         return app
     }
 
-    private func expectTitle(_ app: XCUIApplication, _ title: String) {
-        XCTAssertTrue(app.staticTexts["settings-title"].firstMatch.waitForLabel(title, timeout: 4))
+    private func expectTitle(_ app: XCUIApplication, _ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        // Every page uses the same identifier. Wait for the destination title as the sheet changes.
+        let heading = app.staticTexts.matching(NSPredicate(format: "identifier == 'settings-title' AND label == %@", title))
+        XCTAssertTrue(heading.firstMatch.waitForExistence(timeout: 10), "Expected the \(title) heading", file: file, line: line)
     }
 
     func testOpeningClosingAndTheBaseCurrency() {
@@ -89,7 +91,9 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["rate-remove"].waitForHittable())
         XCTAssertEqual(app.textFields.matching(identifier: "rate-field").count, 1)
         app.buttons["rate-remove"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["rate-CHF"].firstMatch.waitForValue("No rate"))
+        // Remove closes the editor before the asynchronous write updates the row.
+        XCTAssertTrue(field.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(francs.waitForValue("No rate", timeout: 8))
         // The swipe from the edge goes back; swiped down, the sheet closes.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
