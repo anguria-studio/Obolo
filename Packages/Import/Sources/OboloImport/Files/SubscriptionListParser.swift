@@ -48,6 +48,21 @@ enum SubscriptionListParser {
 
     // MARK: - Parse Entry Point
 
+    /// Only prefer fast OCR over the regular pass on an explicit subscription
+    /// screen. A receipt can also mention upcoming renewals. Extra rows or a
+    /// missing price warrant a second look before accepting the fast reading.
+    static func activeScreen(rows: [StatementPDFParser.PositionedRow]) -> (count: Int, complete: Bool)? {
+        guard let active = rows.prefix(8).firstIndex(where: { isActiveSectionHeader($0.text) }),
+              rows[..<active].contains(where: { isSubscriptionScreenHeader($0.text) }),
+              let list = parse(rows: rows) else { return nil }
+        let cards = rows.dropFirst(active + 1).prefix { !isStopSectionHeader($0.text) }
+        // Each full card has a title, a plan with its price, and a renewal line.
+        let complete = cards.count == 3 * list.items.count && list.items.allSatisfy {
+            $0.product != nil && $0.amount != nil && $0.currency != nil
+        }
+        return (list.items.count, complete)
+    }
+
     /// Parses Vision OCR or PDFKit `PositionedRow`s from a subscription-list screen.
     /// Returns `nil` when the document is not a recognizable subscription list.
     static func parse(

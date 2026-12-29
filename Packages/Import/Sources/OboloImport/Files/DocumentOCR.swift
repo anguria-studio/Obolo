@@ -131,14 +131,30 @@ enum DocumentOCR {
             guard width > 0, height > 0 else { return nil }
             let logicalWidth: CGFloat = 600
             let logicalHeight = logicalWidth * (height / width)
-            return recognize(
-                cgImage: prepared,
-                orientation: decoded.orientation,
-                pageNumber: 1,
-                pageSize: CGSize(width: logicalWidth, height: logicalHeight),
-                modes: modes,
-                source: inverted == nil ? .image : .darkImage
-            )
+            let size = CGSize(width: logicalWidth, height: logicalHeight)
+
+            // Inversion can erase the dim plan and renewal lines on dark subscription
+            // screens. Read the original with fast Vision first. Only a complete list
+            // can bypass the usual recognition order for statements and receipts.
+            var originalList: (page: PageResult, count: Int)?
+            if inverted != nil, decoded.orientation == .up, modes.contains(.cpuFast) {
+                let original = recognize(cgImage: decoded.cgImage, pageNumber: 1, pageSize: size,
+                                         modes: [.cpuFast], source: .originalDarkImage)
+                guard !Task.isCancelled else { return nil }
+                if let list = SubscriptionListParser.activeScreen(rows: original.rows) {
+                    if list.complete { return original }
+                    originalList = (original, list.count)
+                }
+            }
+            let page = recognize(cgImage: prepared, orientation: decoded.orientation, pageNumber: 1,
+                                 pageSize: size, modes: modes, source: inverted == nil ? .image : .darkImage)
+            // Inversion can also erase section headings. Never replace active
+            // renewals with a promo or a smaller list just to recover a price.
+            if let originalList {
+                guard let list = SubscriptionListParser.activeScreen(rows: page.rows),
+                      list.count >= originalList.count else { return originalList.page }
+            }
+            return page
         }
     }
 
@@ -186,7 +202,7 @@ enum DocumentOCR {
     }
 
     private enum Source {
-        case scannedPDF, image, darkImage
+        case scannedPDF, image, darkImage, originalDarkImage
     }
 
     /// Recognizes text in `cgImage` and clusters Vision word/line bounding boxes into
@@ -248,6 +264,7 @@ enum DocumentOCR {
             let candidates = observation.topCandidates(source == .scannedPDF ? 3 : 1)
             guard let candidate = candidates.first, candidate.confidence >= minimumConfidence else { continue }
             let full = candidate.string
+            let euro = source == .originalDarkImage ? verifiedEuro(in: candidate, image: cgImage) : nil
             let words = splitWordRanges(in: full)
             if words.isEmpty { continue }
             let obsBox = observation.boundingBox
@@ -256,12 +273,18 @@ enum DocumentOCR {
             let verifiedMinus = hasVerifiedMinus(readings, in: cgImage, box: obsBox)
 
             for (word, swiftRange) in words {
-                let wordText = checkSlashes ? restoringDateSlashes(in: word) { offset in
+                var wordText = checkSlashes ? restoringDateSlashes(in: word) { offset in
                     let index = full.index(swiftRange.lowerBound, offsetBy: offset)
                     let range = index..<full.index(after: index)
                     guard let box = try? candidate.boundingBox(for: range)?.boundingBox else { return false }
                     return isSlash(in: cgImage, box: box)
                 } : word
+                // Keep Vision's word boxes indexed into the unmodified string.
+                if let euro, swiftRange.contains(euro.lowerBound) {
+                    var corrected = full[swiftRange]
+                    corrected.replaceSubrange(euro, with: "€")
+                    wordText = String(corrected)
+                }
                 let rect: CGRect
                 if let box = try? candidate.boundingBox(for: swiftRange)?.boundingBox {
                     rect = box
@@ -432,6 +455,38 @@ enum DocumentOCR {
             return word
         }
         return String(characters)
+    }
+
+    /// Fast Vision can mistake a euro sign for a letter or pound sign. Only
+    /// consider a suffix on a decimal price, and require visual confirmation.
+    private static func verifiedEuro(in candidate: VNRecognizedText, image: CGImage) -> Range<String.Index>? {
+        guard let match = candidate.string.firstMatch(of: /[0-9][.,][0-9]{2}\s*([EÉ£])\s*[>›]?$/) else { return nil }
+        let range = match.1.startIndex..<match.1.endIndex
+        guard let box = try? candidate.boundingBox(for: range)?.boundingBox,
+              isEuro(in: image, box: box) else { return nil }
+        return range
+    }
+
+    /// On a dark screen the two bright crossbars of € extend left of the
+    /// curved stem. E and £ lack the pair of bars separated by a dark gap.
+    static func isEuro(in image: CGImage, box: CGRect) -> Bool {
+        let rect = pixelRect(for: box, in: image)
+        guard rect.height >= 12, (0.5...1.1).contains(rect.width / rect.height),
+              let glyph = image.cropping(to: rect),
+              let context = CGContext(data: nil, width: 12, height: 16, bitsPerComponent: 8, bytesPerRow: 12,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        context.interpolationQuality = .high
+        context.draw(glyph, in: CGRect(x: 0, y: 0, width: 12, height: 16))
+        return withExtendedLifetime(context) {
+            func bright(_ x: Int, _ y: Int) -> Bool { pixels[y * 12 + x] >= 100 }
+            func bar(_ y: Int) -> Bool { (1...8).allSatisfy { bright($0, y) } }
+            guard let upper = (4...7).first(where: bar),
+                  let lower = (8...11).last(where: bar), lower - upper >= 2 else { return false }
+            let gap = (upper + lower) / 2
+            return !bright(1, gap) && !bright(7, gap) && (2...5).contains { bright($0, gap) }
+                && !bright(1, 1) && !bright(1, 14) && bright(9, 1) && bright(9, 14)
+        }
     }
 
     private static func pixelRect(for box: CGRect, in image: CGImage) -> CGRect {

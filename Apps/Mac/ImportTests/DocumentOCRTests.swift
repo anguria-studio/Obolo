@@ -678,6 +678,108 @@ import UniformTypeIdentifiers
         #expect(candidate.currency == "EUR")
     }
 
+    // MARK: - Dark subscription lists
+
+    // Dim secondary text can disappear when the background is inverted.
+    private static func darkSubscriptionList(firstPrice: String = "4,50 €") -> CGImage {
+        let width = 1080, height = 2200
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(gray: 0.11, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let font = CTFontCreateUIFontForLanguage(.system, 40, nil)!
+        func line(_ text: String, x: CGFloat = 180, y: CGFloat, gray: CGFloat = 1) {
+            let string = NSAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: gray, green: gray, blue: gray, alpha: 1)
+            ])
+            context.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(CTLineCreateWithAttributedString(string), context)
+        }
+        line("Subscriptions", x: 400, y: 2050)
+        line("Active", x: 100, y: 1900, gray: 0.57)
+        let plans = [("Forest Notes", firstPrice), ("River Music", "6,75 €"), ("Ocean Video", "12,99 €")]
+        for (index, plan) in plans.enumerated() {
+            let y = 1750 - CGFloat(index) * 250
+            context.setFillColor(gray: 0.17, alpha: 1)
+            context.fill(CGRect(x: 50, y: y - 155, width: 980, height: 245))
+            line(plan.0, y: y)
+            line("Premium", y: y - 55, gray: 0.57)
+            line(plan.1 + " ›", x: 805, y: y - 55, gray: 0.7)
+            line("Renews \(index + 11) March 2031", y: y - 110, gray: 0.57)
+        }
+        line("Inactive", x: 100, y: 950, gray: 0.57)
+        line("Old Reader", y: 840)
+        line("Expired 10 March", y: 780, gray: 0.57)
+        line("Options", x: 100, y: 570, gray: 0.57)
+        line("Bonus Bundle", y: 470)
+        line("Try free for one month", y: 415)
+        line("Renews 11 May 2031", y: 360)
+        return context.makeImage()!
+    }
+
+    @Test func fastVisionReadsActiveRenewalsOnDarkSubscriptionScreen() async throws {
+        let data = Self.encodeImage(Self.darkSubscriptionList(), type: .png)
+        let reader = ImportFileReader(
+            extractDocument: { _ in
+                Issue.record("An active subscription list should not reach the receipt extractor")
+                return []
+            },
+            defaultCurrency: "USD",
+            recognizeImage: { DocumentOCR.recognizeImage($0, modes: [.cpuFast]) }
+        )
+        let read = await reader.read(data, name: "subscriptions.png", fileDate: nil, url: nil)
+        #expect(read.outcome == .found)
+        #expect(read.evidence.count == 3)
+        #expect(read.evidence.allSatisfy { $0.channel == .appStore && $0.kind == .upcomingCharge && $0.statedCycle == nil })
+
+        let asOf = try #require(StatementCSVParser.makeDate(year: 2031, month: 3, day: 1))
+        let result = SubscriptionLedger.build(from: read.evidence, asOf: asOf)
+        let cards = MailFinderPresentation.groups(result.candidates, library: [], addedHere: []).main
+            .sorted { ($0.nextCharge ?? .distantPast) < ($1.nextCharge ?? .distantPast) }
+        #expect(cards.map(\.merchant.name) == ["Forest Notes", "River Music", "Ocean Video"])
+        #expect(cards.compactMap(\.price) == [4.50, 6.75, 12.99])
+        #expect(cards.allSatisfy { $0.status == .active && $0.currency == "EUR" && $0.cycle == nil })
+        #expect(cards.compactMap(\.nextCharge) == (11...13).compactMap {
+            StatementCSVParser.makeDate(year: 2031, month: 3, day: $0)
+        })
+    }
+
+    @Test func euroCorrectionRequiresTwoCrossbars() throws {
+        let font = try #require(CTFontCreateUIFontForLanguage(.system, 40, nil))
+        for symbol in ["€", "E", "£", "C"] {
+            var character = try #require(symbol.utf16.first)
+            var glyph = CGGlyph()
+            try #require(CTFontGetGlyphsForCharacters(font, &character, &glyph, 1))
+            let path = try #require(CTFontCreatePathForGlyph(font, glyph, nil))
+            let box = path.boundingBoxOfPath.integral
+            let context = try #require(CGContext(
+                data: nil, width: Int(box.width), height: Int(box.height), bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0
+            ))
+            context.translateBy(x: -box.minX, y: -box.minY)
+            context.addPath(path)
+            context.setFillColor(gray: 0.7, alpha: 1)
+            context.fillPath()
+            let image = try #require(context.makeImage())
+            let detected = DocumentOCR.isEuro(in: image, box: CGRect(x: 0, y: 0, width: 1, height: 1))
+            #expect(detected == (symbol == "€"), "Unexpected euro detection for \(symbol)")
+        }
+    }
+
+    @Test func ambiguousPriceKeepsTheRenewalForReview() throws {
+        // An actual letter E must not become a euro sign. The inverted reading
+        // may pick up only the promotion below the dim section headings.
+        let data = Self.encodeImage(Self.darkSubscriptionList(firstPrice: "4,50 E"), type: .png)
+        let page = try #require(DocumentOCR.recognizeImage(data, modes: [.cpuFast]))
+        let list = try #require(SubscriptionListParser.parse(rows: page.rows, fallbackCurrency: "USD"))
+        #expect(list.items.map(\.merchantName) == ["Forest Notes", "River Music", "Ocean Video"])
+        let first = try #require(list.items.first)
+        #expect(first.amount == nil)
+        #expect(first.currency == nil)
+        #expect(first.cycle == nil)
+    }
+
     private static func makeRow(
         y: Double, tokens: [(String, Double, Double)], page: Int = 1,
         alternatives: [String: String] = [:], verifiedMinusOn: String? = nil
