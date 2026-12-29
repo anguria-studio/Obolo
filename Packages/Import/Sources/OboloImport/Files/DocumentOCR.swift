@@ -136,14 +136,14 @@ enum DocumentOCR {
             // Inversion can erase the dim plan and renewal lines on dark subscription
             // screens. Read the original with fast Vision first. Only a complete list
             // can bypass the usual recognition order for statements and receipts.
-            var originalList: (page: PageResult, count: Int)?
+            var originalList: (page: PageResult, screen: SubscriptionListParser.ActiveScreen)?
             if inverted != nil, decoded.orientation == .up, modes.contains(.cpuFast) {
                 let original = recognize(cgImage: decoded.cgImage, pageNumber: 1, pageSize: size,
                                          modes: [.cpuFast], source: .originalDarkImage)
                 guard !Task.isCancelled else { return nil }
                 if let list = SubscriptionListParser.activeScreen(rows: original.rows) {
                     if list.complete { return original }
-                    originalList = (original, list.count)
+                    originalList = (original, list)
                 }
             }
             let page = recognize(cgImage: prepared, orientation: decoded.orientation, pageNumber: 1,
@@ -152,7 +152,7 @@ enum DocumentOCR {
             // renewals with a promo or a smaller list just to recover a price.
             if let originalList {
                 guard let list = SubscriptionListParser.activeScreen(rows: page.rows),
-                      list.count >= originalList.count else { return originalList.page }
+                      list.canReplace(originalList.screen) else { return originalList.page }
             }
             return page
         }

@@ -681,7 +681,9 @@ import UniformTypeIdentifiers
     // MARK: - Dark subscription lists
 
     // Dim secondary text can disappear when the background is inverted.
-    private static func darkSubscriptionList(firstPrice: String = "4,50 €") -> CGImage {
+    private static func darkSubscriptionList(
+        firstPrice: String? = "4,50 €", count: Int = 3, headingGray: CGFloat = 0.57, detailGray: CGFloat = 0.57
+    ) -> CGImage {
         let width = 1080, height = 2200
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -697,16 +699,16 @@ import UniformTypeIdentifiers
             CTLineDraw(CTLineCreateWithAttributedString(string), context)
         }
         line("Subscriptions", x: 400, y: 2050)
-        line("Active", x: 100, y: 1900, gray: 0.57)
-        let plans = [("Forest Notes", firstPrice), ("River Music", "6,75 €"), ("Ocean Video", "12,99 €")]
-        for (index, plan) in plans.enumerated() {
+        line("Active", x: 100, y: 1900, gray: headingGray)
+        let plans: [(String, String?)] = [("Forest Notes", firstPrice), ("River Music", "6,75 €"), ("Ocean Video", "12,99 €")]
+        for (index, plan) in plans.prefix(count).enumerated() {
             let y = 1750 - CGFloat(index) * 250
             context.setFillColor(gray: 0.17, alpha: 1)
             context.fill(CGRect(x: 50, y: y - 155, width: 980, height: 245))
             line(plan.0, y: y)
-            line("Premium", y: y - 55, gray: 0.57)
-            line(plan.1 + " ›", x: 805, y: y - 55, gray: 0.7)
-            line("Renews \(index + 11) March 2031", y: y - 110, gray: 0.57)
+            line("Premium", y: y - 55, gray: detailGray)
+            if let price = plan.1 { line(price + " ›", x: 805, y: y - 55, gray: 0.7) }
+            line("Renews \(index + 11) March 2031", y: y - 110, gray: detailGray)
         }
         line("Inactive", x: 100, y: 950, gray: 0.57)
         line("Old Reader", y: 840)
@@ -718,8 +720,8 @@ import UniformTypeIdentifiers
         return context.makeImage()!
     }
 
-    @Test func fastVisionReadsActiveRenewalsOnDarkSubscriptionScreen() async throws {
-        let data = Self.encodeImage(Self.darkSubscriptionList(), type: .png)
+    private func reviewDarkSubscriptions(_ image: CGImage, count: Int) async throws -> [SubscriptionCandidate] {
+        let data = Self.encodeImage(image, type: .png)
         let reader = ImportFileReader(
             extractDocument: { _ in
                 Issue.record("An active subscription list should not reach the receipt extractor")
@@ -730,19 +732,25 @@ import UniformTypeIdentifiers
         )
         let read = await reader.read(data, name: "subscriptions.png", fileDate: nil, url: nil)
         #expect(read.outcome == .found)
-        #expect(read.evidence.count == 3)
+        #expect(read.evidence.count == count)
         #expect(read.evidence.allSatisfy { $0.channel == .appStore && $0.kind == .upcomingCharge && $0.statedCycle == nil })
 
         let asOf = try #require(StatementCSVParser.makeDate(year: 2031, month: 3, day: 1))
         let result = SubscriptionLedger.build(from: read.evidence, asOf: asOf)
         let cards = MailFinderPresentation.groups(result.candidates, library: [], addedHere: []).main
             .sorted { ($0.nextCharge ?? .distantPast) < ($1.nextCharge ?? .distantPast) }
-        #expect(cards.map(\.merchant.name) == ["Forest Notes", "River Music", "Ocean Video"])
-        #expect(cards.compactMap(\.price) == [4.50, 6.75, 12.99])
-        #expect(cards.allSatisfy { $0.status == .active && $0.currency == "EUR" && $0.cycle == nil })
-        #expect(cards.compactMap(\.nextCharge) == (11...13).compactMap {
-            StatementCSVParser.makeDate(year: 2031, month: 3, day: $0)
+        #expect(cards.map(\.merchant.name) == Array(["Forest Notes", "River Music", "Ocean Video"].prefix(count)))
+        #expect(cards.allSatisfy { $0.status == .active && $0.cycle == nil })
+        #expect(cards.compactMap(\.nextCharge) == (0..<count).compactMap {
+            StatementCSVParser.makeDate(year: 2031, month: 3, day: 11 + $0)
         })
+        return cards
+    }
+
+    @Test func fastVisionReadsActiveRenewalsOnDarkSubscriptionScreen() async throws {
+        let cards = try await reviewDarkSubscriptions(Self.darkSubscriptionList(), count: 3)
+        #expect(cards.compactMap(\.price) == [4.50, 6.75, 12.99])
+        #expect(cards.allSatisfy { $0.currency == "EUR" })
     }
 
     @Test func euroCorrectionRequiresTwoCrossbars() throws {
@@ -778,6 +786,50 @@ import UniformTypeIdentifiers
         #expect(first.amount == nil)
         #expect(first.currency == nil)
         #expect(first.cycle == nil)
+    }
+
+    @Test(arguments: [
+        ("4,50 €", 1), ("4,50 E", 1), (nil, 1), ("4,50 E", 3), (nil, 3)
+    ] as [(String?, Int)])
+    func invertedScreenCannotPromoteOffers(firstPrice: String?, count: Int) async throws {
+        // Inversion can preserve Active while hiding Inactive and Options.
+        // A visible offer can then replace the only renewal or appear as an extra one.
+        let image = Self.darkSubscriptionList(
+            firstPrice: firstPrice, count: count, headingGray: 0.66, detailGray: count == 1 ? 0.57 : 0.70
+        )
+        let cards = try await reviewDarkSubscriptions(image, count: count)
+        let first = try #require(cards.first)
+        if firstPrice == "4,50 €" {
+            #expect(first.price == 4.50)
+            #expect(first.currency == "EUR")
+        } else {
+            #expect(first.price == nil)
+            #expect(first.currency == nil)
+        }
+    }
+
+    @Test func secondReadingMustRespectTheOriginalActiveSection() throws {
+        func screen(_ lines: [(Double, String)]) throws -> SubscriptionListParser.ActiveScreen {
+            let rows = [(900.0, "Subscriptions"), (800.0, "Active")] + lines
+            return try #require(SubscriptionListParser.activeScreen(rows: rows.map { y, text in
+                Self.makeRow(y: y, tokens: [(text, 100, 360)])
+            }))
+        }
+        let renewal = [(710.0, "Forest Notes"), (680.0, "Premium"), (650.0, "Renews 11 March 2031")]
+        let offer = [(410.0, "Bonus Bundle"), (380.0, "Free trial"), (350.0, "Renews 11 May 2031")]
+        let end = [(550.0, "Inactive")]
+        let original = try screen(renewal + end)
+        let misreadEnd = try screen(renewal + [(550, "¡nactive")])
+        let cropped = try screen(renewal)
+        let missingEnd = try screen(offer)
+        let laterEnd = try screen(renewal + offer + [(240.0, "Options")])
+        let recovered = try screen([(710, "Forest Notes"), (680, "Premium 4,50 €"), (650, "Renews 11 March 2031")] + end)
+        #expect(!cropped.canReplace(original))
+        #expect(!missingEnd.canReplace(original))
+        #expect(!laterEnd.canReplace(misreadEnd))
+        #expect(!laterEnd.canReplace(original))
+        #expect(recovered.canReplace(original))
+        #expect(recovered.canReplace(cropped))
     }
 
     private static func makeRow(
