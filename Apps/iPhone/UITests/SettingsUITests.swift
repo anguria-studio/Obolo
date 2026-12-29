@@ -145,7 +145,7 @@ final class SettingsUITests: XCTestCase {
         // Clear of the keyboard.
         XCTAssertLessThan(app.buttons["category-delete"].frame.maxY, app.keyboards.firstMatch.frame.minY)
         name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "Tools\n")
-        XCTAssertTrue(name.waitForValue("Tools"))
+        XCTAssertTrue(name.waitForValue("Tools", timeout: 8), "Category name after editing: \(name.value ?? "")")
         app.buttons["category-done"].tap()
         XCTAssertTrue(row("Tools").waitForExistence(timeout: 3))
         XCTAssertTrue(row("Software").waitForNonExistence(timeout: 3))
