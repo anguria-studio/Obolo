@@ -139,23 +139,28 @@ final class HomeScrubUITests: XCTestCase {
         XCTAssertLessThanOrEqual(card.frame.maxY, tabBar.frame.minY)
 
         let rail = app.descendants(matching: .any)["home-rail"].firstMatch
-        XCTAssertTrue(rail.isHittable)
+        XCTAssertTrue(rail.waitForHittable(timeout: 8))
         let restingValue = rail.value as? String ?? ""
         XCTAssertTrue(restingValue.hasSuffix("none selected"))
-        func selectSubscription() {
-            app.chartPoint(x: 320, y: 186).tap()
-            XCTAssertTrue(rail.waitUntil(NSPredicate(format: "NOT (value CONTAINS %@)", "none selected")))
+        func selectSubscription(line: UInt = #line) {
+            // In the mixed fixture the large streaming subscription occupies the right side of the ring.
+            let target = app.chartPoint(x: 320, y: 186)
+            let point = target.screenPoint
+            XCTAssertTrue(scroll.frame.contains(point) && point.y < tabBar.frame.minY, "Ring tap at \(point)", line: line)
+            target.tap()
+            let selected = NSPredicate(format: "value BEGINSWITH %@", "A subscription with a name far too long for its card,")
+            XCTAssertTrue(rail.waitUntil(selected, timeout: 8), "Rail after tapping \(point): \(rail.value ?? "")", line: line)
         }
         selectSubscription()
         tapOutside(app)
-        XCTAssertTrue(rail.waitForValue(restingValue))
+        XCTAssertTrue(rail.waitForValue(restingValue, timeout: 8))
 
         selectSubscription()
         app.chartPoint(x: 380, y: 175).press(
             forDuration: 0.1, thenDragTo: app.chartPoint(x: 380, y: 300),
             withVelocity: .slow, thenHoldForDuration: 0.3
         )
-        XCTAssertTrue(rail.waitForValue(restingValue))
+        XCTAssertTrue(rail.waitForValue(restingValue, timeout: 8))
     }
 
     func testCategoryTapsAndScrubs() {

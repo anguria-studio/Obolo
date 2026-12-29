@@ -46,15 +46,16 @@ final class SettingsUITests: XCTestCase {
         app.buttons["settings-Restore"].tap()
         expectTitle(app, "Restore")
         let chooseFile = app.buttons["settings-Choose a file"]
+        XCTAssertTrue(chooseFile.waitForHittable(timeout: 8))
         chooseFile.tap()
 
-        // Files can take several seconds to start. Its Cancel control can be exposed as Other.
-        let picker = app.searchFields.firstMatch
-        XCTAssertTrue(picker.waitForExistence(timeout: 30))
+        // Files can take a while to start on a fresh simulator. Cancel can also appear as Other.
         let cancel = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Cancel'")).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertTrue(cancel.waitForExistence(timeout: 60), "Files did not present Cancel")
+        let picker = app.searchFields.firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 10), "Files did not show its search field")
         cancel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
         expectTitle(app, "Restore")
         XCTAssertTrue(chooseFile.waitForHittable(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)
@@ -66,22 +67,34 @@ final class SettingsUITests: XCTestCase {
         expectTitle(app, "Exchange rates")
         let francs = app.descendants(matching: .any)["rate-CHF"].firstMatch
         XCTAssertEqual(francs.value as? String, "No rate")
-        francs.tap()
         let field = app.textFields["rate-field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        let keyboard = app.keyboards.firstMatch
+        let zero = keyboard.keys["0"]
+        func openFrancs(line: UInt = #line) {
+            francs.tap()
+            XCTAssertTrue(field.waitForHittable(timeout: 8), line: line)
+            XCTAssertTrue(zero.waitForHittable(timeout: 10), "Expected the decimal pad", line: line)
+        }
+        func confirm(_ input: String, line: UInt = #line) {
+            XCTAssertTrue(field.waitForValue(input, timeout: 8), "Expected CHF input \(input)", line: line)
+            let done = app.buttons["rate-done"]
+            XCTAssertTrue(done.waitForHittable(timeout: 8), line: line)
+            done.tap()
+            XCTAssertTrue(field.waitForNonExistence(timeout: 8), line: line)
+        }
+
+        openFrancs()
         XCTAssertFalse(app.buttons["rate-remove"].exists)
-        // Not a rate: nothing is kept.
-        field.typeText("0")
-        app.buttons["rate-done"].tap()
-        XCTAssertTrue(field.waitForNonExistence(timeout: 3))
+        // Use the decimal pad while the row has focus. A zero rate must be rejected.
+        zero.tap()
+        confirm("0")
         XCTAssertEqual(francs.value as? String, "No rate")
-        francs.tap()
-        XCTAssertTrue(field.waitForHittable())
-        field.typeText(testNumber(1.1, fractionDigits: 1, in: app))
-        app.buttons["rate-done"].tap()
-        XCTAssertTrue(field.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(francs.waitForValue(testNumber(1.1, fractionDigits: 1, in: app)))
+
+        openFrancs()
+        let rate = testNumber(1.1, fractionDigits: 1, in: app)
+        field.typeText(rate)
+        confirm(rate)
+        XCTAssertTrue(francs.waitForValue(rate, timeout: 8), "CHF after saving: \(francs.value ?? "")")
         XCTAssertTrue(francs.label.hasSuffix("CHF · yours"), francs.label)
         // One row is open at a time, and going back folds it.
         app.descendants(matching: .any)["rate-USD"].firstMatch.tap()
@@ -95,7 +108,8 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(field.waitForNonExistence(timeout: 8))
         XCTAssertTrue(francs.waitForValue("No rate", timeout: 8))
         // The swipe from the edge goes back; swiped down, the sheet closes.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
         expectTitle(app, "Settings")
         app.dismissSheet(from: app.staticTexts["settings-title"].firstMatch)
@@ -115,8 +129,10 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(name.waitForHittable())
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         XCTAssertTrue(app.buttons["hue-teal"].isSelected)
-        app.buttons["hue-lime"].tap()
-        XCTAssertTrue(app.buttons["hue-lime"].waitForSelected())
+        let lime = app.buttons["hue-lime"]
+        lime.tap()
+        XCTAssertTrue(lime.waitForSelected(timeout: 8))
+        XCTAssertFalse(app.buttons["hue-teal"].isSelected)
         name.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         // Clear of the keyboard.
