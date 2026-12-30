@@ -136,9 +136,8 @@ enum OboloIntentRoute: Equatable, Sendable {
     case importMail
 }
 
-/// The app's own `studio.anguria.obolo://intent` links: what a Shortcuts action opens
-/// the app with. Anything on the Mac can open these, so each case is one an outside
-/// caller is allowed to ask for, and there is no case for a subscription.
+/// External links, including ones saved by earlier versions. Any app can open
+/// these, so only expose destinations that are safe for outside callers.
 enum OboloIntentLink: Equatable, Sendable {
     case home
     case upcoming
@@ -275,8 +274,12 @@ struct OpenUpcomingSubscriptionsIntent: AppIntent {
     @available(macOS 26.0, *)
     static let supportedModes: IntentModes = .foreground(.immediate)
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        await openIntentLink(.upcoming)
+    var openWindow: @MainActor @Sendable (OboloIntentRoute) -> Void = MainWindowPresenter.open
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        openWindow(.upcoming)
+        return .result()
     }
 }
 
@@ -338,6 +341,8 @@ struct AddSubscriptionIntent: AppIntent {
     @available(macOS 26.0, *)
     static let supportedModes: IntentModes = .foreground(.immediate)
 
+    var openWindow: @MainActor @Sendable (OboloIntentRoute) -> Void = MainWindowPresenter.open
+
     @Parameter(title: "Name", description: "The subscription name.")
     var name: String?
 
@@ -356,7 +361,8 @@ struct AddSubscriptionIntent: AppIntent {
         )
     }
 
-    func perform() async throws -> some IntentResult & OpensIntent {
+    @MainActor
+    func perform() async throws -> some IntentResult {
         let prefill = AddSubscriptionIntentPrefill.make(
             name: name,
             price: price,
@@ -364,19 +370,9 @@ struct AddSubscriptionIntent: AppIntent {
             renewalDate: renewalDate,
             calendar: .autoupdatingCurrent
         )
-        return await openIntentLink(.addSubscription(prefill))
+        openWindow(.addSubscription(prefill))
+        return .result()
     }
-}
-
-@MainActor
-private func openIntentLink(_ link: OboloIntentLink) -> some IntentResult & OpensIntent {
-    if #available(macOS 26.0, *) {
-        return .result(opensIntent: OpenURLIntent(link.url))
-    }
-    // On Sequoia the intent already runs in the foreground. Use the app's window
-    // presenter to deliver the route, including when the main window is closed.
-    MainWindowPresenter.open(link.route)
-    return .result()
 }
 
 struct OboloShortcuts: AppShortcutsProvider {

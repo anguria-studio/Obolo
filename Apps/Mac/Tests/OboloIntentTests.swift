@@ -19,6 +19,38 @@ struct OboloIntentTests {
         }
     }
 
+    @MainActor
+    @Test("Open Upcoming asks the app for the Upcoming window exactly once")
+    func openUpcomingShortcut() async throws {
+        let router = OboloIntentRouter()
+        var intent = OpenUpcomingSubscriptionsIntent()
+        intent.openWindow = router.request
+
+        _ = try await intent.perform()
+
+        #expect(router.takePendingRoute() == .upcoming)
+        #expect(router.takePendingRoute() == nil)
+    }
+
+    @MainActor
+    @Test("Add Subscription sends its draft directly to the window")
+    func addSubscriptionShortcut() async throws {
+        let router = OboloIntentRouter()
+        var intent = AddSubscriptionIntent()
+        intent.openWindow = router.request
+        intent.name = "Music & Video"
+        intent.price = IntentCurrencyAmount(amount: 12, currencyCode: "usd")
+        intent.billingCycle = .everyFourWeeks
+
+        _ = try await intent.perform()
+
+        let draft = SubscriptionFormPrefill(
+            name: "Music & Video", price: 12, currency: "USD", cycle: .everyFourWeeks
+        )
+        #expect(router.takePendingRoute() == .addSubscription(draft))
+        #expect(router.takePendingRoute() == nil)
+    }
+
     @Test("The next renewal is the first active dated subscription")
     func findsNextRenewal() {
         let fixture = IntentFixture()

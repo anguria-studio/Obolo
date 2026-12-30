@@ -24,7 +24,9 @@ enum MainWindowPresenter {
     private static var activationRequested = false
 
     /// Opens the main window on `route`'s destination, for a caller with no scene and so
-    /// no `openWindow`: the status item and a clicked reminder.
+    /// no `openWindow`: foreground shortcuts, the status item and clicked reminders.
+    /// Shortcuts already runs these actions in Obolo. Asking it to open our custom
+    /// URL scheme with `OpenURLIntent` would fail before the window receives the route.
     ///
     /// The route always goes to `OboloIntentRouter`, in memory, and waits there until
     /// the window has the loaded document, so one that arrives during launch is not
