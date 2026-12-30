@@ -330,10 +330,7 @@ enum DocumentOCR {
             }
         }
 
-        var rows: [StatementPDFParser.PositionedRow] = []
-        rows.reserveCapacity(clusters.count)
-
-        for cluster in clusters {
+        func positionedRow(_ cluster: (meanY: Double, words: [RawWord])) -> StatementPDFParser.PositionedRow {
             let ordered = cluster.words.sorted { $0.minX < $1.minX }
             var lineText = ""
             var tokens: [StatementPDFParser.PositionedToken] = []
@@ -359,22 +356,66 @@ enum DocumentOCR {
                 ))
             }
 
-            guard !lineText.isEmpty,
-                  let firstMinX = ordered.map(\.minX).min(),
-                  let lastMaxX = ordered.map(\.maxX).max() else { continue }
-
-            rows.append(StatementPDFParser.PositionedRow(
+            return StatementPDFParser.PositionedRow(
                 page: pageNumber,
                 y: cluster.meanY,
-                minX: firstMinX,
-                maxX: lastMaxX,
+                minX: ordered.first?.minX ?? 0,
+                maxX: ordered.map(\.maxX).max() ?? 0,
                 text: lineText,
                 tokens: tokens
-            ))
+            )
+        }
+
+        var rows = clusters.map(positionedRow)
+        if source == .scannedPDF, request.recognitionLevel == .fast, !Task.isCancelled,
+           let gaps = StatementPDFParser.missingAmountCells(in: rows, lineHeight: medianHeight) {
+            let readings = readSignedAmounts(in: gaps.region, image: cgImage, pageSize: logicalSize,
+                                            request: makeRequest(for: .cpuFast))
+            for index in gaps.indices {
+                let matches = readings.filter { abs($0.box.midY - rows[index].y) <= yTolerance }
+                // One reading must belong to exactly one row, even on a tightly spaced scan.
+                guard matches.count == 1, let match = matches.first,
+                      index == 0 || abs(match.box.midY - rows[index - 1].y) > yTolerance,
+                      index + 1 == rows.count || abs(match.box.midY - rows[index + 1].y) > yTolerance else { continue }
+                let word = RawWord(
+                    text: match.text, tiedAlternative: nil, hasVerifiedMinus: false,
+                    minX: match.box.minX, maxX: match.box.maxX, midY: match.box.midY, height: match.box.height
+                )
+                clusters[index].words.append(word)
+                rows[index] = positionedRow(clusters[index])
+            }
         }
 
         let joinedText = rows.map(\.text).joined(separator: "\n")
         return PageResult(page: pageNumber, text: joinedText, rows: rows)
+    }
+
+    /// Retry only the missing part of the amount column, once per page. Keep the
+    /// original row coordinates and require an explicit sign and both decimal places.
+    private static func readSignedAmounts(
+        in region: CGRect, image: CGImage, pageSize: CGSize, request: VNRecognizeTextRequest
+    ) -> [(text: String, box: CGRect)] {
+        guard CGRect(origin: .zero, size: pageSize).contains(region) else { return [] }
+        let normalized = region.applying(CGAffineTransform(scaleX: 1 / pageSize.width, y: 1 / pageSize.height))
+        let rect = pixelRect(for: normalized, in: image)
+        guard let crop = image.cropping(to: rect),
+              let context = CGContext(data: nil, width: crop.width * 2, height: crop.height * 2,
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return [] }
+        context.interpolationQuality = .high
+        context.draw(crop, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        guard let enlarged = context.makeImage() else { return [] }
+        let handler = VNImageRequestHandler(cgImage: enlarged, orientation: .up)
+        guard (try? handler.perform([request])) != nil else { return [] }
+        return (request.results ?? []).compactMap { observation in
+            guard let candidate = observation.topCandidates(1).first, candidate.confidence >= minimumConfidence,
+                  candidate.string.wholeMatch(of: /[-+−][0-9]+[.,][0-9]{2}/) != nil else { return nil }
+            let box = observation.boundingBox
+            guard box.minX > 0, box.maxX < 1 else { return nil }
+            let bounds = CGRect(x: region.minX + box.minX * region.width, y: region.minY + box.minY * region.height,
+                                width: box.width * region.width, height: box.height * region.height)
+            return (candidate.string, bounds)
+        }
     }
 
     /// Keep a second reading only for an entire word with one uncertain letter.
