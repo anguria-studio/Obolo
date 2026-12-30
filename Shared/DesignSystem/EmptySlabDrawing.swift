@@ -1,5 +1,9 @@
 import SwiftUI
 
+#if os(iOS)
+private typealias OboloCanvas = Canvas<EmptyView>
+#endif
+
 /// The empty slab uses dashed outlines in `inkMuted` and an orange dot. Its floor is centred
 /// at (120, 132) in a 240 × 200 coordinate space. All uses a smaller scale.
 ///
@@ -115,7 +119,7 @@ struct EmptySlabDrawing: View {
         // The floor overhangs the box and a `Canvas` clips to its
         // frame, so it draws in a larger one, shifted back into place.
         let margin: CGFloat = 24
-        return Canvas { context, _ in
+        return OboloCanvas { context, _ in
             context.translateBy(x: margin, y: margin)
             let c = floorCorners
             func lerp(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {

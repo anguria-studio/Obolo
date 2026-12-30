@@ -326,7 +326,7 @@ struct SubscriptionRing: View {
     }
 
     private func guides(_ paint: RingBlueprint) -> some View {
-        Canvas { context, size in
+        OboloCanvas { context, size in
             context.translateBy(x: size.width / 2, y: size.height / 2)
             context.scaleBy(x: Self.scale, y: Self.scale)
             func project(_ radius: CGFloat, _ degrees: Double) -> CGPoint {

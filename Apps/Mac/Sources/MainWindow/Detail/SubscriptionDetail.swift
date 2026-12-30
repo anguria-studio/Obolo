@@ -397,7 +397,7 @@ private struct PriceHistoryCard: View {
             Text("Next")
             Text("·")
             // 135° stripes in a solid outline, like the blocks still to come.
-            Canvas { context, size in
+            OboloCanvas { context, size in
                 let square = RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .path(in: CGRect(origin: .zero, size: size))
                 var stripes = context

@@ -455,7 +455,7 @@ struct PrefTabIcon: View {
         if tab == .general {
             GearIcon()
         } else {
-            Canvas { context, size in
+            OboloCanvas { context, size in
                 let scale = min(size.width, size.height) / 24
                 context.stroke(
                     Self.path(tab).applying(CGAffineTransform(scaleX: scale, y: scale)),

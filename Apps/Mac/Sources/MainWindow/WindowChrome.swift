@@ -553,7 +553,7 @@ private struct AddMenuIcon: View {
     let action: MailFinderPresentation.AddMenuRow.Action
 
     var body: some View {
-        Canvas { context, size in
+        OboloCanvas { context, size in
             let scale = min(size.width, size.height) / 24
             context.stroke(
                 path.applying(CGAffineTransform(scaleX: scale, y: scale)),
@@ -656,7 +656,7 @@ private struct GearButton: View {
 /// straight lines.
 struct GearIcon: View {
     var body: some View {
-        Canvas { context, size in
+        OboloCanvas { context, size in
             let scale = min(size.width, size.height) / 24
             var path = Self.outline
             path.addEllipse(in: CGRect(x: 12 - 3.2, y: 12 - 3.2, width: 6.4, height: 6.4))
@@ -694,7 +694,7 @@ struct GearIcon: View {
 /// The warning triangle with its mark: mitred, 1.5 stroke in a 24-unit box.
 struct WarningIcon: View {
     var body: some View {
-        Canvas { context, size in
+        OboloCanvas { context, size in
             let scale = min(size.width, size.height) / 24
             var path = Path()
             path.move(to: CGPoint(x: 12, y: 4))

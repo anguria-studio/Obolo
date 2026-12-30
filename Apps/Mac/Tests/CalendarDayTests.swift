@@ -17,7 +17,7 @@ struct CalendarDayTests {
                 model: model, day: fixture.now, menuIcons: CalendarMenuIcons(), occurrences: [],
                 isInMonth: true, isInteractive: interactive, isToday: false, isSelected: false
             )
-            let image = try #require(CalendarMenuIcons.bitmap(of: cell.frame(width: 80, height: 64)))
+            let image = try #require(ViewBitmap.render(cell.frame(width: 80, height: 64)))
             let bitmap = NSBitmapImageRep(cgImage: image)
             // Sample the flat fill below the number and away from the rounded border.
             let fill = try #require(bitmap.colorAt(x: 40, y: 48))
