@@ -542,6 +542,58 @@ enum StatementPDFParser {
         return HeaderMatch(layout: layout, nextIndex: nextIndex)
     }
 
+    /// Fast Vision can miss a short signed amount but still read its running balance.
+    /// Locate empty cells only in a single table with a separate balance column and
+    /// at least two aligned, explicitly signed amounts. Never infer a value from balances.
+    static func missingAmountCells(
+        in rows: [PositionedRow], lineHeight: Double
+    ) -> (region: CGRect, indices: [Int])? {
+        guard rows.count >= 4 else { return nil }
+        let headers = rows.indices.compactMap { detectHeader(startingAt: $0, in: rows) }
+        guard headers.count == 1, let header = headers.first,
+              let balance = header.layout.balanceHeader,
+              header.layout.debitX == nil, header.layout.creditX == nil,
+              header.layout.extraNumericMinX == nil else { return nil }
+
+        let context = detectPeriodAndCurrency(in: rows)
+        let order = inferNumericDateOrder(in: rows, currency: context.currency)
+        var amounts: [MoneyHit] = []
+        var missing: [Int] = []
+        for index in header.nextIndex..<rows.count {
+            let row = rows[index]
+            guard abs(row.minX - header.layout.dateMinX) <= 2 * lineHeight,
+                  let date = extractLeadingDate(in: row.text, dateOrder: order, period: context.period) else { continue }
+            let hits = extractMoneyTokens(in: row, startingAt: date.endOffset)
+            guard let last = hits.last, last.minX < balance.maxX, last.maxX > balance.minX else { continue }
+            guard hits.count <= 2 else { return nil }
+            if hits.count == 1 {
+                missing.append(index)
+            } else if let first = hits.first,
+                      first.sign == .negative || first.sign == .positive {
+                amounts.append(first)
+            }
+        }
+
+        // Amounts may align on either edge. Allow one line height of horizontal drift.
+        guard !missing.isEmpty, amounts.count >= 2,
+              let left = amounts.map(\.minX).min(), let right = amounts.map(\.maxX).max(),
+              amounts.allSatisfy({ $0.minX < left + lineHeight }) || amounts.allSatisfy({ $0.maxX > right - lineHeight }),
+              right - left <= 10 * lineHeight, right + lineHeight < balance.minX else { return nil }
+
+        // Exclude partial readings and cells containing other text. Pad the crop to
+        // leave space for a leading sign without including a neighboring column.
+        let column = (left - lineHeight)...(right + lineHeight)
+        if let amountX = header.layout.amountX, !column.contains(amountX) { return nil }
+        let gaps = missing.filter { index in
+            !rows[index].tokens.contains { $0.minX < column.upperBound && $0.maxX > column.lowerBound }
+        }
+        guard let first = gaps.first, let last = gaps.last else { return nil }
+        let bottom = rows[last].y - 1.5 * lineHeight
+        let top = rows[first].y + 1.5 * lineHeight
+        let region = CGRect(x: column.lowerBound, y: bottom, width: column.upperBound - column.lowerBound, height: top - bottom)
+        return (region, gaps)
+    }
+
     private static func cleanHeaderToken(_ raw: String) -> String {
         raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .trimmingCharacters(in: CharacterSet(charactersIn: " :.,()[]"))

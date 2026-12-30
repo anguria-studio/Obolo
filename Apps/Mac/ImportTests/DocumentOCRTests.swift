@@ -205,9 +205,9 @@ import UniformTypeIdentifiers
     }
 
     @Test func fastVisionDoesNotImportRunningBalances() throws {
-        // Fast Vision can omit an entire short amount while reading the balance beside it.
-        // Other Vision versions can read both. Check transactions before credit filtering.
-        for amount in ["-6.40", "+6.40", "6.40"] {
+        // Check before credit filtering. A blank cell must stay empty even when the
+        // running balances suggest a plausible transaction and the next row has a charge.
+        for amount in ["-6.40", "+6.40", "6.40", ""] {
             let data = Self.scannedBankStatement(bakeryAmount: amount)
             let page = try #require(DocumentOCR.recognizePDF(data, pages: 0..<1, modes: [.cpuFast]).first)
             let statement = try #require(StatementPDFParser.parse(rows: page.rows))
@@ -215,6 +215,59 @@ import UniformTypeIdentifiers
             #expect(amounts.contains(10.99))
             let expected: Set<Decimal> = [18.40, 18.65, 18.52, 10.99, 6.40, 2.50]
             #expect(Set(amounts).isSubset(of: expected))
+            let bakery = statement.transactions.filter { $0.rawDescription == "Corner Bakery" }
+            if amount.isEmpty {
+                #expect(bakery.isEmpty)
+            } else {
+                #expect(bakery.count == 1, "Printed amount: \(amount)")
+                let item = try #require(bakery.first)
+                #expect(item.amount == 6.40 && item.currency == "EUR")
+                #expect(item.direction == (amount.hasPrefix("-") ? .debit : .credit))
+                #expect(item.date == StatementCSVParser.makeDate(year: 2026, month: 2, day: 20))
+            }
+            let transit = statement.transactions.filter { $0.rawDescription == "City Transit" }
+            #expect(transit.count == 1 && transit.first?.amount == 2.50 && transit.first?.direction == .debit)
+        }
+    }
+
+    @Test func amountRetryRequiresAnEmptyCellInOneSignedColumn() throws {
+        let header = Self.makeRow(y: 740, tokens: [
+            ("Date", 39, 59), ("Description", 130, 179), ("Money", 350, 380),
+            ("inlout", 384, 407), ("Balance", 460, 495),
+        ])
+        func row(_ y: Double, _ amount: String?, x: Double = 350) -> StatementPDFParser.PositionedRow {
+            var tokens: [(String, Double, Double)] = [("Feb 20, 2026", 39, 97), ("Shop", 130, 160)]
+            if let amount { tokens.append((amount, x, x + 28)) }
+            tokens.append(("-1,905.06", 460, 502))
+            return Self.makeRow(y: y, tokens: tokens)
+        }
+        let debit = row(700, "-11.99")
+        let credit = row(670, "+10.00")
+        let gap = row(640, nil)
+        let cells = try #require(StatementPDFParser.missingAmountCells(
+            in: [header, debit, credit, gap, row(610, "6.40"), row(580, "-6.4")], lineHeight: 8
+        ))
+        #expect(cells.indices == [3])
+        #expect(cells.region.contains(CGPoint(x: 350, y: 640)))
+        #expect(cells.region.maxX < 460)
+        #expect(!cells.region.contains(CGPoint(x: 350, y: 610)))
+
+        let split = Self.makeRow(y: 740, tokens: [
+            ("Date", 39, 59), ("Description", 130, 179), ("Debit", 350, 380),
+            ("Credit", 400, 435), ("Balance", 460, 495),
+        ])
+        let shifted = Self.makeRow(y: 740, tokens: [
+            ("Date", 39, 59), ("Description", 130, 179), ("Amount", 400, 435), ("Balance", 460, 495),
+        ])
+        for rows in [
+            [header, debit, row(670, "10.00"), gap],  // Only one signed reference.
+            [header, debit, row(670, "+10.00", x: 395), gap],
+            [split, debit, credit, gap],
+            [shifted, debit, credit, gap],
+            [header, debit, credit, header, gap],
+            [header, debit, credit, row(640, "-6.4")],
+        ] {
+            #expect(StatementPDFParser.missingAmountCells(in: rows, lineHeight: 8) == nil)
         }
     }
 
