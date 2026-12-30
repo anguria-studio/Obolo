@@ -321,7 +321,7 @@ struct OboloApp: App {
 
 // MARK: - Wiring
 
-/// What the main window does for the rest of the app: it answers the Shortcuts links
+/// What the main window does for the rest of the app: it answers incoming links
 /// and the routes an App Intent, the status item or a clicked reminder asked for,
 /// because opening a window takes `openWindow`, which only a scene has.
 ///
@@ -332,13 +332,8 @@ private struct AppWiring: ViewModifier {
 
     @Environment(\.openWindow) private var openWindow
 
-    /// `.onOpenURL` takes the `studio.anguria.obolo://intent` URLs the Shortcuts
-    /// actions open the app with. `OboloIntentLink.window`, which
-    /// `MainWindowPresenter.open` sends when no window is open, parses to nothing: by
-    /// then its route is already queued, and the link was only there to build this
-    /// window. It is a scene method, so it belongs on a window
-    /// scene's root — the only place this modifier is applied; the menu bar item is an
-    /// AppKit status item, not a scene.
+    /// Handle external links on the window scene. The presenter's window-only
+    /// link just creates the scene. The requested route is already queued.
     func body(content: Content) -> some View {
         wired(content)
             .onOpenURL { url in
