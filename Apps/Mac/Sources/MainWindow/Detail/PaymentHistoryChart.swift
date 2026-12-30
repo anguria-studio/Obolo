@@ -117,7 +117,7 @@ struct IsoHistoryCanvas: View {
                 let elapsed = buildStart.map { context.date.timeIntervalSince($0) } ?? .infinity
                 // The breath starts once the next payment has landed; before that it is 1.
                 let opacity = breathes ? IsoScene.breath(at: max(0, context.date.timeIntervalSince(breathingSince))) : 1
-                Canvas { graphics, _ in
+                OboloCanvas { graphics, _ in
                     scene.draw(&graphics, fit: fit, nextOpacity: opacity, elapsed: elapsed, hovered: hovered)
                 }
             }

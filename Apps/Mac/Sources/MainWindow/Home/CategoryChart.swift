@@ -356,7 +356,7 @@ struct IsoStack: View {
     // MARK: Floor
 
     private var floor: some View {
-        Canvas { context, _ in
+        OboloCanvas { context, _ in
             let top = CGPoint(x: 130, y: 174), right = CGPoint(x: 233.9, y: 234)
             let bottom = CGPoint(x: 130, y: 294), left = CGPoint(x: 26.1, y: 234)
             func lerp(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
