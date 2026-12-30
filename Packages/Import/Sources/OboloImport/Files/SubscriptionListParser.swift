@@ -48,6 +48,40 @@ enum SubscriptionListParser {
 
     // MARK: - Parse Entry Point
 
+    struct ActiveScreen {
+        let count: Int
+        let complete: Bool
+        let lastRowY: Double
+        let sectionEndY: Double?
+
+        /// Both readings use the same image coordinates, with Y increasing upward.
+        /// A later heading (e.g. Options after a missed Inactive) must not extend
+        /// the active section into rows the original reading placed outside it.
+        func canReplace(_ original: ActiveScreen) -> Bool {
+            guard count >= original.count else { return false }
+            guard let endY = original.sectionEndY else { return true }
+            return sectionEndY != nil && lastRowY > endY
+        }
+    }
+
+    /// Only prefer fast OCR over the regular pass on an explicit subscription
+    /// screen. A receipt can also mention upcoming renewals. Extra rows or a
+    /// missing price warrant a second look before accepting the fast reading.
+    static func activeScreen(rows: [StatementPDFParser.PositionedRow]) -> ActiveScreen? {
+        guard let active = rows.prefix(8).firstIndex(where: { isActiveSectionHeader($0.text) }),
+              rows[..<active].contains(where: { isSubscriptionScreenHeader($0.text) }),
+              let list = parse(rows: rows) else { return nil }
+        // Match the same normalized section headings used by parse (e.g. ¡nactive).
+        let cards = rows.dropFirst(active + 1).prefix { !isStopSectionHeader(normalizeOCRGlyphs($0.text)) }
+        guard let last = cards.last else { return nil }
+        let sectionEndY = cards.endIndex < rows.endIndex ? rows[cards.endIndex].y : nil
+        // Each full card has a title, a plan with its price, and a renewal line.
+        let complete = cards.count == 3 * list.items.count && list.items.allSatisfy {
+            $0.product != nil && $0.amount != nil && $0.currency != nil
+        }
+        return ActiveScreen(count: list.items.count, complete: complete, lastRowY: last.y, sectionEndY: sectionEndY)
+    }
+
     /// Parses Vision OCR or PDFKit `PositionedRow`s from a subscription-list screen.
     /// Returns `nil` when the document is not a recognizable subscription list.
     static func parse(
